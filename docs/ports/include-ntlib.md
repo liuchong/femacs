@@ -63,4 +63,4 @@ Nothing compiles the mirror (`femacs-build layout-check` covers `src/include` an
 and no ported unit includes it).
 
 Evidence: `python3 tools/extract-abi.py --check emacs/lib-src/ntlib.h
-femacs/lib-src/include/ntlib.rs` -> `OK` (39 ledger items).
+lib-src/include/ntlib.rs` -> `OK` (39 ledger items).
