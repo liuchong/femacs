@@ -26,7 +26,7 @@
     (or (gethash abs memo)
         (if (not (file-exists-p abs))
             (puthash abs "missing" memo)
-          (let* ((res (fe-test-call-json femacs-build-bin (list "test-exec" "digest" abs)))
+          (let* ((res (fe-test-call-json femacs-build-bin (fe-test--exec-argv femacs-build-bin "digest" abs)))
                  (hex (alist-get 'digest res)))
             (puthash abs hex memo))))))
 
@@ -53,7 +53,7 @@
             (enqueue inp t)))))
     (when needed
       (let* ((batch (nreverse needed))
-             (res (fe-test-call-json femacs-build-bin (append (list "test-exec" "digest") batch)))
+             (res (fe-test-call-json femacs-build-bin (apply #'fe-test--exec-argv femacs-build-bin "digest" batch)))
              (entries (alist-get 'entries res)))
         (dolist (entry entries)
           (let ((path (alist-get 'path entry))
