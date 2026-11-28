@@ -191,6 +191,8 @@
     "femacs-build/src/probes.rs",
     "femacs-build/src/probes_tests.rs",
     "femacs-build/src/product_sources.rs",
+    "femacs-build/src/release.rs",
+    "femacs-build/src/release_tests.rs",
     "femacs-build/src/runtime.rs",
     "femacs-build/src/runtime_backend.rs",
     "femacs-build/src/runtime_tests.rs",
