@@ -41,7 +41,7 @@ pub(crate) struct IsolateVmState {
 fn vm_atomic_usize(
     static_slot: &'static AtomicUsize,
     select: impl FnOnce(&crate::sys::isolate::IsolateContext) -> &AtomicUsize,
-) -> &AtomicUsize {
+) -> &'static AtomicUsize {
     let iso = crate::sys::isolate::current_isolate_ptr();
     if !iso.is_null() {
         // SAFETY: `iso` is uniquely entered on the current thread via `IsolateScopeGuard`.

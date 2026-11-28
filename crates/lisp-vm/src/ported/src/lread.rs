@@ -5830,7 +5830,7 @@ const obarray_default_bits: c_int = 3;
 const word_size_log2: c_int = if word_size < 8 { 5 } else { 6 };
 const obarray_max_bits: c_int = MIN! (8 * std::mem::size_of::<c_int> () as c_int,
 				      8 * std::mem::size_of::<ptrdiff_t> () as c_int
-				      - word_size_log2) - 1;
+				      - word_size_log2) - 2;
 
 unsafe fn grow_obarray (o: *mut Lisp_Obarray)
 {
@@ -5840,9 +5840,9 @@ unsafe fn grow_obarray (o: *mut Lisp_Obarray)
   eassert! ((*o).count as ptrdiff_t > old_size);
   let old_buckets: *mut Lisp_Object = (*o).buckets;
 
-  let new_bits: c_int = (*o).size_bits as c_int + 1;
-  if new_bits > obarray_max_bits
+  if obarray_max_bits <= (*o).size_bits as c_int
     { error (c"Obarray too big".as_ptr ()); }
+  let new_bits: c_int = (*o).size_bits as c_int + 1;
   let new_size: ptrdiff_t = (1 as ptrdiff_t) << new_bits;
   (*o).buckets = hash_table_alloc_bytes ((new_size * std::mem::size_of::<Lisp_Object> () as ptrdiff_t) as usize) as *mut Lisp_Object;
   let mut i: ptrdiff_t = 0;
@@ -5896,7 +5896,7 @@ DEFUN! ("obarray-make", Fobarray_make, Sobarray_make, 0, 1, 0,
 	   {
 	     CHECK_FIXNAT (size);
 	     let n: EMACS_UINT = XFIXNUM (size) as EMACS_UINT;
-	     bits = elogb (n as u64) as c_int + 1;
+	     bits = if n != 0 { (u64::BITS - ((n as u64) - 1).leading_zeros()) as c_int } else { 0 };
 	     if bits > obarray_max_bits
 	       { xsignal (Qargs_out_of_range (), size); }
 	   }
@@ -5930,9 +5930,8 @@ DEFUN! ("obarray-clear", Fobarray_clear, Sobarray_clear, 1, 1, 0,
 	     i += 1;
 	   }
 
-	 let old_size: ptrdiff_t = obarray_size (o);
 	 hash_table_free_bytes ((*o).buckets as *mut c_void,
-				(old_size * std::mem::size_of::<Lisp_Object> () as ptrdiff_t) as usize);
+				(obarray_size (o) * std::mem::size_of::<Lisp_Object> () as ptrdiff_t) as usize);
 	 (*o).buckets = new_buckets;
 	 (*o).size_bits = new_bits as c_uint;
 	 (*o).count = 0;

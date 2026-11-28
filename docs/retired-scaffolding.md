@@ -136,3 +136,11 @@ G4 Android historical diagnostic stages: `back`, kernel-wchan-only `threads`, te
 | 路径 / 入口 | 原用途 / 退役依据 | 取代者 / 恢复依据 | 日期 |
 | --- | --- | --- | --- |
 | `tools/check-own-voice.py` | 检查移植注释与仓库自有工具文本是否误用参照产品裸名的 Python 脚本（`32,809` B，SHA-256 `a8b7a57b771eaed8f16943be7cb6f93dd9beec001da815893bf22fc23282a23c`）；已重写为纯 Lisp 并通过 `--selftest` 20/20 及全量等价实测（`800` 移植命中、`0` 自有声音违规） | `tools/check-own-voice.el`（`femacs-build release check`、`femacs-build gate`、`suite-static` 及 U2/U6/U7/U8 脚本唯一调用）；可由 `git show 2f35c74c:tools/check-own-voice.py` 恢复 | 2026-11-29 |
+
+## 十二、工具脚本迁移至 `elisp` 第四批退役（2026-11-29）
+
+将 `unsafe` 边界与二进制单实例/ABI 静态检查迁移至独立 `elisp` 的第四批退役：
+
+| 路径 / 入口 | 原用途 / 退役依据 | 取代者 / 恢复依据 | 日期 |
+| --- | --- | --- | --- |
+| `tools/check-unsafe-boundary.py` | 扫描 Rust `unsafe` 边界、`#![forbid(unsafe_code)]`、`SAFETY:` 契约、manifest 与 `nm` ABI 门禁的 Python 脚本（`40,111` B，SHA-256 `5ab5bfb8b50a32ac61c5f73b4400726b35dd48227a2974186806f4cb4624c8dc`）；已重写为纯 Lisp 并通过 `--selftest` 7/7 及全仓库 751 文件 `0` 差异等价校验 | `tools/check-unsafe-boundary.el`（`femacs-build gate`、`suite-static` 及 U2/U3/U4/U6/U7/U8/C1 脚本唯一调用）；可由 `git show 4b700589:tools/check-unsafe-boundary.py` 恢复 | 2026-11-29 |

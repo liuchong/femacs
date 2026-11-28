@@ -320,7 +320,7 @@ struct RawSpanSlot {
     len: usize,
 }
 
-struct ThreadRootSlab {
+pub(crate) struct ThreadRootSlab {
     slots: Vec<ThreadRootSlot>,
     free_slot_indices: Vec<usize>,
     next_slot_generation: u64,
@@ -364,7 +364,7 @@ struct PersistentSlot {
 // SAFETY: `PersistentSlot` lives solely inside `PERSISTENT_ROOTS` (protected by `Mutex`).
 unsafe impl Send for PersistentSlot {}
 
-struct PersistentRootTable {
+pub(crate) struct PersistentRootTable {
     slots: Vec<PersistentSlot>,
     free_indices: Vec<usize>,
     next_generation: u64,

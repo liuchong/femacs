@@ -710,8 +710,11 @@ def main() -> int:
             gate_json = work / "u3-unsafe.json"
             check_cmd_ok(
                 [
-                    sys.executable,
-                    str(REPO / "tools/check-unsafe-boundary.py"),
+                    os.environ.get("FEMACS_ELISP") or "elisp",
+                    "--batch",
+                    "-Q",
+                    "--script",
+                    str(REPO / "tools/check-unsafe-boundary.el"),
                     "--require-zero-active-stitching",
                     "--out",
                     str(gate_json),

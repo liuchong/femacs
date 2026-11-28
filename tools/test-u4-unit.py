@@ -19,6 +19,7 @@ Also runs `check-unsafe-boundary.py --selftest`, `#![forbid(unsafe_code)]` crate
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -1132,7 +1133,17 @@ fn main() {
             run_checked([str(ext_bin)], timeout=30)
 
     def group2_forbid_crates_and_boundary_tool_selftests() -> None:
-        run_checked([sys.executable, str(REPO / "tools/check-unsafe-boundary.py"), "--selftest"], timeout=30)
+        run_checked(
+            [
+                os.environ.get("FEMACS_ELISP") or "elisp",
+                "--batch",
+                "-Q",
+                "--script",
+                str(REPO / "tools/check-unsafe-boundary.el"),
+                "--selftest",
+            ],
+            timeout=30,
+        )
         run_checked([sys.executable, str(REPO / "tools/test-u3-unit.py")], timeout=90)
         run_checked(
             ["cargo", "test", "--target-dir", "build/cargo", "-p", "femacs-sys", "-p", "femacs", "--lib"],

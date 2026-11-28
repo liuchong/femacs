@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const CLI_NAME: &str = "elisp";
 #[cfg(feature = "repl-tty")]
@@ -22,8 +22,8 @@ use lisp::pkg::{
 };
 use lisp::rpc::{DEFAULT_MAX_FRAME_BYTES, DEFAULT_RPC_ENTRY, RpcTransport, serve_http_rpc};
 use lisp::stdlib_cache::{
-    atomic_temp_dump_path, clean_cache, maybe_spawn_background_warm, repl_history_path,
-    resolve_cache_root, try_acquire_warm_lock,
+    atomic_temp_dump_path, clean_cache, ensure_unpacked, maybe_spawn_background_warm,
+    repl_history_path, resolve_cache_root, try_acquire_warm_lock,
 };
 use lisp::{BootstrapMode, ConcurrencyMode, Engine, EngineConfig, Error};
 
@@ -1039,6 +1039,123 @@ fn maybe_auto_warm(options: &CommonOptions, engine: &mut Engine) {
     }
 }
 
+fn should_skip_stdlib_byte_compile(rel_path: &str) -> bool {
+    matches!(
+        rel_path,
+        "core-autoloads.el" | "core-boot.el" | "core-prelude.el" | "emacs-lisp/cl-loaddefs.el"
+    )
+}
+
+fn collect_stale_stdlib_el_files_recursive(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), Error> {
+    let entries = fs::read_dir(dir).map_err(|err| {
+        Error::InitFailed(format!("failed to read stdlib dir {}: {err}", dir.display()))
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|err| {
+            Error::InitFailed(format!("failed to inspect stdlib entry in {}: {err}", dir.display()))
+        })?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_stale_stdlib_el_files_recursive(root, &path, out)?;
+            continue;
+        }
+        if path.extension().and_then(|s| s.to_str()) != Some("el") {
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let rel_norm = rel.to_string_lossy().replace('\\', "/");
+        if should_skip_stdlib_byte_compile(&rel_norm) {
+            continue;
+        }
+        let elc_path = path.with_extension("elc");
+        let up_to_date = match (fs::metadata(&path), fs::metadata(&elc_path)) {
+            (Ok(el_meta), Ok(elc_meta)) => matches!(
+                (el_meta.modified(), elc_meta.modified()),
+                (Ok(el_mtime), Ok(elc_mtime)) if elc_mtime >= el_mtime && elc_meta.len() > 0
+            ),
+            _ => false,
+        };
+        if !up_to_date {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn collect_stale_stdlib_el_files(stdlib_dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut files = Vec::new();
+    collect_stale_stdlib_el_files_recursive(stdlib_dir, stdlib_dir, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+fn escape_elisp_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn warm_stdlib_bytecode(cache_dir: Option<&Path>, stdlib_dir: &Path, quiet: bool) -> Result<(), Error> {
+    let stale = collect_stale_stdlib_el_files(stdlib_dir)?;
+    if stale.is_empty() {
+        return Ok(());
+    }
+    let mut cfg = EngineConfig::cold_stdlib()
+        .with_program_name(CLI_NAME)
+        .with_quiet_bootstrap(quiet)
+        .with_defer_delayed_custom_init(true);
+    if let Some(dir) = cache_dir {
+        cfg = cfg.with_cache_dir(dir);
+    }
+    let mut engine = Engine::init(cfg)?;
+    let mut files_expr = String::from("(list");
+    for file in &stale {
+        files_expr.push(' ');
+        files_expr.push_str(&escape_elisp_string(&file.to_string_lossy()));
+    }
+    files_expr.push(')');
+    let form = format!(
+        "(progn \
+           (require 'bytecomp) \
+           (let ((inhibit-message t) \
+                 (byte-compile-verbose nil) \
+                 (byte-compile-error-on-warn nil) \
+                 (warning-minimum-log-level :emergency) \
+                 (warning-suppress-types '((bytecomp) (comp))) \
+                 (files {files_expr}) \
+                 (pid (emacs-pid))) \
+             (dolist (src files) \
+               (when (file-exists-p src) \
+                 (let* ((dest (concat src \"c\")) \
+                        (tmp (format \"%s.tmp.%d\" dest pid)) \
+                        (byte-compile-dest-file-function (lambda (_f) tmp)) \
+                        (done nil)) \
+                   (unwind-protect \
+                       (when (eq (ignore-errors (byte-compile-file src)) t) \
+                         (when (file-exists-p tmp) \
+                           (rename-file tmp dest t) \
+                           (setq done t))) \
+                     (unless done \
+                       (ignore-errors (delete-file tmp)))))))))"
+    );
+    engine.eval_silent(&form)?;
+    Ok(())
+}
+
 fn preload_libraries(engine: &mut Engine, libraries: &[String]) -> Result<(), Error> {
     for lib in libraries {
         engine.load_library(lib)?;
@@ -1306,18 +1423,13 @@ pub fn run_cli(raw_args: &[OsString]) -> i32 {
             cache_dir,
             action: CacheAction::Warm { dump_out, quiet },
         } => {
-            let mut cfg = EngineConfig::cold_stdlib()
-                .with_program_name(CLI_NAME)
-                .with_defer_delayed_custom_init(true);
-            if let Some(dir) = cache_dir {
-                cfg = cfg.with_cache_dir(dir);
-            }
-            let mut engine = match Engine::init(cfg) {
-                Ok(e) => e,
+            let cache_root = resolve_cache_root(cache_dir.as_deref());
+            let layout = match ensure_unpacked(&cache_root) {
+                Ok(l) => l,
                 Err(err) => return exit_for_error(&err),
             };
-            let _lock_guard = match (&dump_out, engine.cache_layout()) {
-                (None, Some(layout)) => match try_acquire_warm_lock(&layout.version_root) {
+            let _lock_guard = if dump_out.is_none() {
+                match try_acquire_warm_lock(&layout.version_root) {
                     Some(g) => Some(g),
                     None => {
                         if !quiet {
@@ -1325,19 +1437,26 @@ pub fn run_cli(raw_args: &[OsString]) -> i32 {
                         }
                         return 0;
                     }
-                },
-                _ => None,
+                }
+            } else {
+                None
             };
-            let target = match dump_out {
-                Some(p) => p,
-                None => match engine.cache_layout() {
-                    Some(layout) => layout.pdmp_path.clone(),
-                    None => {
-                        eprintln!("elisp: missing cache layout for cache warm");
-                        return 1;
-                    }
-                },
+            let cache_dir_opt = cache_dir.as_deref();
+            if let Err(err) = warm_stdlib_bytecode(cache_dir_opt, &layout.stdlib_dir, quiet) {
+                return exit_for_error(&err);
+            }
+            let mut cfg = EngineConfig::cold_stdlib()
+                .with_program_name(CLI_NAME)
+                .with_quiet_bootstrap(quiet)
+                .with_defer_delayed_custom_init(true);
+            if let Some(dir) = cache_dir_opt {
+                cfg = cfg.with_cache_dir(dir);
+            }
+            let mut engine = match Engine::init(cfg) {
+                Ok(e) => e,
+                Err(err) => return exit_for_error(&err),
             };
+            let target = dump_out.unwrap_or_else(|| layout.pdmp_path.clone());
             if let Some(parent) = target.parent() {
                 if let Err(err) = fs::create_dir_all(parent) {
                     eprintln!("elisp: failed to create dump parent dir {}: {err}", parent.display());
@@ -1542,6 +1661,7 @@ pub fn run_cli(raw_args: &[OsString]) -> i32 {
                 Ok(e) => e,
                 Err(err) => return exit_for_error(&err),
             };
+            maybe_auto_warm(&options, &mut engine);
             for action in &actions {
                 match action {
                     BatchAction::AddLoadPath(dir) => {
@@ -1610,6 +1730,7 @@ pub fn run_cli(raw_args: &[OsString]) -> i32 {
                 Ok(e) => e,
                 Err(err) => return exit_for_error(&err),
             };
+            maybe_auto_warm(&options, &mut engine);
             match run_batch_actions(&mut engine, batch, &actions) {
                 Ok(code) => code,
                 Err(err) => exit_for_error(&err),

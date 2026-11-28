@@ -8116,6 +8116,50 @@ unsafe fn decode_eol (coding: *mut coding_system)
 	}
       (*coding).produced -= n;
       (*coding).produced_char -= n;
+      /* Handle the case of a lone CR at end of buffer that is not the
+         final chunk of the text we need to decode: we want to leave
+         such a CR to the next chunk, in case it begins with an LF.  */
+      if (mode_of (coding) as c_int & CODING_MODE_LAST_BLOCK) == 0
+	  && FETCH_BYTE! (pos_end) == '\r' as c_uchar
+	{
+	  /* With UTF-16, we could have one byte of carryover that
+	     belongs to the next LF.  */
+	  if EQ (CODING_ATTR_TYPE (CODING_ID_ATTRS ((*coding).id as hash_idx_t)), Qutf_16 ())
+	      && (*coding).carryover_bytes <= 1
+	    {
+	      /* Pretend we didn't process that CR, by pushing it back
+		 in the correct byte order.  */
+	      let cb: usize = (*coding).carryover_bytes as usize;
+	      if CODING_UTF_16_ENDIAN! (coding) == utf_16_big_endian
+		{
+		  (*coding).carryover[cb] = 0;
+		  (*coding).carryover[cb + 1] = '\r' as c_uchar;
+		}
+	      else
+		{
+		  (*coding).carryover[cb] = '\r' as c_uchar;
+		  (*coding).carryover[cb + 1] = 0;
+		}
+	      (*coding).carryover_bytes += 2;
+	      (*coding).consumed -= 2;
+	      (*coding).consumed_char -= 1;
+	    }
+	  else if (*coding).carryover_bytes == 0
+	    {
+	      /* Pretend we didn't process that CR.  */
+	      let cb: usize = (*coding).carryover_bytes as usize;
+	      (*coding).carryover[cb] = '\r' as c_uchar;
+	      (*coding).carryover_bytes += 1;
+	      (*coding).consumed -= 1;
+	      (*coding).consumed_char -= 1;
+	    }
+	  (*coding).produced -= 1;
+	  (*coding).produced_char -= 1;
+	  /* Delete that CR from the destination buffer.  */
+	  pos = (*coding).dst_pos + (*coding).produced_char;
+	  del_range_2 (pos, pos_end, pos + 1, pos_end + 1, false);
+	  record_conversion_result (coding, CODING_RESULT_INSUFFICIENT_SRC);
+	}
     }
 
   }

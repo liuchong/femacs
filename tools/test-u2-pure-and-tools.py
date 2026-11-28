@@ -162,8 +162,11 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="au2-gate-") as tmp:
             report_json = Path(tmp) / "u2-unsafe.json"
             cmd = [
-                sys.executable,
-                str(REPO / "tools/check-unsafe-boundary.py"),
+                os.environ.get("FEMACS_ELISP") or "elisp",
+                "--batch",
+                "-Q",
+                "--script",
+                str(REPO / "tools/check-unsafe-boundary.el"),
                 "--require-zero-active-stitching",
                 "--out",
                 str(report_json),
@@ -177,20 +180,23 @@ def main() -> int:
                 cmd.extend(["--require-forbid", target])
             if args.baseline and args.baseline.is_file():
                 cmd.extend(["--baseline", str(args.baseline), "--ratchet"])
-            p1 = run_cmd(cmd, timeout=30.0)
+            p1 = run_cmd(cmd, timeout=45.0)
             assert p1.returncode == 0, p1.stdout.decode(errors="replace") + p1.stderr.decode(errors="replace")
 
             p2 = run_cmd(
                 [
-                    sys.executable,
-                    str(REPO / "tools/check-unsafe-boundary.py"),
+                    os.environ.get("FEMACS_ELISP") or "elisp",
+                    "--batch",
+                    "-Q",
+                    "--script",
+                    str(REPO / "tools/check-unsafe-boundary.el"),
                     "--binary",
                     str(cocoa_emacs),
                     "--kind",
                     "cocoa",
                     "--require-modules",
                 ],
-                timeout=30.0,
+                timeout=45.0,
             )
             assert p2.returncode == 0, p2.stdout.decode(errors="replace") + p2.stderr.decode(errors="replace")
 

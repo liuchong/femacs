@@ -75,8 +75,11 @@ def check_static_and_abi_gates(term_bin: Path, cocoa_bin: Path) -> dict[str, obj
             raise AssertionError(f"missing same-source deliverable: {prog}")
         proc = run_checked(
             [
-                sys.executable,
-                str(REPO / "tools/check-unsafe-boundary.py"),
+                os.environ.get("FEMACS_ELISP") or "elisp",
+                "--batch",
+                "-Q",
+                "--script",
+                str(REPO / "tools/check-unsafe-boundary.el"),
                 "--binary",
                 str(prog),
                 "--kind",

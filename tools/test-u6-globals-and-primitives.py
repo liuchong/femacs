@@ -82,8 +82,11 @@ def check_static_gates(terminal_bin: Path, temacs_bin: Path) -> dict:
         (
             "check-unsafe-boundary",
             [
-                sys.executable,
-                "tools/check-unsafe-boundary.py",
+                os.environ.get("FEMACS_ELISP") or "elisp",
+                "--batch",
+                "-Q",
+                "--script",
+                "tools/check-unsafe-boundary.el",
                 "--manifest",
                 "tools/unsafe-boundary-manifest.json",
                 "--require-no-file-allows",

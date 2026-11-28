@@ -25,16 +25,15 @@
    :id "static/unsafe-boundary"
    :suite "static"
    :title "Unsafe boundary manifest & forbid metrics gate"
-   :command '("python3" "tools/check-unsafe-boundary.py"
+   :command (list elisp-bin "--batch" "-Q" "--script" "tools/check-unsafe-boundary.el"
               "--manifest" "tools/unsafe-boundary-manifest.json"
               "--require-zero-static-mut"
               "--require-zero-active-stitching"
               "--require-100pct-safety-docs"
               "--require-no-file-allows"
               "--min-forbid-files" "150")
-   :env py-env
    :timeout-ms 45000
-   :cache-inputs '("tools/check-unsafe-boundary.py"
+   :cache-inputs '("tools/check-unsafe-boundary.el"
                    "tools/unsafe-boundary-manifest.json"
                    "Cargo.toml"
                    "crates"

@@ -3908,7 +3908,7 @@ fn dump_cold_bignum (ctx: *mut dump_context, object: Lisp_Object)
   let n: *const mpz_t = /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { xbignum_val (object) } as *const mpz_t;
   let sz_nlimbs: size_t = unsafe { mpz_size (n as *const __mpz_struct) };
 
-  eassert! ((sz_nlimbs as intmax_t) < DUMP_OFF_MAX as intmax_t);
+  eassert! ((sz_nlimbs as intmax_t) <= DUMP_OFF_MAX as intmax_t);
   dump_align_output (ctx, core::mem::align_of::<mp_limb_t> () as c_int);
   let nlimbs: dump_off = sz_nlimbs as dump_off;
   let descriptor: Lisp_Object = /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe {
@@ -3916,10 +3916,10 @@ fn dump_cold_bignum (ctx: *mut dump_context, object: Lisp_Object)
 	   dump_off_to_lisp (if mpz_sgn (n as *const __mpz_struct) < 0
 	                     { -nlimbs } else { nlimbs })) };
   unsafe { Fputhash (object, descriptor, (*ctx).bignum_data); }
-  let mut i: mp_size_t = 0;
-  while i < nlimbs as mp_size_t
+  let mut i: dump_off = 0;
+  while i < nlimbs
     {
-      let limb: mp_limb_t = /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { mpz_getlimbn (n as *const __mpz_struct, i) };
+      let limb: mp_limb_t = /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { mpz_getlimbn (n as *const __mpz_struct, i as mp_size_t) };
       dump_write (ctx, (&raw const limb) as *const c_void,
                   core::mem::size_of_val (&limb) as dump_off);
       i += 1;

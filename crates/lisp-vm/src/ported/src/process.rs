@@ -6370,7 +6370,7 @@ pub unsafe fn wait_reading_process_output (time_limit: i64, nsecs: c_int, read_k
 		  count_ += 1;
 		  if (nread < 0)
 		    {
-		      if (*errno () != EINTR)
+		      if (*errno () != EINTR || (*wait_proc).infd < 0)
 			{ break; }
 		    }
 		  else
@@ -6384,6 +6384,9 @@ pub unsafe fn wait_reading_process_output (time_limit: i64, nsecs: c_int, read_k
 			  break;
 			}
 		      read_some_bytes = true;
+		      /* In case a process filter deletes the process.  */
+		      if ((*wait_proc).infd < 0)
+			{ break; }
 		    }
 		}
 	    }
@@ -7488,6 +7491,11 @@ unsafe fn read_and_insert_process_output (p: *mut Lisp_Process, buf: *mut c_char
 				     &raw mut old_zv, &raw mut before, &raw mut before_byte,
 				     &raw mut opoint, &raw mut opoint_byte);
 
+  /* Record the current buffer before restoring the process state, so
+     that we restore the saved state to the right buffer (bug#81677).  */
+  let count_buf: specpdl_ref = SPECPDL_INDEX ();
+  record_unwind_current_buffer ();
+
   /* Adapted from call_process.  */
   prepare_to_modify_buffer (PT! (), PT! (), std::ptr::null_mut ());
 
@@ -7525,6 +7533,7 @@ unsafe fn read_and_insert_process_output (p: *mut Lisp_Process, buf: *mut c_char
 
   read_process_output_after_insert (p, &raw mut old_read_only, old_begv, old_zv,
 				    before, before_byte, opoint, opoint_byte);
+  unbind_to (count_buf, Qnil ());
 
   }
 }
@@ -7633,6 +7642,11 @@ DEFUN! ("internal-default-process-filter", Finternal_default_process_filter,
 	{ text = if STRING_MULTIBYTE (text)
 	  { Fstring_as_unibyte (text) }
 	  else { Fstring_to_multibyte (text) }; }
+      /* Record the current buffer because insert_from_string_before_markers
+	 may run a user hook that changes it (bug#81677).  */
+      let count_buf: specpdl_ref = SPECPDL_INDEX ();
+      record_unwind_current_buffer ();
+
       /* Insert before markers in case we are inserting where the buffer's mark is, and
 	 the user's next command is Meta-y.  */
       insert_from_string_before_markers (text, 0, 0,
@@ -7640,6 +7654,7 @@ DEFUN! ("internal-default-process-filter", Finternal_default_process_filter,
 
       read_process_output_after_insert (p, &raw mut old_read_only, old_begv, old_zv,
 					before, before_byte, opoint, opoint_byte);
+      unbind_to (count_buf, Qnil ());
     }
   return Qnil ();
 });

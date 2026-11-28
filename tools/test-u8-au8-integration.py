@@ -462,7 +462,7 @@ def group_clean_export(
             raise RuntimeError("--resume-after-build requires existing clean-export built deliverables")
         for sync_rel in (
             "tools/check-libshadows.py",
-            "tools/check-unsafe-boundary.py",
+            "tools/check-unsafe-boundary.el",
             "tools/test-u8-au8-integration.py",
             "maintenance/tooling-inventory.json",
         ):
@@ -510,8 +510,11 @@ def group_clean_export(
     unsafe_report_json = out / "unsafe-boundary-report.json"
     if export_dir.is_dir():
         unsafe_cmd = [
-            sys.executable,
-            "tools/check-unsafe-boundary.py",
+            os.environ.get("FEMACS_ELISP") or "elisp",
+            "--batch",
+            "-Q",
+            "--script",
+            "tools/check-unsafe-boundary.el",
             "--manifest",
             "tools/unsafe-boundary-manifest.json",
             "--require-no-file-allows",
@@ -596,8 +599,11 @@ def group_clean_export(
                 run_step(
                     f"export-nm-singleton-abi-{label}",
                     [
-                        sys.executable,
-                        "tools/check-unsafe-boundary.py",
+                        os.environ.get("FEMACS_ELISP") or "elisp",
+                        "--batch",
+                        "-Q",
+                        "--script",
+                        "tools/check-unsafe-boundary.el",
                         "--binary",
                         str(bin_path),
                         "--kind",

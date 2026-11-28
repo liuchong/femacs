@@ -4,7 +4,7 @@
   "entries": [
     {
       "path": "spikes/accessor-probe.sh",
-      "sha256": "f3904a8cdc766fda66e6c6532280e5be076a05ba230ffe7b63b105f52c19bb9d",
+      "sha256": "aceebc01602bf58805be483b2cb907a2470b51ce7a29603266f14255e4755990",
       "bytes": 153,
       "git_blob": "ae4a93e644560fc601d8bf7d5401e5eb96eb8813",
       "family": "compatibility-entry",
@@ -172,7 +172,7 @@
     },
     {
       "path": "spikes/fam-probe.sh",
-      "sha256": "6813e7f4b6a464816fd07d5121ef2a4db44d66a1e396f8fe459519bb760614f7",
+      "sha256": "e1c9edec6e7a08981887e9e005390472efba820ca138439eafdd3ed4fc0df2de",
       "bytes": 148,
       "git_blob": "2b09949a2f882ab7e30d845cda6fb4ba034c76ac",
       "family": "compatibility-entry",
@@ -245,7 +245,7 @@
     },
     {
       "path": "spikes/gmp-abi-probe.sh",
-      "sha256": "247675ddf55ced671854364410a3bccad64c9b20dd8696a10da0af1f67d6ec76",
+      "sha256": "a3c31532ded68906cb59a97bef08136c548a9687c5de0ef62600e217529e1f6e",
       "bytes": 152,
       "git_blob": "652c6666b6c8d3dfeaa803e355d36b9b4d84f6ac",
       "family": "compatibility-entry",
@@ -298,7 +298,7 @@
     },
     {
       "path": "spikes/inline-probe.sh",
-      "sha256": "2fdfaa11967873344fd934c91568b473856ca0caf318b21c7134613af69255f6",
+      "sha256": "06e545693c6d1ff6e4cb523d4f5e438cde144cdba4ab6ba9b315a35bd123fd54",
       "bytes": 151,
       "git_blob": "30ea597918728c5f11366964081a603d4f7298e8",
       "family": "compatibility-entry",
@@ -323,7 +323,7 @@
     },
     {
       "path": "spikes/inline_probe.c",
-      "sha256": "0122866df63ac95df25e86d6ee97aa1b991f0f8802504602dc0d3e95cc17c879",
+      "sha256": "5da685221b2600a38406d6f4a1ed0268d90de6b7d72029a81045897207c98483",
       "bytes": 1984,
       "git_blob": "61960720b28b0884c1bfca41dbb7a1dc7782676c",
       "family": "fixture",
@@ -355,7 +355,7 @@
     },
     {
       "path": "spikes/jni-probe.sh",
-      "sha256": "eba0e2aeac69f0b85fa378a48636fd01d25907740179ae929b10c4221352109f",
+      "sha256": "de9d8172c5c60c5043d7ae35405bc67e4b2d07182e288e084dfbc2b016d958eb",
       "bytes": 148,
       "git_blob": "7bfe10d573e95de485a25c5ed4c8c272c41b8ca1",
       "family": "compatibility-entry",
@@ -398,7 +398,7 @@
     },
     {
       "path": "spikes/kotlin-compile-probe.sh",
-      "sha256": "9dfdc3df4467be4c429d6fbe0da449e16c75294033f93e6192c7b4bb68053f7c",
+      "sha256": "155399d7e856287c7770e27b491196676c7365ca563b9d23781b17e28d11b105",
       "bytes": 151,
       "git_blob": "604b1163f0658a660f50892a3f23f9e902901a41",
       "family": "compatibility-entry",
@@ -498,7 +498,7 @@
     },
     {
       "path": "spikes/lisp-abi-probe.sh",
-      "sha256": "af0140754245f44bbe06676d8903b8bdc339c39ffac3da68f1b5ef33441dbb0a",
+      "sha256": "9cb382284bead7bf584eb55ecd9dca80d324b2548032fdf94ccb00a5087364fb",
       "bytes": 153,
       "git_blob": "d4eed6ff765fdbde8fe208c68a1b0c531612f776",
       "family": "compatibility-entry",
@@ -547,7 +547,7 @@
     },
     {
       "path": "spikes/macro-probe.sh",
-      "sha256": "a453ad0ae2da1671c618115ef7ab4e3d6eb69899d4185cf70fcc23f5a2c9f384",
+      "sha256": "866e34f506a1e2c25e5c9ca424679040c8cc128c09dbda788f0c4fe33b742b0f",
       "bytes": 150,
       "git_blob": "2c59c0c2ecce325840f0dc36fa079319dffd427d",
       "family": "compatibility-entry",
@@ -584,7 +584,7 @@
     },
     {
       "path": "spikes/miri-probe.sh",
-      "sha256": "e7a6b4bfe4ecb239e84a049665c2ba1d067f9192b5ac36909ed11cd358b2463e",
+      "sha256": "0293c3df52574e3526d67ce1be4fc7e94ea26746110f0ccc92ec7e353c1b112b",
       "bytes": 149,
       "git_blob": "7f4f0a64b36725990a6acdd3661a7891d95c7351",
       "family": "compatibility-entry",
@@ -633,8 +633,8 @@
     },
     {
       "path": "spikes/miri/src/main.rs",
-      "sha256": "ead727ef68d9fa4085d33ce4494d999266b96eea7f72bbf7a4076fd602177a2a",
-      "bytes": 1697,
+      "sha256": "df6c4a8b53f4d2804913d318a79108e1dd67d2528f84c21bfac3e52a8df7c23f",
+      "bytes": 1801,
       "git_blob": "9b0fe63013f9bededb993ad9e4890108718f2332",
       "family": "fixture",
       "readers": [],
@@ -677,7 +677,7 @@
     },
     {
       "path": "spikes/pgo-probe/README.md",
-      "sha256": "b97e9d13598be3680d0d7a452a51d41a39323861c96e27536f5c14effa08a3ff",
+      "sha256": "00ced9991a696bc096a5f51af54058d66713c256f228337652b4fd2af0171e8c",
       "bytes": 1180,
       "git_blob": "21aaa98ce3c57f2136f1d34b6a2179386c9b62ee",
       "family": "historical-recipe",
@@ -753,7 +753,7 @@
     },
     {
       "path": "spikes/run.sh",
-      "sha256": "078885c7cb8b239d01494fed8509c6ab383cb61e40ca847c01b0e85920f506cc",
+      "sha256": "d07847d066ef01b7af334476967682bd487f70c3c7128ef4620a827a813abe15",
       "bytes": 152,
       "git_blob": "bc857e1897d17da581d05e10e8f882485f67a122",
       "family": "compatibility-entry",
@@ -803,7 +803,7 @@
     },
     {
       "path": "spikes/shadow-probe.sh",
-      "sha256": "0e1bac0b2b8d391bfa09c96c2ede0bb419553fcf65ebc0050c334c582b7fb85a",
+      "sha256": "ed03b5816a2fc6da577452d7b436ce331d9ead7cc0ddfeaaee5654440c9d575f",
       "bytes": 151,
       "git_blob": "2d245a847d0ee9e13d93df3b8fce13c40b0325e8",
       "family": "compatibility-entry",
@@ -900,7 +900,7 @@
     },
     {
       "path": "spikes/syshdrs-probe.sh",
-      "sha256": "97147a781c1b13e235bb96725f07cce5093eef05e1df6dceea5f5fdea5603830",
+      "sha256": "3e043b855b43f426f661bdd668afa577b54dac8ff8e800403ae910b715f7cc1c",
       "bytes": 152,
       "git_blob": "7a55bfd8a2fed67adb42c1a102a0fd43fb345cb7",
       "family": "compatibility-entry",
@@ -961,7 +961,7 @@
     },
     {
       "path": "spikes/va-probe.sh",
-      "sha256": "b6ce70f394dcf9d06023bd44463a024e5313042f703a9e66bdcc11e1c7cfe447",
+      "sha256": "56c1cc76740eef2c162b250d25d4a7e230b62e83030945fb9b6c3a751e3a538a",
       "bytes": 147,
       "git_blob": "addd36251585b242f52d894f9b4ac5fd4de7e3d5",
       "family": "compatibility-entry",
@@ -1058,7 +1058,7 @@
     },
     {
       "path": "spikes/write-probe.sh",
-      "sha256": "1690f901e30bbe8e81325b7e8cba127daa1e5a992704cc6edf7f94086c766ea0",
+      "sha256": "be0607142a47e4f6d1da3c7f5546016d7346ebfdb1be8fd4b154b82ed25bef1a",
       "bytes": 150,
       "git_blob": "76e21164aa3160ac7d91180a4acc22b1582d2a75",
       "family": "compatibility-entry",
@@ -1412,7 +1412,7 @@
     },
     {
       "path": "tools/android-accept.sh",
-      "sha256": "8234b053443dafc851e4eef9a9560bf616b5e6de946045be8e5081dbb810d356",
+      "sha256": "7341e41ddd75349fab04b803a6dedf98ca0f589f7eda4577dfca9656739f26a9",
       "bytes": 148,
       "git_blob": "3c5bf8082106b26ec6a0b0795f2d1c7965cd3234",
       "family": "compatibility-entry",
@@ -1442,7 +1442,7 @@
     },
     {
       "path": "tools/android-batch-eval.sh",
-      "sha256": "75e0482ed4701c09bf36092fe20322b9751ccff0e54bd5d3a080572d15543f6c",
+      "sha256": "25d1cae7e9d8f1a0f48bea2d52d952806ff88328dbbe3df7d36a8368e2d31a6c",
       "bytes": 147,
       "git_blob": "7a5e8063679e643341ebae36cfde2a80a83e1f78",
       "family": "compatibility-entry",
@@ -1456,7 +1456,7 @@
     },
     {
       "path": "tools/android-gui-eval.sh",
-      "sha256": "bcab3c5a98f3e735fe4895d7fe6aa42b1aa1408a9d7f1971bc657f4d57f9cc1e",
+      "sha256": "b9aec2e899d48782958a84b2c9d84b477297fb0348774ce033cb0bf8a7920027",
       "bytes": 145,
       "git_blob": "1162fe4426493cd4c79213cdc1315947090e77ac",
       "family": "compatibility-entry",
@@ -1470,7 +1470,7 @@
     },
     {
       "path": "tools/android-input-probe.sh",
-      "sha256": "528553c19e731c0d19ba0ed0b6336f1fbe13f6950dd092c9d601413dbf5c37c6",
+      "sha256": "4e304a9531d486b382d7ad7e54e72a259a4d4118e7d6efd89adbc0ff9465c6fa",
       "bytes": 163,
       "git_blob": "d1593ae9baa3dd5cf446453f03cfa45ed7359514",
       "family": "compatibility-entry",
@@ -1484,7 +1484,7 @@
     },
     {
       "path": "tools/android-readiness.py",
-      "sha256": "f2243e8f4c7bba61e3eb61b92da634b5cf2fdb83ea7d566477c658cd84d31519",
+      "sha256": "4cb9da17ab1fcdf321ea8420ee27840cb7412e5fd42041f0ef3ca6cfb666f532",
       "bytes": 1255,
       "git_blob": "7567653e5800b7ab47e6ef1c4694282d2da2b278",
       "family": "measurement",
@@ -1516,7 +1516,7 @@
     },
     {
       "path": "tools/bench.py",
-      "sha256": "bb1d8792e6da8bf39277d516c3e462e542f4a9cd4dc802acb0eb3f44d4a9989b",
+      "sha256": "4f6284e559de83d0a1f3c5a74ed56060da9dffd14d2541a850b1af81de4ebc2d",
       "bytes": 15261,
       "git_blob": "981a3b5eef14f8f42bfdfb0d14675519338311f8",
       "family": "measurement",
@@ -1589,7 +1589,7 @@
     },
     {
       "path": "tools/bootstrap-resources.py",
-      "sha256": "66f3245dccc3b908d7145003632e700e512740fb0f27b49af851f3c072e45301",
+      "sha256": "4522b1c1f8bcea2ead112ccfa9f5121097d4267d809129ed4c586590fac031cc",
       "bytes": 17273,
       "git_blob": "dd728c3b33ad886b4f43220428d476799fcb3efa",
       "family": "measurement",
@@ -1734,7 +1734,7 @@
     },
     {
       "path": "tools/check-android-apk.py",
-      "sha256": "646c20c199b5178b2b932f9054855addf1074470b4e897228c85a1ec3271a345",
+      "sha256": "0f59143b393f9a4223faf8f481297819445f42162a8c1611486dd9058d68c4ac",
       "bytes": 1353,
       "git_blob": "e2eca034c52c50e8cda20bb0a12392d498ab401a",
       "family": "comparison-gate",
@@ -1759,7 +1759,7 @@
     },
     {
       "path": "tools/check-android-assertions.py",
-      "sha256": "e95527247dd7b756a4457c0bb744d0b63209a05c0544e571309b6c4295d0199b",
+      "sha256": "9bd6fe059c802b7b8e3fd9af8213d0fbd9f412a515384f0abdc7593217192566",
       "bytes": 13779,
       "git_blob": "d4e0e8474a516e1c7fcd0ed1cd5876cf61c58a4d",
       "family": "comparison-gate",
@@ -1779,7 +1779,7 @@
     },
     {
       "path": "tools/check-android-constants.py",
-      "sha256": "e17a23891b36f5630d4f1a2e8be2d39ce04c06089cdf219bda66c2b224bac7ee",
+      "sha256": "0d8bd694a4038f2a4718d8dedd6433a9ad05e3700f270abeabc60bd2307757ee",
       "bytes": 9480,
       "git_blob": "7b0172d33dd708c719eb065cb52af2bb5cefb348",
       "family": "comparison-gate",
@@ -1793,7 +1793,7 @@
     },
     {
       "path": "tools/check-android-imports.py",
-      "sha256": "106bdf5300978096d4970983c618642b7fbd71166cb4c68298a079c14fff5a42",
+      "sha256": "1c459792baaca6703c4dbe8209bd18c69b014a7f7f420ee63cf32e604d70b4df",
       "bytes": 15079,
       "git_blob": "370e472fb287a8fb71c2731628672c484b3032e6",
       "family": "comparison-gate",
@@ -1838,7 +1838,7 @@
     },
     {
       "path": "tools/check-android-kotlin.sh",
-      "sha256": "d4ffc59f26281b5ad8a6c4704622241f0c52b30f3b0f68b6fe65c99665e276de",
+      "sha256": "df793d905bea648c792b4a2f2467853f6b8396a2cf08ace52a0ffe914f2176bf",
       "bytes": 146,
       "git_blob": "927686e9bf1907e0afed7fbdcf9e172e61ccaa8a",
       "family": "compatibility-entry",
@@ -1868,7 +1868,7 @@
     },
     {
       "path": "tools/check-android-layout.py",
-      "sha256": "2b7d684871e0cf288aaff8434fb2f0210411c6e1fd4d26e4c809a2cf1a41159c",
+      "sha256": "5bc885e8661786cc0ad24510b8bbabdfdb6f0b879e6a6e8cf9f98babcca89d6a",
       "bytes": 8254,
       "git_blob": "e825eeaf539e64799933b90cb0a60f4123f4636a",
       "family": "comparison-gate",
@@ -1893,7 +1893,7 @@
     },
     {
       "path": "tools/check-authorized-platforms.sh",
-      "sha256": "ae05874c59cf2ebeb40718f01c729de28ed48c87f38af81f70e62ec9af492628",
+      "sha256": "9254b76acfa5408a3590d935adada50ca4029fb0fd4c7fa7a24156a5ac38c919",
       "bytes": 146,
       "git_blob": "041d35c3a17ee1075bd5267afb271025fc77c74c",
       "family": "compatibility-entry",
@@ -2169,8 +2169,8 @@
     },
     {
       "path": "tools/check-defvar-carriers.py",
-      "sha256": "c67a2e12d043951b6f658a405bd0bacde2bf42c43557ede3338b9887d64e92d8",
-      "bytes": 4991,
+      "sha256": "8b6e2aa21f211e63b31b18994898dee36917259f4f51d8b65fea284ebb061b2e",
+      "bytes": 5203,
       "git_blob": "880f25227a19e3d5ef42f1f6747da9fa39cccc94",
       "family": "comparison-gate",
       "readers": [],
@@ -2183,8 +2183,8 @@
     },
     {
       "path": "tools/check-defvar-values.py",
-      "sha256": "724fe997e4ebbd85445683a43c621fe8aca8d07226115cb26964aca27f2df53a",
-      "bytes": 4677,
+      "sha256": "aa9c991fd4a5f99ecb5a638aac97e2b3bd60a8b3322d0be9b735dc06da34994d",
+      "bytes": 4713,
       "git_blob": "266b4a2e4192c61e31eac49e7a99be5634459762",
       "family": "comparison-gate",
       "readers": [
@@ -2353,7 +2353,7 @@
     },
     {
       "path": "tools/check-extern-decls.py",
-      "sha256": "1c70d387545f37f3fd823fd2d853d62101b25b777920b084e180ee54463ef769",
+      "sha256": "58122c9c0aff6e2aebf72722e4571a2ba91b5a8a8ff909ffd91fb8ff992dff76",
       "bytes": 3508,
       "git_blob": "342edde77f8ca80aaa22b3411fc350ba8fbe6769",
       "family": "comparison-gate",
@@ -2436,8 +2436,8 @@
     },
     {
       "path": "tools/check-globals.py",
-      "sha256": "6d138fb1865e2f1864fc0762c55a7e3bb846b89a72550f8af4722866a7bda36a",
-      "bytes": 4046,
+      "sha256": "a9974a19f7f82f136704ed94db2df3e533935c8c464f32dc8c5ec8abd6ca48d7",
+      "bytes": 4078,
       "git_blob": "f0de015b27fb51a13a74db552f48a317fa50ae88",
       "family": "comparison-gate",
       "readers": [
@@ -2470,7 +2470,7 @@
     },
     {
       "path": "tools/check-libshadows.py",
-      "sha256": "b1f8b1bf551fdf3d580f6d832d7ef52c6e628234f2ff35bbe427237197c56b6f",
+      "sha256": "8fddc7a2e14c28eac280cd63743e684bfaf84b85bb2c35a53ede7dc111c0ec3a",
       "bytes": 10071,
       "git_blob": "3cf84e9ca9727f817e3d812aae02b79cdc2bf424",
       "family": "comparison-gate",
@@ -2548,8 +2548,8 @@
     },
     {
       "path": "tools/check-mirror-dupes.py",
-      "sha256": "c830bea0a29f36dfcdce58b2ac6fe9f8509769188a3532a1a33eae529ad22499",
-      "bytes": 20809,
+      "sha256": "44b12ba15bca4aaa3ce6296bdd22a8768f6b17367e47c25dc418c9bc061087f5",
+      "bytes": 20823,
       "git_blob": "8a6c334edb07b22bc4e7afaff9c5ebb50cad5207",
       "family": "comparison-gate",
       "readers": [
@@ -2970,7 +2970,7 @@
     },
     {
       "path": "tools/device-run.sh",
-      "sha256": "1b9a6b2bab8fa0f5efa3f4a37326a4c42d133086a5f73216e6d3d48bf3d056bb",
+      "sha256": "0452de39a1868fe9d4520de74d09acf7a686a57bad08d5a32f8b955bce40b416",
       "bytes": 163,
       "git_blob": "9fd10c18a066b3e1fdaa11bba2d4aa9ce4bee92c",
       "family": "compatibility-entry",
@@ -3058,8 +3058,8 @@
     },
     {
       "path": "tools/extract-abi.py",
-      "sha256": "23cbb5dbcf59f3575330e1ed0db38ff5df991196b13659384416613817782e61",
-      "bytes": 144983,
+      "sha256": "3332f7dc4ca9edad29a395f97affbc3a66fec16b2e0992c27ac8ea8c7b20e878",
+      "bytes": 144995,
       "git_blob": "e416c9cd07ab5dbaaeabf2553363aa640010ae14",
       "family": "measurement",
       "readers": [
@@ -3223,7 +3223,7 @@
     },
     {
       "path": "tools/fixtures/macos-events.rs",
-      "sha256": "0383dc0930ce774448c567f1be2782e4622b028f8be6b51bd34cbb9706e49218",
+      "sha256": "7f7edc6fc3a6916a6f91cc43f388a96edd4ba9b50e2d5a45ede63436a9192e0d",
       "bytes": 4648,
       "git_blob": "a417ab2c5bb1a663ea4cead376a49199453af526",
       "family": "fixture",
@@ -3255,7 +3255,7 @@
     },
     {
       "path": "tools/fixtures/macos-input-source.rs",
-      "sha256": "95a12d29f98f4062242dcac32bc1cd23fb944f7ad2f9e6cd369bae7715c0159f",
+      "sha256": "b136d14e341bb48db54343632d4dbf61c69f85644d363f40039ba83d9bdd9dff",
       "bytes": 6879,
       "git_blob": "1f967322fbbf6d24f47a153bff837a2747ccc7e2",
       "family": "fixture",
@@ -3310,7 +3310,7 @@
     },
     {
       "path": "tools/fixtures/runtime-profile.el",
-      "sha256": "0c7ee611cc9470909de4a922df7c0084adfc3f9b608c086688333bbbd9762301",
+      "sha256": "8e58aa04e5be90309e2a2cb739c206bd7477b89eac4460cd4bd11aaeb922b6b0",
       "bytes": 7087,
       "git_blob": "f704dc2a71687c7870e95f9b031b8a59ed59e50a",
       "family": "fixture",
@@ -3372,7 +3372,7 @@
     },
     {
       "path": "tools/gen-android-assets.py",
-      "sha256": "5dd8c0773855b1df49c42d8a7662e9dcb3825b671462f7e5a7ced5bc4f8bffc5",
+      "sha256": "071b6ff104557255c13727610e98dce1b7aa1a1491fac666f80cbda37e01c362",
       "bytes": 7772,
       "git_blob": "5632aa659973768e5c1c1f2d6f065c5a9acf30b6",
       "family": "generator",
@@ -3397,7 +3397,7 @@
     },
     {
       "path": "tools/gen-android-config.sh",
-      "sha256": "a84eb40f6efc140685e1cc4c5656a4e90ce99f8f99151c8bfa6cd2bf37976c5f",
+      "sha256": "f6efd280a629f55eb496768f0db8f6b5c6942e3a580e57fdd7720c5735513c6d",
       "bytes": 146,
       "git_blob": "53a2934d89885eed5ec4e0dd5ddfa7ba86203d8f",
       "family": "compatibility-entry",
@@ -3467,8 +3467,8 @@
     },
     {
       "path": "tools/gen-buildobj.py",
-      "sha256": "85b9776154020129eb8aad07a4edaf4e587de97ab806a987f37ce24ae4ba6f89",
-      "bytes": 2157,
+      "sha256": "6c289c3a21610533711d493a821de91b7eb92c4435dd9e5f655439bc7e8563b2",
+      "bytes": 2219,
       "git_blob": "a0060e846bd8c89e13e1bf7a60fd9e98162ab3d9",
       "family": "generator",
       "readers": [],
@@ -3794,8 +3794,8 @@
     },
     {
       "path": "tools/gen-lisp-abi-probe.py",
-      "sha256": "ca40c697c99423457d1e1fdc3ad2e3c13f6563359a9d97aaaab16255bd1c61d7",
-      "bytes": 22665,
+      "sha256": "7224de37caa7f0dc35cbb0a5894e8974ef810eda9ffb6f53223c51fbee0810f2",
+      "bytes": 22741,
       "git_blob": "b49ee9c1c190071cf2d72a4a2ad438b040830887",
       "family": "generator",
       "readers": [],
@@ -3820,7 +3820,7 @@
     },
     {
       "path": "tools/gen-macos-exports.py",
-      "sha256": "9c2bbf8553bcab9884def8a60a08bf9ed5d774f65778fe955c4fca933b2f25d1",
+      "sha256": "f78aec69e408784fada16019853729882be584b51a212680555b79e3a9da6e26",
       "bytes": 18063,
       "git_blob": "41e3557f66dd7ca007f70463532c42ca8d4198bf",
       "family": "generator",
@@ -3840,7 +3840,7 @@
     },
     {
       "path": "tools/gen-macos-runtime.py",
-      "sha256": "ef546e084dab90cacdfdd460ae43b711a58bb5ef3aa1f7e2b39ea754c75d99dc",
+      "sha256": "d4923bb9f6caa4add26d9bbbee58ac699c1232c94972cd83d181ec3f3d9c379a",
       "bytes": 5280,
       "git_blob": "d86fbaadbc96b89f4fe4f3d2660b196a47063cc4",
       "family": "generator",
@@ -4020,7 +4020,7 @@
     },
     {
       "path": "tools/l5-sweep.sh",
-      "sha256": "44d2ef35f4650732ca77be1aa889fecfac30b9922702d64e5b03603e39bfb9a4",
+      "sha256": "cbeee815edea05d803b78f97dccd20e839137b8eb80768b9141415eff3157d04",
       "bytes": 136,
       "git_blob": "09c381f9372dbee5242692bb1721b4336186db04",
       "family": "compatibility-entry",
@@ -4069,8 +4069,8 @@
     },
     {
       "path": "tools/local-acceptance.py",
-      "sha256": "91599a690554d3fa39db243eb92d500ee35385d9c7e6788db986683832f30d2b",
-      "bytes": 10603,
+      "sha256": "65aa76b547dfd25cc050b0a0462aaa28660ba66824682efb744b4f9c40cf8335",
+      "bytes": 10684,
       "git_blob": "b42b3e8ad22bd1c7e0ef3cb0b0118849e9439042",
       "family": "measurement",
       "readers": [
@@ -4168,7 +4168,7 @@
     },
     {
       "path": "tools/pgo_pipeline.py",
-      "sha256": "1120174dca974890dff08fe8f5d8d4c7622c72e9d7e976869fef73b4ae902f40",
+      "sha256": "f5b2628fa5078276a5fb1f3da9bcfa5893d5abf0740bf59df8c81ca7fe58aa5d",
       "bytes": 8324,
       "git_blob": "add41e771aeb312ea958e2acd2cf059b76ba1da2",
       "family": "measurement",
@@ -4194,7 +4194,7 @@
     },
     {
       "path": "tools/runtime-profile.py",
-      "sha256": "54b6360b960e09c44af981f8edf4922e87487df858540448fd74a41f5c42e2f0",
+      "sha256": "18b2890ba7fe36bcc9b8d9b9ca0aa44893b3ae6d2aa8e9ade441498699626c10",
       "bytes": 18101,
       "git_blob": "ee7e403960b2dc703ad898b8c6e6af392189d671",
       "family": "measurement",
@@ -4323,7 +4323,7 @@
     },
     {
       "path": "tools/test-compiler-resources.py",
-      "sha256": "a9cdce78726351846c09e408fb48bd9517baf9657e8bc6e794005fb126ac84fe",
+      "sha256": "1f5785a92084fa1513e3d839b786f0fda135cabc45f1cf26493fc5a287fdfe70",
       "bytes": 6601,
       "git_blob": "1b4488ec6fbc902dbeec71599864a810f9cedf6b",
       "family": "test",
@@ -4337,7 +4337,7 @@
     },
     {
       "path": "tools/test-ert-harness.py",
-      "sha256": "4f5866f520d7fc895e86ef697ca4149e77bc2db576860e2aeefcfb3ddae6b1ed",
+      "sha256": "1701af8f34f8fd41425c20ae31fe037ac8446993509b2d22393f8918adb9208f",
       "bytes": 35242,
       "git_blob": "778d99c22d63794c8c1fcb49a76bc1e571b03498",
       "family": "test",
@@ -4369,7 +4369,7 @@
     },
     {
       "path": "tools/test-macos-delivery.py",
-      "sha256": "cb1cf6efef4914862b68559361ecf4e03ace3964ee05045ebba8bc6caac2afd3",
+      "sha256": "ebe55b87e7d795dbaa26d1fa8366c3a34e25f94185571ae87badb7b6f830c8ff",
       "bytes": 24891,
       "git_blob": "99eda08faef940679c0f5cd76a7dd64255dc841c",
       "family": "test",
@@ -4399,7 +4399,7 @@
     },
     {
       "path": "tools/test-macos-ime.py",
-      "sha256": "fb7a23f9aa08c689b7851e1117c3cc85db3db4c578874004dcb9278d1b7f557e",
+      "sha256": "63b1bfd696c5ff868e6d99c013851f20b36b9583d7171179644be5879cddacc2",
       "bytes": 20912,
       "git_blob": "34804ae5a1bf2479228434980b7c40631ee5ad4d",
       "family": "test",
@@ -4424,7 +4424,7 @@
     },
     {
       "path": "tools/test-macos-stability.py",
-      "sha256": "cf2aacb782e20a7ec84a8341ee291c11c4d2d7984aab6c18e50eedc3d223fc68",
+      "sha256": "4a08c928e5f8bf8848f6a4076a631fe90cb6b553fab66b7d996561ae09eeaba9",
       "bytes": 6800,
       "git_blob": "f292c346d3c706aab932cf482e3227d088ed17b9",
       "family": "test",
@@ -4456,7 +4456,7 @@
     },
     {
       "path": "tools/test-modernization-tools.py",
-      "sha256": "d1013bb933bf5080912dae0e5df4b2b864caba84d362813dc8788f717a1dedf6",
+      "sha256": "557fee8d077627bf0bcab963b6ab2edb7bb06d4a75fc010c6688d6f85497817e",
       "bytes": 43102,
       "git_blob": "27465e9dce60c5d1f0003a17307350fd4cc141c9",
       "family": "test",
@@ -4470,7 +4470,7 @@
     },
     {
       "path": "tools/test-release-baseline.py",
-      "sha256": "af4b18264c59b37034887bb20fed8c33d2798bdd32f970881db5f35e153b14c9",
+      "sha256": "64f66ed5244d54fbecbbbd81d76ea02b8897dbd74ac4209954c125ba6db6a313",
       "bytes": 37911,
       "git_blob": "642c351f3611f8b237423ffdbdad29083b28d726",
       "family": "test",
@@ -4528,7 +4528,7 @@
     },
     {
       "path": "tools/try-android-emulator.sh",
-      "sha256": "a49683af65ad3339f511113411d6adf376d5635fc8799eb6c1bd31e8aa698e9e",
+      "sha256": "52fcefaca8fb49101c8c3af9820f09f7ff669cd2ed26a89b367c9be87cce6182",
       "bytes": 147,
       "git_blob": "e0bffab33a28db1136c3655083464a8fd3d63b3c",
       "family": "compatibility-entry",
@@ -4585,7 +4585,7 @@
     },
     {
       "path": "tools/zig-linux-linker.sh",
-      "sha256": "e01c23397c8d84736e69ef17d0896eb97fb9f250a3c65fd814933a40caafa026",
+      "sha256": "d4cd7a5e388e88fb9f43c12b5b1b3f370b66acb75225c3e1924b168bccd649ba",
       "bytes": 730,
       "git_blob": "2fa54050548fd0c0e0609a00502297ab8e88296a",
       "family": "linker-adaptor",
@@ -4826,13 +4826,69 @@
       "sha256": "5ab5bfb8b50a32ac61c5f73b4400726b35dd48227a2974186806f4cb4624c8dc",
       "bytes": 40111,
       "family": "comparison-gate",
+      "decision": "retire",
+      "replacement": "tools/check-unsafe-boundary.el",
+      "reason": "migrated to pure FEmacs elisp implementation tools/check-unsafe-boundary.el; 751-file parity verified",
+      "readers": [],
+      "uncertainty": null
+    },
+    {
+      "path": "tools/check-unsafe-boundary.el",
+      "sha256": "8155795b60cbc3e8d808252720b2cd2b13c4001108fb4b54d1afb04dbb2281e8",
+      "bytes": 59880,
+      "family": "comparison-gate",
       "decision": "retain",
       "replacement": null,
-      "reason": "owned U1-U5 / Stage I-III verification or safety boundary input; explicit reader retained",
+      "reason": "pure FEmacs elisp unsafe boundary, manifest, and nm ABI gate replacing tools/check-unsafe-boundary.py",
       "readers": [
         {
           "path": "femacs-build/src/main.rs",
-          "anchor": "tools/check-unsafe-boundary.py",
+          "anchor": "tools/check-unsafe-boundary.el",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/testing/suites/suite-static.el",
+          "anchor": "static/unsafe-boundary",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-u2-pure-and-tools.py",
+          "anchor": "tools/check-unsafe-boundary.el",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-u3-nonlocal-exit.py",
+          "anchor": "tools/check-unsafe-boundary.el",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-u4-gc-roots.py",
+          "anchor": "tools/check-unsafe-boundary.el",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-u4-unit.py",
+          "anchor": "tools/check-unsafe-boundary.el",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-u6-globals-and-primitives.py",
+          "anchor": "tools/check-unsafe-boundary.el",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-u7-safe-subsystems.py",
+          "anchor": "tools/check-unsafe-boundary.el",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-u8-au8-integration.py",
+          "anchor": "tools/check-unsafe-boundary.el",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-c1-a1-host.py",
+          "anchor": "tools/check-unsafe-boundary.el",
           "kind": "current explicit dispatch/import/documented invocation"
         }
       ],
@@ -7389,8 +7445,8 @@
     },
     {
       "path": "tools/test-c1-a1-host.py",
-      "sha256": "c1162b2fa0b359802527bd49b488ea012a05b5df4ec79dd06552be8fae9dd718",
-      "bytes": 14019,
+      "sha256": "7b637178240f9cecd53bfd25409bde6f1c12ee9cf95c7821c77b82ae7b09bccb",
+      "bytes": 14123,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8540,8 +8596,8 @@
     },
     {
       "path": "tools/test-u2-pure-and-tools.py",
-      "sha256": "8a10231bdf8ab268b8b3880802623dbfb4fdb7a825269dc342d3289eb4aa09a6",
-      "bytes": 29104,
+      "sha256": "46192871a7d6f27e1eaac46948818c5a75e979f310f187205d2f79e769a217f0",
+      "bytes": 29324,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8557,8 +8613,8 @@
     },
     {
       "path": "tools/test-u3-nonlocal-exit.py",
-      "sha256": "35d2bb7405fb59ba973f4bc8632e6674cb3184bee4589c5731c7b36eff67af36",
-      "bytes": 44248,
+      "sha256": "54580e809bb116bfb5e64f34651b97a9c91ae7affacb83ea13ce644e531e9ad8",
+      "bytes": 44364,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8591,8 +8647,8 @@
     },
     {
       "path": "tools/test-u4-gc-roots.py",
-      "sha256": "f509d3e3c679201e0dbfb6a5563c51b9c6682f98e5393a39f3c8f388a7908990",
-      "bytes": 34738,
+      "sha256": "53cc9f6ec16064f5de956111b7b7b3f68126795d5da2dadad196320b9293ca35",
+      "bytes": 34866,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8608,8 +8664,8 @@
     },
     {
       "path": "tools/test-u4-unit.py",
-      "sha256": "6264ec78427d29bf4f4e2378d4fbd764ed21d6bbae56fe20f1b298a4ba558441",
-      "bytes": 53912,
+      "sha256": "2c276ef965915cae75a180bb566a16c8a0f928a13eae39cf860ecbb7ed6aa407",
+      "bytes": 54124,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8625,8 +8681,8 @@
     },
     {
       "path": "tools/test-u6-globals-and-primitives.py",
-      "sha256": "c223415281d592ea35c42ca26a92d0679296b707b7f216d46815025fc8046433",
-      "bytes": 18858,
+      "sha256": "66a789afdd57061426a325635a96b31924560af222de2bd990067f15a240509d",
+      "bytes": 18962,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8642,8 +8698,8 @@
     },
     {
       "path": "tools/test-u7-safe-subsystems.py",
-      "sha256": "56644bc0816bc28372102f49e5578c43d82dfe7b352a234a2bba8756f7fc39be",
-      "bytes": 30591,
+      "sha256": "10a741f4525bbaa3141284050db3e7b2485836b58b1c24d2fd0e594e23a56e55",
+      "bytes": 30671,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8659,8 +8715,8 @@
     },
     {
       "path": "tools/test-u8-au8-integration.py",
-      "sha256": "74b6d4913773c5a0aeaef40dca8c424e083814d731efb49d913fac4cf79d3a36",
-      "bytes": 125834,
+      "sha256": "e797570926e488d44d0c6e6cb6bcf530108f7a2ab0ccce3f817abe1bf054d544",
+      "bytes": 126054,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8888,8 +8944,8 @@
     },
     {
       "path": "tools/testing/suites/suite-static.el",
-      "sha256": "4649c2c5e23e42667a9dec28b77c417d988ed5627006eaedacc74bb3a74a1c9b",
-      "bytes": 5305,
+      "sha256": "8dea9b9618ed1284f12f12f5f6677f468671c32a1053149e6e0897acf378802f",
+      "bytes": 5320,
       "family": "test",
       "decision": "retain",
       "replacement": null,

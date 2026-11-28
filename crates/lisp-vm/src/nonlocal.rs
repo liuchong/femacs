@@ -102,7 +102,7 @@ struct ScopedRootSlot {
     overflow: Vec<Lisp_Object>,
 }
 
-struct ThreadNonLocalState {
+pub(crate) struct ThreadNonLocalState {
     scoped_slots: Vec<ScopedRootSlot>,
     free_slot_indices: Vec<usize>,
     next_slot_generation: u64,

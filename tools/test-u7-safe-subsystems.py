@@ -111,8 +111,11 @@ def run_case(results: list[dict], name: str, fn) -> bool:
 
 def check_static_and_nm_gates(terminal_bin: Path, temacs_bin: Path) -> dict:
     cub_cmd = [
-        sys.executable,
-        "tools/check-unsafe-boundary.py",
+        os.environ.get("FEMACS_ELISP") or "elisp",
+        "--batch",
+        "-Q",
+        "--script",
+        "tools/check-unsafe-boundary.el",
         "--manifest",
         "tools/unsafe-boundary-manifest.json",
         "--require-no-file-allows",

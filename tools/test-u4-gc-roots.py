@@ -621,8 +621,11 @@ def main() -> int:
             for kind, bpath in (("terminal", terminal_bin), ("cocoa", cocoa_bin)):
                 proc = run_checked(
                     [
-                        sys.executable,
-                        str(REPO / "tools/check-unsafe-boundary.py"),
+                        os.environ.get("FEMACS_ELISP") or "elisp",
+                        "--batch",
+                        "-Q",
+                        "--script",
+                        str(REPO / "tools/check-unsafe-boundary.el"),
                         "--manifest",
                         str(REPO / "tools/unsafe-boundary-manifest.json"),
                         "--require-no-file-allows",

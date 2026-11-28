@@ -4572,15 +4572,17 @@ unsafe fn compute_hash_index_bits (size: hash_idx_t) -> c_int
 {
   // SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`.
   unsafe {
-  /* An upper bound on the size of a hash table index index.  */
-  let upper_bound: hash_idx_t = min (MOST_POSITIVE_FIXNUM as isize,
-				     min (TYPE_MAXIMUM! (hash_idx_t) as isize,
-					  PTRDIFF_MAX / std::mem::size_of::<hash_idx_t> ()
-					    as ptrdiff_t)) as hash_idx_t;
+  /* An upper bound on subscripts of a hash table index.  */
+  let upper_bound: u64 = min (min (TYPE_MAXIMUM! (hash_idx_t) as isize - 1,
+                                   MOST_POSITIVE_FIXNUM as isize),
+                              PTRDIFF_MAX / max (std::mem::size_of::<hash_idx_t> (),
+                                                 2 * std::mem::size_of::<Lisp_Object> ()) as ptrdiff_t
+                              - 1) as u64;
   /* Use next higher power of 2.  This works even for size=0.  */
-  let mut bits: c_int = elogb (size as u64) as c_int + 1;
-  if bits >= TYPE_WIDTH! (uintmax_t) as c_int
-      || ((1 as uintmax_t) << bits) > upper_bound as uintmax_t
+  let bits: c_int = (u64::BITS - (size as u64).leading_zeros()) as c_int;
+  let bits_max: c_int = min (u8::MAX as c_int,
+                             (u64::BITS - (upper_bound + 1).leading_zeros()) as c_int);
+  if bits_max < bits
     { error (c"Hash table too large".as_ptr ()); }
   return bits;
 

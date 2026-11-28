@@ -730,6 +730,143 @@ fn test_dogfood_v002_regressions(bin: &Path, work_root: &Path, cache_dir: &Path)
     assert!(!ert_ml_combined.contains("UNKNOWN"), "{ert_ml_combined}");
 }
 
+fn test_warm_bytecode_pdmp_and_runtime_defaults(bin: &Path, tmp_root: &Path) {
+    let warm_cache = tmp_root.join("warm-cache");
+    let warm = run_bin(
+        bin,
+        &warm_cache,
+        &["cache", "warm", "--cache-dir", warm_cache.to_str().unwrap(), "--quiet"],
+    );
+    assert!(warm.status.success(), "cache warm failed: {warm:?}");
+
+    let out = run_bin(
+        bin,
+        &warm_cache,
+        &[
+            "--batch",
+            "-Q",
+            "--eval",
+            "(princ (format \"%S|%S|%S|%S|%S|%S\" \
+                     (compiled-function-p (symbol-function 'cconv-fv)) \
+                     (compiled-function-p (symbol-function 'macroexpand-all)) \
+                     (compiled-function-p (symbol-function 'subr-name)) \
+                     (>= gc-cons-threshold 16777216) \
+                     (and (boundp 'comment-start) (boundp 'comment-start-skip) (boundp 'comment-end)) \
+                     (and (fboundp 'backward-up-list) (fboundp 'display-buffer) (fboundp 'thing-at-point))))",
+        ],
+    );
+    assert!(out.status.success(), "warmed batch failed: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "t|t|t|t|t|t"
+    );
+
+    let bc_mode = run_bin(
+        bin,
+        &warm_cache,
+        &[
+            "--batch",
+            "-Q",
+            "--eval",
+            "(progn \
+               (require 'bytecomp) \
+               (let ((byte-compile-error-on-warn t)) \
+                 (byte-compile (lambda () \
+                   (setq comment-start \";; \" comment-end \"\") \
+                   (backward-up-list 1) \
+                   (display-buffer (current-buffer)) \
+                   (thing-at-point 'symbol) \
+                   (back-to-indentation) \
+                   (beginning-of-defun) \
+                   (end-of-defun) \
+                   (previous-error 1) \
+                   (compilation-start \"true\")))))",
+        ],
+    );
+    assert!(bc_mode.status.success(), "strict byte-compile symbols failed: {bc_mode:?}");
+}
+
+fn test_upstream_backports(bin: &Path, work_dir: &Path, cache_dir: &Path) {
+    // 1. Upstream GNU Emacs 32 regexp linear-time memoization, backref guard & adaptive match.
+    let re_out = run_bin(
+        bin,
+        cache_dir,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--eval",
+            r#"(progn
+               (require 'cl-lib)
+               (let* ((t0 (float-time))
+                      (redos-match (string-match "\\`\\(a+\\)+b\\'" (concat (make-string 30 ?a) "!")))
+                      (redos-dt (- (float-time) t0))
+                      (haystack (concat "with " (concat "url(\\" (make-string 33 ?\\)) " and url(a) in text"))
+                      (adaptive
+                       (and (string-match
+                             (concat
+                              "\\`.*?\\("
+                              "url\\((\\)[[:space:]]*\\(?:\\\\.\\|[^()[:space:]\n'\"]\\)+"
+                              "[[:space:]]*\\()\\)"
+                              "\\)")
+                             haystack)
+                            (match-string 1 haystack)))
+                      (backref
+                       (and (string-match "\\(a*\\)a*bc*\\1d" "aabad")
+                            (match-string 0 "aabad"))))
+                 (unless (< redos-dt 0.5)
+                   (error "ReDoS took %.3fs" redos-dt))
+                 (princ (format "%S|%s|%s" redos-match adaptive backref))))"#,
+        ],
+    );
+    assert!(re_out.status.success(), "regexp memoization check failed: {re_out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&re_out.stdout).trim(),
+        "nil|url(a)|aabad"
+    );
+
+    // 2. Upstream uuid.el + labeled-narrow-to-region end marker + dir-locals skip in bytecomp.
+    let dir_locals = work_dir.join(".dir-locals.el");
+    fs::write(&dir_locals, "((nil . ((tab-width . 2))))\n").expect("write .dir-locals.el");
+    let misc_out = run_bin(
+        bin,
+        cache_dir,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--eval",
+            &format!(
+                "(progn
+                   (require 'uuid)
+                   (let* ((u (uuid-to-string (uuid-v4)))
+                          (u7 (uuid-to-string (uuid-v7)))
+                          (nil-u (uuid-to-string uuid-nil))
+                          (valid-u (and (stringp u) (eq (length u) 36)
+                                        (stringp u7) (eq (length u7) 36)
+                                        (stringp nil-u) (string= nil-u \"00000000-0000-0000-0000-000000000000\")))
+                          (dl-skip (eq (byte-compile-file {:?}) 'no-byte-compile))
+                          (narrow-end
+                           (with-temp-buffer
+                             (insert \"abcd\")
+                             (with-restriction 2 3
+                               (goto-char (point-max))
+                               (insert \"Z\"))
+                             (buffer-string))))
+                     (princ (format \"%S|%S|%s\" valid-u dl-skip narrow-end))))",
+                dir_locals.to_string_lossy()
+            ),
+        ],
+    );
+    assert!(misc_out.status.success(), "upstream misc check failed: {misc_out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&misc_out.stdout).trim(),
+        "t|t|abZcd"
+    );
+    let _ = fs::remove_file(&dir_locals);
+    let _ = fs::remove_file(work_dir.join(".dir-locals.elc"));
+}
+
 fn main() {
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_elisp"));
     let tmp_root = env::temp_dir().join(format!("elisp-it-{}", std::process::id()));
@@ -744,6 +881,12 @@ fn main() {
 
     println!("running elisp dogfood v0.0.2 regression checks");
     test_dogfood_v002_regressions(&bin, &work_dir, &cache_dir);
+
+    println!("running elisp warm bytecode pdmp & runtime defaults checks");
+    test_warm_bytecode_pdmp_and_runtime_defaults(&bin, &tmp_root);
+
+    println!("running elisp upstream backports checks");
+    test_upstream_backports(&bin, &work_dir, &cache_dir);
 
     println!("running elisp --rpc-addr tcp loopback check");
     test_cli_rpc_tcp_loopback(&bin, &work_dir, &cache_dir);

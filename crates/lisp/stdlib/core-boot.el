@@ -11,6 +11,9 @@
 (setq inhibit-load-charset-map t)
 (setq purify-flag nil)
 (setq max-lisp-eval-depth (max max-lisp-eval-depth 4200))
+(defvar lisp-core--boot-gc-cons-threshold gc-cons-threshold)
+(setq gc-cons-threshold (max gc-cons-threshold 67108864))
+(setq gc-cons-percentage 0.5)
 
 (defvar lisp-core--quiet-boot
   (and (boundp 'inhibit-message)
@@ -81,6 +84,42 @@
   (defun font-lock-mode (&rest _args) nil))
 (unless (fboundp 'font-lock-ensure)
   (defun font-lock-ensure (&rest _args) nil))
+(unless (boundp 'comment-start)
+  (defvar comment-start nil
+    "String to insert to start a new comment, or nil if no comment syntax."))
+(unless (boundp 'comment-start-skip)
+  (defvar comment-start-skip nil
+    "Regexp to match the start of a comment plus everything up to its body."))
+(unless (boundp 'comment-end)
+  (defvar comment-end ""
+    "String to insert to end a new comment."))
+(unless (fboundp 'backward-up-list)
+  (autoload 'backward-up-list "emacs-lisp/lisp"
+    "Move backward out of one level of parentheses." t))
+(unless (fboundp 'thing-at-point)
+  (autoload 'thing-at-point "thingatpt"
+    "Return the thing at point." nil))
+(unless (fboundp 'beginning-of-defun)
+  (autoload 'beginning-of-defun "emacs-lisp/lisp"
+    "Move backward to the beginning of a defun." t))
+(unless (fboundp 'end-of-defun)
+  (autoload 'end-of-defun "emacs-lisp/lisp"
+    "Move forward to next end of defun." t))
+(unless (fboundp 'back-to-indentation)
+  (defun back-to-indentation ()
+    "Move point to the first non-whitespace character on this line."
+    (interactive "^")
+    (beginning-of-line 1)
+    (skip-syntax-forward " " (line-end-position))
+    (backward-prefix-chars)))
+(unless (fboundp 'help-add-fundoc-usage)
+  (autoload 'help-add-fundoc-usage "help"
+    "Add the usage info to DOCSTRING."))
+(unless (fboundp 'display-buffer)
+  (defun display-buffer (buffer-or-name &optional _action _frame)
+    "No-op headless window display stub; returns nil."
+    (ignore buffer-or-name)
+    nil))
 (unless (fboundp 'setopt--set-local)
   (defun setopt--set-local (variable value)
     "Minimal headless buffer-local setter for file-local variables."
@@ -373,6 +412,10 @@ only if necessary.  It leaves point at end of indentation."
   (defvar next-error-last-buffer nil)
   (unless (fboundp 'next-error)
     (defun next-error (&optional _arg _reset) nil))
+  (unless (fboundp 'previous-error)
+    (defun previous-error (&optional _n) nil))
+  (unless (fboundp 'compilation-start)
+    (defun compilation-start (_command &optional _mode _name-function _highlight-regexp _continue) nil))
   (provide 'compile))
 
 ;; Headless undo runtime supporting `atomic-change-group' and insdel hooks.
@@ -828,6 +871,10 @@ only if necessary.  It leaves point at end of indentation."
 (load "emacs-lisp/shorthands" nil lisp-core--quiet-boot)
 (load "emacs-lisp/warnings" nil lisp-core--quiet-boot)
 (load "emacs-lisp/cconv" nil lisp-core--quiet-boot)
+(unless (featurep 'pcase)
+  (load "emacs-lisp/pcase" nil lisp-core--quiet-boot))
+(unless (featurep 'cl-macs)
+  (load "emacs-lisp/cl-macs" nil lisp-core--quiet-boot))
 
 (unless (fboundp 'function-documentation)
   (cl-defgeneric function-documentation (function)
@@ -875,6 +922,10 @@ only if necessary.  It leaves point at end of indentation."
 
 ;; Load general-purpose prelude (script runner, strict compile, ERT driver).
 (load "core-prelude" nil lisp-core--quiet-boot)
+
+;; Restore a practical headless runtime GC threshold while avoiding 800KB churn.
+(setq gc-cons-threshold (max lisp-core--boot-gc-cons-threshold 16777216))
+(setq gc-cons-percentage 0.2)
 
 ;; Clear temporary load tracking before optional portable dump creation.
 (setq current-load-list nil)

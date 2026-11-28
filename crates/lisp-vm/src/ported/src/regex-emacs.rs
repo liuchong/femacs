@@ -292,8 +292,19 @@ pub const endbuf: re_opcode_t = 12;
 pub const jump: re_opcode_t = 13;
 
         /* Followed by two-byte relative address of place to resume at
-           in case of failure.  */
-pub const on_failure_jump: re_opcode_t = 14;
+           in case of failure.  Fully memoized.  */
+pub const on_failure_jump_memo: re_opcode_t = 14;
+
+        /* Like on_failure_jump but without memoization.  */
+pub const on_failure_jump_nomemo: re_opcode_t = 33;
+
+        /* Halfway between on_failure_jump and on_failure_jump_nomemo:
+           it's not memoized but counts failures to see whether memoization
+           should be enabled.  */
+pub const on_failure_jump_prememo: re_opcode_t = 34;
+
+const MEMOIZE_FAILURES: c_int = 1;
+const ON_FAILURE_JUMP_PREMEMO: re_opcode_t = on_failure_jump_prememo;
 
         /* Like on_failure_jump, but pushes a placeholder instead of the
            current string position when executed.  Upon failure,
@@ -691,9 +702,21 @@ unsafe fn print_partial_compiled_pattern (dest: *mut FILE, start: *const re_char
 
 	  endline => { fputs (c"/endline".as_ptr (), dest); }
 
-	  on_failure_jump => {
+	  on_failure_jump_memo => {
 	    EXTRACT_NUMBER_AND_INCR! (mcnt, p);
-	    fprintf (dest, c"/on_failure_jump to %td".as_ptr (),
+	    fprintf (dest, c"/on_failure_jump_memo to %td".as_ptr (),
+		     p.offset (mcnt as isize).offset_from (start));
+	  }
+
+	  on_failure_jump_nomemo => {
+	    EXTRACT_NUMBER_AND_INCR! (mcnt, p);
+	    fprintf (dest, c"/on_failure_jump_nomemo to %td".as_ptr (),
+		     p.offset (mcnt as isize).offset_from (start));
+	  }
+
+	  on_failure_jump_prememo => {
+	    EXTRACT_NUMBER_AND_INCR! (mcnt, p);
+	    fprintf (dest, c"/on_failure_jump_prememo to %td".as_ptr (),
 		     p.offset (mcnt as isize).offset_from (start));
 	  }
 
@@ -2079,7 +2102,7 @@ unsafe fn regex_compile (mut pattern: *const re_char, size: ptrdiff_t,
 			    let ofj: re_opcode_t =
 			      /* Check if the loop can match the empty string.  */
 			      if simple || !analyze_first (bufp, laststart, b, std::ptr::null_mut ())
-			      { on_failure_jump } else { on_failure_jump_loop };
+			      { ON_FAILURE_JUMP_PREMEMO } else { on_failure_jump_loop };
 			    eassert! (skip_one_char (laststart) <= b);
 
 			    if !zero_times_ok && simple
@@ -2126,7 +2149,7 @@ unsafe fn regex_compile (mut pattern: *const re_char, size: ptrdiff_t,
 			    /* A simple ? pattern.  */
 			    eassert! (zero_times_ok);
 			    GET_BUFFER_SPACE! (3);
-			    INSERT_JUMP! (on_failure_jump, laststart, b.offset (3));
+			    INSERT_JUMP! (on_failure_jump_nomemo, laststart, b.offset (3));
 			    b = b.offset (3);
 			  }
 		      }
@@ -2143,7 +2166,7 @@ unsafe fn regex_compile (mut pattern: *const re_char, size: ptrdiff_t,
 			       at the end of the loop.  */
 			    if emptyp { BUF_PUSH! (no_op); }
 			    STORE_JUMP! (if emptyp { on_failure_jump_nastyloop }
-					 else { on_failure_jump }, b, laststart);
+					 else { ON_FAILURE_JUMP_PREMEMO }, b, laststart);
 			    b = b.offset (3);
 			    if zero_times_ok
 			      {
@@ -2159,7 +2182,7 @@ unsafe fn regex_compile (mut pattern: *const re_char, size: ptrdiff_t,
 			    /* non-greedy a?? */
 			    INSERT_JUMP! (jump, laststart, b.offset (3));
 			    b = b.offset (3);
-			    INSERT_JUMP! (on_failure_jump, laststart, laststart.offset (6));
+			    INSERT_JUMP! (on_failure_jump_nomemo, laststart, laststart.offset (6));
 			    b = b.offset (3);
 			  }
 		      }
@@ -2519,7 +2542,7 @@ unsafe fn regex_compile (mut pattern: *const re_char, size: ptrdiff_t,
 		  /* Insert before the previous alternative a jump which
 		     jumps to this alternative if the former fails.  */
 		  GET_BUFFER_SPACE! (3);
-		  INSERT_JUMP! (on_failure_jump, begalt, b.offset (6));
+		  INSERT_JUMP! (on_failure_jump_nomemo, begalt, b.offset (6));
 		  pending_exact = std::ptr::null_mut ();
 		  b = b.offset (3);
 
@@ -3129,7 +3152,9 @@ unsafe fn forall_firstchar_1 (p: *const re_char, pend: *const re_char,
 		}
 	      match *newp1 as re_opcode_t
 		{
-		  on_failure_jump |
+		  on_failure_jump_memo |
+		  on_failure_jump_nomemo |
+		  on_failure_jump_prememo |
 		  on_failure_keep_string_jump |
 		  on_failure_jump_nastyloop |
 		  on_failure_jump_loop |
@@ -3145,7 +3170,9 @@ unsafe fn forall_firstchar_1 (p: *const re_char, pend: *const re_char,
 		}
 	    }
 
-	    on_failure_jump |
+	    on_failure_jump_memo |
+	    on_failure_jump_nomemo |
+	    on_failure_jump_prememo |
 	    on_failure_keep_string_jump |
 	    on_failure_jump_nastyloop |
 	    on_failure_jump_loop |
@@ -3497,7 +3524,7 @@ unsafe extern "C-unwind" fn analyze_first_fastmap (mut p: *const re_char, arg: *
         not = *p as re_opcode_t == notcategoryspec;
         p = p.offset (1);
         k = *p as c_int; p = p.offset (1);
-        j = 1 << BYTEWIDTH;
+        j = (1 << BYTEWIDTH) - 1;
         while j >= 0
 	  {
 	    if CHAR_HAS_CATEGORY (j, k) != not
@@ -4495,6 +4522,205 @@ pub unsafe extern "C-unwind" fn re_match_2 (bufp: *mut re_pattern_buffer,
 }
 
 
+const MEMO_CHAR_BIT: ptrdiff_t = 8;
+const MEMO_BITS_STEP: ptrdiff_t = 4 * std::mem::size_of::<c_int> () as ptrdiff_t;
+const MEMO_BYTES_PER_COUNTER: ptrdiff_t = 3;
+
+#[derive(Clone, Copy)]
+struct memo_bits {
+  bytes: *mut u8,
+  count: ptrdiff_t,
+}
+
+unsafe fn memo_bits_free (bs: *mut memo_bits)
+{
+  // SAFETY: VM regexp memoization boundary; `bs` points to a valid `memo_bits` initialized in `re_match_2_internal`.
+  unsafe {
+  xfree ((*bs).bytes as *mut c_void);
+  }
+}
+
+unsafe fn memo_bits_get (bs: *const memo_bits, bit: ptrdiff_t) -> bool
+{
+  // SAFETY: VM regexp memoization boundary; `bs` is valid and `bytes` has length `count` when non-null.
+  unsafe {
+  let byte_nb: ptrdiff_t = bit / MEMO_CHAR_BIT;
+  if 0 <= byte_nb && byte_nb < (*bs).count
+    { ((*(*bs).bytes.offset (byte_nb)) & (1u8 << (bit % MEMO_CHAR_BIT))) != 0 }
+  else
+    { false }
+  }
+}
+
+unsafe fn memo_bits_set_noalloc (bs: *mut memo_bits, bit: ptrdiff_t)
+{
+  // SAFETY: VM regexp memoization boundary; caller guarantees `0 <= bit / 8 < bs.count`.
+  unsafe {
+  let byte_nb: ptrdiff_t = bit / MEMO_CHAR_BIT;
+  eassert! (0 <= byte_nb && byte_nb < (*bs).count);
+  eassert! (!memo_bits_get (bs, bit));
+  let byte_ptr: *mut u8 = (*bs).bytes.offset (byte_nb);
+  *byte_ptr |= 1u8 << (bit % MEMO_CHAR_BIT);
+  eassert! (memo_bits_get (bs, bit));
+  }
+}
+
+unsafe fn memo_bits_set (bs: *mut memo_bits, bit: ptrdiff_t)
+{
+  // SAFETY: VM regexp memoization boundary; `bs` points to a valid `memo_bits` entry inside `state_failures`.
+  unsafe {
+  eassert! (bit >= 0);
+  let byte_nb: ptrdiff_t = bit / MEMO_CHAR_BIT;
+  if byte_nb >= (*bs).count
+    {
+      let oldsize: ptrdiff_t = (*bs).count;
+      let minadd: ptrdiff_t = max! (oldsize, byte_nb + 1 - oldsize);
+      let added: ptrdiff_t = ROUNDUP (minadd, MEMO_BITS_STEP);
+      (*bs).bytes = xrealloc ((*bs).bytes as *mut c_void, (oldsize + added) as usize) as *mut u8;
+      core::ptr::write_bytes ((*bs).bytes.offset (oldsize), 0, added as usize);
+      (*bs).count += added;
+      eassert! ((*bs).count > byte_nb);
+    }
+  memo_bits_set_noalloc (bs, bit);
+  }
+}
+
+unsafe fn memo_bits_new (first: ptrdiff_t) -> memo_bits
+{
+  // SAFETY: VM regexp memoization boundary; allocates zero-initialized bitset buffer for `first`.
+  unsafe {
+  let byte_nb: ptrdiff_t = first / MEMO_CHAR_BIT;
+  let initial_size: ptrdiff_t = ROUNDUP (1 + byte_nb, MEMO_BITS_STEP);
+  let bytes: *mut u8 = xmalloc (initial_size as usize) as *mut u8;
+  core::ptr::write_bytes (bytes, 0, initial_size as usize);
+  let mut bs = memo_bits { bytes, count: initial_size };
+  memo_bits_set_noalloc (&raw mut bs, first);
+  bs
+  }
+}
+
+#[derive(Clone, Copy)]
+struct memo {
+  total_failures: EMACS_INT,
+  max_offset: ptrdiff_t,
+  state_failures: *mut memo_bits,
+  nb_counters: c_int,
+  inhibit: bool,
+}
+
+unsafe extern "C-unwind" fn memo_free (ptr: *mut c_void)
+{
+  // SAFETY: unwind-protect callback freeing regexp memoization table owned by `re_match_2_internal`.
+  unsafe {
+  let m: *mut memo = ptr as *mut memo;
+  if !(*m).state_failures.is_null ()
+    {
+      let mut i: c_int = 0;
+      while i < (*m).nb_counters
+        {
+          memo_bits_free ((*m).state_failures.offset (i as isize));
+          i += 1;
+        }
+      xfree ((*m).state_failures as *mut c_void);
+    }
+  xfree (m as *mut c_void);
+  }
+}
+
+unsafe fn memo_init_failures (m: *mut memo, bufp: *mut re_pattern_buffer)
+{
+  // SAFETY: VM regexp memoization boundary; allocates counter/bitset table and registers cleanup on specpdl.
+  unsafe {
+  (*m).nb_counters = ((*bufp).used / MEMO_BYTES_PER_COUNTER) as c_int;
+  let nbytes: ptrdiff_t =
+    std::mem::size_of::<memo_bits> () as ptrdiff_t * (*m).nb_counters as ptrdiff_t;
+  (*m).state_failures = if nbytes > 0 {
+    let p = xmalloc (nbytes as usize) as *mut memo_bits;
+    core::ptr::write_bytes (p, 0, (*m).nb_counters as usize);
+    p
+  } else {
+    std::ptr::null_mut ()
+  };
+  let memo_copy: *mut memo = xmalloc (std::mem::size_of::<memo> ()) as *mut memo;
+  *memo_copy = *m;
+  record_unwind_protect_ptr (Some (memo_free), memo_copy as *mut c_void);
+  }
+}
+
+unsafe fn memo_init (_bufp: *mut re_pattern_buffer) -> memo
+{
+  // SAFETY: VM regexp memoization boundary; initializes stack-local `memo` state for `re_match_2_internal`.
+  unsafe {
+  memo {
+    total_failures: 0,
+    max_offset: 0,
+    state_failures: std::ptr::null_mut (),
+    nb_counters: 0,
+    inhibit: false,
+  }
+  }
+}
+
+unsafe fn memo_record_failure (m: *mut memo, bufp: *mut re_pattern_buffer,
+                               pat: *const re_char, strpos: ptrdiff_t)
+{
+  // SAFETY: VM regexp memoization boundary; caller ensures `pat` is within `bufp.buffer..bufp.buffer+bufp.used` and `strpos >= 0`.
+  unsafe {
+  eassert! (strpos >= 0);
+  if (*m).max_offset <= strpos
+    { (*m).max_offset = strpos + 1; }
+  if (*m).state_failures.is_null ()
+    {
+      (*m).total_failures += 1;
+      if ((*m).total_failures >> 1) > (*m).max_offset
+        { memo_init_failures (m, bufp); }
+    }
+  else
+    {
+      if (*m).inhibit
+        { return; }
+      let bytecodepos: ptrdiff_t =
+        pat.offset_from ((*bufp).buffer as *const re_char) / MEMO_BYTES_PER_COUNTER;
+      eassert! (0 <= bytecodepos && bytecodepos < (*m).nb_counters as ptrdiff_t);
+      let failures: *mut memo_bits = (*m).state_failures.offset (bytecodepos);
+      if (*failures).bytes.is_null ()
+        {
+          (*failures).count += 1;
+          if (*failures).count > (*m).max_offset
+            {
+              DEBUG_PRINT! (c"SETTING up memoization for %td!\n".as_ptr (),
+                            pat.offset_from ((*bufp).buffer as *const re_char));
+              if *pat as re_opcode_t == on_failure_jump_prememo
+                { *(pat as *mut u8) = on_failure_jump_memo as u8; }
+              *failures = memo_bits_new (strpos);
+              eassert! (!(*failures).bytes.is_null ());
+            }
+        }
+      else
+        { memo_bits_set (failures, strpos); }
+    }
+  }
+}
+
+unsafe fn memo_has_failed_p (m: *const memo, bufp: *mut re_pattern_buffer,
+                             pat: *const re_char, str_off: ptrdiff_t) -> bool
+{
+  // SAFETY: VM regexp memoization boundary; caller ensures `pat` is within compiled pattern buffer and `str_off >= 0`.
+  unsafe {
+  eassert! (str_off >= 0);
+  if !(*m).state_failures.is_null ()
+    {
+      let bytecodepos: ptrdiff_t =
+        pat.offset_from ((*bufp).buffer as *const re_char) / MEMO_BYTES_PER_COUNTER;
+      eassert! (0 <= bytecodepos && bytecodepos < (*m).nb_counters as ptrdiff_t);
+      let failures: *const memo_bits = (*m).state_failures.offset (bytecodepos);
+      if !(*failures).bytes.is_null ()
+        { return memo_bits_get (failures, str_off) && !(*m).inhibit; }
+    }
+  false
+  }
+}
+
 unsafe extern "C-unwind" fn unwind_re_match (ptr: *mut c_void)
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
@@ -5036,6 +5262,8 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
       (*(*(current_buffer! ())).text).bits |= BUFFER_TEXT_INHIBIT_SHRINKING;
     }
 
+  let mut memo_state: memo = if MEMOIZE_FAILURES != 0 { memo_init (bufp) } else { memo { total_failures: 0, max_offset: 0, state_failures: std::ptr::null_mut (), nb_counters: 0, inhibit: false } };
+
   /* Do not bother to initialize all the register variables if there are
      no groups in the pattern, as it takes a fair amount of time.  If
      there are groups, we include space for register 0 (the whole
@@ -5530,6 +5758,9 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 	  let regno: c_int = *p as c_int; p = p.offset (1);	/* Get which register to match against.  */
 	  DEBUG_PRINT! (c"EXECUTING duplicate %d.\n".as_ptr (), regno);
 
+	  if MEMOIZE_FAILURES != 0
+	    { memo_state.inhibit = true; }
+
 	  /* Can't back reference a group which we've never matched.  */
 	  eassert! (0 < regno && regno < num_regs as c_int);
 	  eassert! (REG_UNSET! (*regstart.offset (regno as isize))
@@ -5665,7 +5896,14 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 
 	/* A nasty loop is introduced by the non-greedy *? and +?.
 	   ...  */
-	on_failure_jump_nastyloop => {
+	on_failure_jump_nastyloop => 'cmd: {
+	  if MEMOIZE_FAILURES != 0
+	      && memo_has_failed_p (&raw const memo_state, bufp, p.offset (-1),
+	                            POINTER_TO_OFFSET! (d) - pos)
+	    {
+	      goto_fail = true;
+	      break 'cmd;
+	    }
 	  EXTRACT_NUMBER_AND_INCR! (mcnt, p);
 	  DEBUG_PRINT! (c"EXECUTING on_failure_jump_nastyloop %d (to %p):\n".as_ptr (),
 			mcnt, p.offset (mcnt as isize));
@@ -5685,13 +5923,30 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 
 	  /* Simple loop detecting on_failure_jump:  just check on the
 	     failure stack if the same spot was already hit earlier.  */
-	on_failure_jump_loop => {
+	on_failure_jump_loop => 'cmd: {
+	  if MEMOIZE_FAILURES != 0
+	      && memo_has_failed_p (&raw const memo_state, bufp, p.offset (-1),
+	                            POINTER_TO_OFFSET! (d) - pos)
+	    {
+	      goto_fail = true;
+	      break 'cmd;
+	    }
 	  goto_on_failure = true;
 	}
 
 	/* Uses of on_failure_jump:
 	   ... */
-	on_failure_jump => {
+	on_failure_jump_memo |
+	on_failure_jump_prememo |
+	on_failure_jump_nomemo => 'cmd: {
+	  if MEMOIZE_FAILURES != 0
+	      && *p.offset (-1) as re_opcode_t == on_failure_jump_memo
+	      && memo_has_failed_p (&raw const memo_state, bufp, p.offset (-1),
+	                            POINTER_TO_OFFSET! (d) - pos)
+	    {
+	      goto_fail = true;
+	      break 'cmd;
+	    }
 	  EXTRACT_NUMBER_AND_INCR! (mcnt, p);
 	  DEBUG_PRINT! (c"EXECUTING on_failure_jump %d (to %p):\n".as_ptr (),
 			mcnt, p.offset (mcnt as isize));
@@ -5733,7 +5988,7 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 	      {
 		/* Default to a safe 'on_failure_jump' loop.  */
 		DEBUG_PRINT! (c"  smart default => slow loop.\n".as_ptr ());
-		*p3 = on_failure_jump as u8;
+		*p3 = ON_FAILURE_JUMP_PREMEMO as u8;
 	      }
 	    DEBUG_STATEMENT! ((*regex_emacs_debug.as_mut_ptr ()) -= 2);
 	  }
@@ -5791,6 +6046,8 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 	set_number_at => {
 	  let p2: *mut u8;	/* Location of the counter.  */
 	  DEBUG_PRINT! (c"EXECUTING set_number_at.\n".as_ptr ());
+	  if MEMOIZE_FAILURES != 0
+	    { memo_state.inhibit = true; }
 
 	  EXTRACT_NUMBER_AND_INCR! (mcnt, p);
 	  /* Discard 'const', making re_search non-reentrant.  */
@@ -6144,19 +6401,49 @@ unsafe fn re_match_2_internal (bufp: *mut re_pattern_buffer,
 		goto_continue_failure_jump = true;
 	      }
 
+	      on_failure_jump_prememo => {
+		if MEMOIZE_FAILURES != 0
+		  {
+		    if (memo_state.total_failures & 7) == 0
+		      {
+			memo_record_failure (&raw mut memo_state, bufp, pat.offset (-1),
+			                     POINTER_TO_OFFSET! (str) - pos);
+		      }
+		    else
+		      { memo_state.total_failures += 1; }
+		  }
+		d = str;
+		goto_continue_failure_jump = true;
+	      }
+
 	      on_failure_jump_nastyloop => {
 		eassert! (*pat.offset (-2) as re_opcode_t == no_op);
 		PUSH_FAILURE_POINT! (pat.offset (-2), str);
+		if MEMOIZE_FAILURES != 0
+		  {
+		    memo_record_failure (&raw mut memo_state, bufp, pat.offset (-1),
+		                         POINTER_TO_OFFSET! (str) - pos);
+		  }
 		fallthrough_to_failure_jump = true;
 		d = str;
 	      }
 
 	      on_failure_jump_loop |
-	      on_failure_jump |
-	      succeed_n => {
+	      on_failure_jump_memo => {
+		if MEMOIZE_FAILURES != 0
+		  {
+		    memo_record_failure (&raw mut memo_state, bufp, pat.offset (-1),
+		                         POINTER_TO_OFFSET! (str) - pos);
+		  }
 		d = str;
 		/* C 5254-5280: the popped frame's opcode decides what `d` becomes; the segment is
 		   recomputed from `d` after the switch (C 5286-5287), never here.  */
+		goto_continue_failure_jump = true;
+	      }
+
+	      succeed_n |
+	      on_failure_jump_nomemo => {
+		d = str;
 		goto_continue_failure_jump = true;
 	      }
 

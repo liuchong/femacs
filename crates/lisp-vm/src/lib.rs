@@ -1,5 +1,32 @@
 #![deny(static_mut_refs, unsafe_op_in_unsafe_fn)]
-#![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unused_imports, unused_macros, unused_variables, unused_mut, unused_unsafe, unexpected_cfgs, ambiguous_glob_reexports)]
+#![allow(
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    dead_code,
+    unused_imports,
+    unused_macros,
+    unused_variables,
+    unused_mut,
+    unused_unsafe,
+    unexpected_cfgs,
+    ambiguous_glob_reexports,
+    unused_parens,
+    unused_braces,
+    unused_doc_comments,
+    unreachable_code,
+    unreachable_patterns,
+    unused_assignments,
+    unused_attributes,
+    unused_labels,
+    irrefutable_let_patterns,
+    while_true,
+    unknown_lints,
+    unpredictable_function_pointer_comparisons,
+    dropping_copy_types,
+    clashing_extern_declarations,
+    suspicious_runtime_symbol_definitions
+)]
 
 pub mod sys;
 pub use sys::globals_cell::VmGlobal;

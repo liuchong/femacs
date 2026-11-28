@@ -87,6 +87,8 @@ unsafe extern "C-unwind" {
   pub fn init_system_name ();
   /// C: lisp.h 4826: `extern void record_unwind_protect_excursion (void);` (eval.c).
   pub fn record_unwind_protect_excursion ();
+  /// C: marker.c: `DEFUN ("copy-marker", Fcopy_marker, ...)`.
+  pub fn Fcopy_marker (marker: Lisp_Object, type_: Lisp_Object) -> Lisp_Object;
 }
 
 /// search.c's two newline scanners C's bodies here call; lisp.h 5035-5043 declares both,
@@ -3077,13 +3079,13 @@ DEFUN! ("internal--labeled-narrow-to-region", Finternal__labeled_narrow_to_regio
   let buf: Lisp_Object = Fcurrent_buffer ();
   let outermost_restriction: Lisp_Object = list3 (Qoutermost_restriction (),
                                                    Fpoint_min_marker (),
-                                                   Fpoint_max_marker ());
+                                                   Fcopy_marker (Fpoint_max (), Qt ()));
   Fnarrow_to_region (start, end);
   if NILP (labeled_restrictions_peek_label (buf))
     { labeled_restrictions_push (buf, outermost_restriction); }
   labeled_restrictions_push (buf, list3 (label,
                                           Fpoint_min_marker (),
-                                          Fpoint_max_marker ()));
+                                          Fcopy_marker (Fpoint_max (), Qt ())));
   return Qnil ();
 });
 

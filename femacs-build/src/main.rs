@@ -1437,7 +1437,7 @@ configuration (see PORTING.md 2.1's setup steps)");
     let elisp_bin = std::env::var_os("FEMACS_ELISP")
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| std::ffi::OsString::from("elisp"));
-    match Command::new(elisp_bin)
+    match Command::new(&elisp_bin)
         .current_dir(REPO)
         .args(["--batch", "-Q", "--script", "tools/check-ledger-ticks.el"])
         .status()
@@ -1492,10 +1492,13 @@ configuration (see PORTING.md 2.1's setup steps)");
         return fail(e);
     }
     println!("== unsafe boundary gate ==");
-    match Command::new("python3")
+    match Command::new(&elisp_bin)
         .current_dir(REPO)
         .args([
-            "tools/check-unsafe-boundary.py",
+            "--batch",
+            "-Q",
+            "--script",
+            "tools/check-unsafe-boundary.el",
             "--manifest",
             "tools/unsafe-boundary-manifest.json",
             "--require-no-file-allows",

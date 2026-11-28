@@ -8994,6 +8994,18 @@ class EmacsView: NSView, NSTextInputClient, NSWindowDelegate {
     /* C 9387-9395: the dead `#else` arm (see the note above).  */
   }
 
+  /// Guard against calling redisplay while waiting_for_input is set (bug#81619).
+  private func ns_safe_redisplay() {
+    let owfi = waiting_for_input_get()                          // C 9419
+    waiting_for_input_set(false)                                // C 9420
+    block_input()                                               // C 9421
+
+    redisplay()                                                 // C 9423
+
+    unblock_input()                                             // C 9425
+    waiting_for_input_set(owfi)                                 // C 9426
+  }
+
   /// C 9399-9428: `- (void)layoutSublayersOfLayer: (CALayer *)layer` - the
   /// `NS_IMPL_COCOA && MIN_REQUIRED >= 101400` arm (this target's), with C 9400-9409's comment
   /// kept.  It is not an `override` in Swift: `CALayerDelegate`'s method is only reached through
@@ -9001,19 +9013,9 @@ class EmacsView: NSView, NSTextInputClient, NSWindowDelegate {
   /// `redisplaying_p`, `FRAME_GARBAGED_P`, `waiting_for_input` and `redisplay` are this round's
   /// entries.
   @objc func layoutSublayers(of layer: CALayer) {
-    if !redisplaying_p() && frame_garbaged_p(emacsframe) {      // C 9412
-      /* C 9414-9418: "If there is IO going on when redisplay is run here Emacs crashes.  I think
-         it's because this code will always be run within the run loop and for whatever reason
-         processing input is dangerous.  This technique was stolen wholesale from nsmenu.m and
-         seems to work."  */
-      let owfi = waiting_for_input_get()                        // C 9419
-      waiting_for_input_set(false)                              // C 9420
-      block_input()                                             // C 9421
-
-      redisplay()                                               // C 9423
-
-      unblock_input()                                           // C 9425
-      waiting_for_input_set(owfi)                               // C 9426
+    if !redisplaying_p() && frame_garbaged_p(emacsframe)
+       && (self.window?.inLiveResize ?? false) {               // C 9412
+      ns_safe_redisplay()                                       // C 9423
     }
   }
 
@@ -9111,7 +9113,7 @@ class EmacsView: NSView, NSTextInputClient, NSWindowDelegate {
       safe_funcall(Int($0.count), $0.baseAddress)              // C 9528-9529 (C's `safe_calln`)
     }
 
-    redisplay()                                                // C 9531
+    ns_safe_redisplay()                                        // C 9531
 
     _ = unbind_to(count, Qnil())                               // C 9534
     return .generic                                            // C 9535
@@ -11793,20 +11795,15 @@ func ns_display_info_terminal(_ f: UnsafeMutableRawPointer?) -> UnsafeMutableRaw
 fileprivate func ns_displays_reconfigured(_ display: CGDirectDisplayID,
                                           _ flags: CGDisplayChangeSummaryFlags,
                                           _ user_info: UnsafeMutableRawPointer?) {
-  var ie = input_event(bits: 0, code: 0, modifiers: 0, x: nil, y: nil, timestamp: 0,
-                       frame_or_window: nil, arg: nil, device: nil)   // C 5843
-  var ev: UnsafeMutablePointer<buffered_input_event>? = nil           // C 5844
-  var new_monitors: Lisp_Object = nil                                 // C 5845
-
-  EVENT_INIT(&ie)                                                     // C 5847
-
-  new_monitors = Fns_display_monitor_attributes_list(Qnil())          // C 5849
-
-  if !NILP(Fequal(new_monitors, last_known_monitors)) {               // C 5851
+  if flags.contains(.beginConfigurationFlag) {
     return
   }
 
-  last_known_monitors = new_monitors                                  // C 5854
+  var ie = input_event(bits: 0, code: 0, modifiers: 0, x: nil, y: nil, timestamp: 0,
+                       frame_or_window: nil, arg: nil, device: nil)   // C 5843
+  var ev: UnsafeMutablePointer<buffered_input_event>? = nil           // C 5844
+
+  EVENT_INIT(&ie)                                                     // C 5847
 
   // C 5856-5858: the buffer's address is C's array decay, and the two branches are C's own
   // (a wrap to the last slot when the store pointer is at the array's start).

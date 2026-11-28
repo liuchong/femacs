@@ -6670,10 +6670,11 @@ pub unsafe extern "C-unwind" fn hash_table_alloc_bytes (nbytes: ptrdiff_t) -> *m
   unsafe {
   if nbytes == 0
     { return std::ptr::null_mut (); }
+  let result: *mut c_void = xmalloc (nbytes as size_t);
   tally_consing (nbytes);
   /* C 5411: `hash_table_allocated_bytes += nbytes;` on a signed ptrdiff_t (wraps in C).  */
   (*hash_table_allocated_bytes.as_mut_ptr ()) = (*hash_table_allocated_bytes.as_mut_ptr ()).wrapping_add (nbytes);
-  return xmalloc (nbytes as size_t);
+  return result;
 
   }
 }
