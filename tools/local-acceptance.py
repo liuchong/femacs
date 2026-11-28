@@ -151,7 +151,8 @@ def main():
             prev_py=env.get('PYTHONPATH','')
             env['PYTHONPATH']=f'{user_site}:{prev_py}' if prev_py else user_site
         def check(name,argv):rows.append(run_check(name,argv,out,env))
-        check('root-inputs',[sys.executable,'tools/test-repository-bootstrap.py'])
+        elisp_bin=os.environ.get('FEMACS_ELISP') or 'elisp'
+        check('root-inputs',[elisp_bin,'--batch','-Q','--script','tools/test-repository-bootstrap.el'])
         check('ert-components',[sys.executable,'tools/test-ert-harness.py','--json-out',out/'ert-components.json'])
         check('acceptance-components',[sys.executable,'tools/test-macos-stability.py'])
         check('bundle-signature',['codesign','--verify','--deep','--strict',app])

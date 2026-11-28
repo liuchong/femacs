@@ -1108,6 +1108,42 @@ fn apply_configured_paths_raw(config: &HostInitConfig) {
     }
 }
 
+fn bind_script_command_line_args_raw(script_abs: &str, argv_strs: &[String]) {
+    // SAFETY: Caller holds VM lock inside an `UnbindGuard` scope and has already captured `specpdl`
+    // depth; dynamically binds `command-line-args` to `(<prog> "-scriptload" <script> ...argv)`.
+    unsafe {
+        let cmd_args_sym = intern_c_string(c"command-line-args".as_ptr());
+        let prog_str = if !NILP(Fboundp(cmd_args_sym)) {
+            let cur = Fsymbol_value(cmd_args_sym);
+            if CONSP(cur) && STRINGP(XCAR(cur)) {
+                raw_string_to_owned(XCAR(cur)).unwrap_or_else(|| "elisp".to_string())
+            } else {
+                "elisp".to_string()
+            }
+        } else {
+            "elisp".to_string()
+        };
+
+        let mut list = lisp_h_Qnil();
+        let mut roots = ScopedLispRoot::new(&[list, lisp_h_Qnil()]);
+        for item in argv_strs.iter().rev() {
+            let s = build_utf8_str(item);
+            roots.set(1, s);
+            list = Fcons(s, list);
+            roots.set(0, list);
+            roots.set(1, lisp_h_Qnil());
+        }
+        for head in [prog_str.as_str(), "-scriptload", script_abs].iter().rev() {
+            let s = build_utf8_str(head);
+            roots.set(1, s);
+            list = Fcons(s, list);
+            roots.set(0, list);
+            roots.set(1, lisp_h_Qnil());
+        }
+        specbind(cmd_args_sym, list);
+    }
+}
+
 fn bind_argv_list_raw(argv_strs: &[String]) {
     // SAFETY: Caller holds VM lock inside an `UnbindGuard` scope and has already captured `specpdl`
     // depth; dynamically binds `command-line-args-left` and `argv` cleanly.
@@ -2130,6 +2166,7 @@ impl HeadlessVm {
                 let count = current_specpdl_index();
                 let _unbind = UnbindGuard { target: count };
                 bind_argv_list_raw(&argv_strs);
+                bind_script_command_line_args_raw(&abs_s, &argv_strs);
 
                 let file_lisp = build_utf8_str(&abs_s);
                 let mut root = ScopedLispRoot::new(&[file_lisp, lisp_h_Qnil()]);

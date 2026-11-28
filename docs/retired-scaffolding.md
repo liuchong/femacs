@@ -118,3 +118,21 @@ G4 Android historical diagnostic stages: `back`, kernel-wchan-only `threads`, te
 | 路径 / 入口 | 原用途 / 退役依据 | 取代者 / 恢复依据 | 日期 |
 | --- | --- | --- | --- |
 | `tools/check-crate-boundaries.py` | 校验编辑器/独立 crate 隔离与零 C 编译器依赖的 Python 检查脚本（`4,193` B，SHA-256 `b6f812e1802689fa187b717bf8e20b8e15b8c1f4b85007993c20d7b2f8e49694`）；已重写为纯 Lisp 实现并通过等价逻辑与自测 | `tools/check-crate-boundaries.el`（由已发布 `elisp 0.0.1` 执行，`femacs-build release check` 与 `static/crate-boundaries` 唯一调用）；可由 `git show 07f77fb0:tools/check-crate-boundaries.py` 恢复 | 2026-11-28 |
+
+## 十、工具脚本迁移至 `elisp` 第二批退役（2026-11-28）
+
+延续将纯静态检查与仓库引导验收迁移至独立 `elisp` 的第二批退役：
+
+| 路径 / 入口 | 原用途 / 退役依据 | 取代者 / 恢复依据 | 日期 |
+| --- | --- | --- | --- |
+| `tools/check-cli-options.py` | 校验 `Fe` 启动器参数与 Rust port/启动文件选项无冲突的 Python 脚本（`3,066` B，SHA-256 `7d3ccda26e7c47d1336361d6b681183d0356d45db0f4f2aab105e7af1e3301ce`）；已重写为纯 Lisp 并通过 `--self-test` 4/4 与实测等价 | `tools/check-cli-options.el`（支持 `--self-test`、`--upstream` 及 port/reference 全扫描）；可由 `git show 2f35c74c:tools/check-cli-options.py` 恢复 | 2026-11-28 |
+| `tools/test-repository-bootstrap.py` | 独立仓库布局、`.gitignore`、`build-support` 与清洁导出检查 Python 脚本（`4,495` B，SHA-256 `b95077b041f508e286e369038c6884d5ed0e20b347e7ca1af07878568de03484`）；已重写为纯 Lisp 并通过 `--self-test` 与 `4/4` 实测 | `tools/test-repository-bootstrap.el`（含 JSON 输出、`--before` 与 `--export`）；可由 `git show 2f35c74c:tools/test-repository-bootstrap.py` 恢复 | 2026-11-28 |
+| `tools/check-ledger-ticks.py` | 校验 `docs/ports/*.md` 勾选函数名与 Rust 实现及安全 helper 规则一致的 Python 脚本（`12,096` B，SHA-256 `10249bbe2958a9124343fa7d043f2a5e969b064ef590bed96fc07e8a140b404e`）；已重写为纯 Lisp 并通过 `--selftest` 6/6 及精确同口径 `58`/`33`/`352` 实测 | `tools/check-ledger-ticks.el`（`femacs-build` 与 `static/ledger-ticks` 唯一调用）；可由 `git show 2f35c74c:tools/check-ledger-ticks.py` 恢复 | 2026-11-28 |
+
+## 十一、工具脚本迁移至 `elisp` 第三批退役（2026-11-29）
+
+将裸产品名注释与工具文本检查迁移至独立 `elisp` 的第三批退役：
+
+| 路径 / 入口 | 原用途 / 退役依据 | 取代者 / 恢复依据 | 日期 |
+| --- | --- | --- | --- |
+| `tools/check-own-voice.py` | 检查移植注释与仓库自有工具文本是否误用参照产品裸名的 Python 脚本（`32,809` B，SHA-256 `a8b7a57b771eaed8f16943be7cb6f93dd9beec001da815893bf22fc23282a23c`）；已重写为纯 Lisp 并通过 `--selftest` 20/20 及全量等价实测（`800` 移植命中、`0` 自有声音违规） | `tools/check-own-voice.el`（`femacs-build release check`、`femacs-build gate`、`suite-static` 及 U2/U6/U7/U8 脚本唯一调用）；可由 `git show 2f35c74c:tools/check-own-voice.py` 恢复 | 2026-11-29 |

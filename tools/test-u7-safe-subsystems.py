@@ -136,10 +136,10 @@ def check_static_and_nm_gates(terminal_bin: Path, temacs_bin: Path) -> dict:
         ("check-globals", [sys.executable, "tools/check-globals.py"]),
         ("check-defvar-carriers", [sys.executable, "tools/check-defvar-carriers.py"]),
         ("check-mirror-dupes", [sys.executable, "tools/check-mirror-dupes.py"]),
-        ("check-ledger-ticks", [sys.executable, "tools/check-ledger-ticks.py"]),
+        ("check-ledger-ticks", [os.environ.get("FEMACS_ELISP") or "elisp", "--batch", "-Q", "--script", "tools/check-ledger-ticks.el"]),
         ("check-libshadows", [sys.executable, "tools/check-libshadows.py"]),
         ("check-declarations", [sys.executable, "tools/check-declarations.py"]),
-        ("check-own-voice", [sys.executable, "tools/check-own-voice.py"]),
+        ("check-own-voice", [os.environ.get("FEMACS_ELISP") or "elisp", "--batch", "-Q", "--script", "tools/check-own-voice.el"]),
     ]
     summary: dict[str, object] = {}
     for label, cmd in gates:

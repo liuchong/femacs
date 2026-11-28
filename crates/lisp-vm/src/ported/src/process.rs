@@ -2057,6 +2057,8 @@ DEFUN! ("process-status", Fprocess_status, Sprocess_status, 1, 1, 0,
     { return process; }
 
   p = XPROCESS (process);
+  #[cfg (feature = "isolate_vm")]
+  poll_isolate_child_processes ();
   if (process_bits! (raw_status_new, p))
     { update_status (p); }
   status = (*p).status;
@@ -6291,6 +6293,9 @@ pub unsafe fn wait_reading_process_output (time_limit: i64, nsecs: c_int, read_k
       if (read_kbd < 0 && kbd_is_ours ())
 	{ set_waiting_for_input (&raw mut timeout); }
 
+      #[cfg (feature = "isolate_vm")]
+      let isolate_live_child: bool = poll_isolate_child_processes ();
+
       /* If status of something has changed, and no input is available, notify the user of
 	 the change right away.  After this explicit check, we'll let the SIGCHLD handler
 	 zap timeout to get our attention.  */
@@ -6644,6 +6649,14 @@ pub unsafe fn wait_reading_process_output (time_limit: i64, nsecs: c_int, read_k
 	      }
 	  }
 
+	  #[cfg (feature = "isolate_vm")]
+	  if (isolate_live_child)
+	    {
+	      let isolate_timeout: timespec = make_timespec (0, 10000000);
+	      if (timespec_cmp (isolate_timeout, timeout) < 0)
+		{ timeout = isolate_timeout; }
+	    }
+
 	  /* Android requires using a replacement for pselect in android.c to poll for events
 	     (C 5805-5815, `#if defined HAVE_ANDROID && !defined ANDROID_STUBIFY`).  */
 	  #[cfg (feature = "have_android")]
@@ -6713,6 +6726,11 @@ pub unsafe fn wait_reading_process_output (time_limit: i64, nsecs: c_int, read_k
 
       /*  If we woke up due to SIGWINCH, actually change size now.  */
       do_pending_window_change (false);
+
+      #[cfg (feature = "isolate_vm")]
+      {
+        poll_isolate_child_processes ();
+      }
 
       if (nfds == 0)
 	{
@@ -8808,6 +8826,71 @@ unsafe extern "C" fn handle_child_signal (sig: c_int)
     catch_child_signal ();
   }
 
+  }
+}
+
+/// Non-blocking child reap fallback when running inside `isolate_vm`, where global `SIGCHLD`
+/// handlers cannot safely bind to one VM instance.  Returns whether any live child remains.
+#[cfg (feature = "isolate_vm")]
+unsafe fn poll_isolate_child_processes () -> bool
+{
+  // SAFETY: low-level VM/OS subsystem boundary; caller upholds active isolate thread ownership,
+  // valid `Vprocess_alist` / `deleted_pid_list` slots, and non-blocking `waitpid` (`WNOHANG`) reaping.
+  unsafe {
+  if !crate::sys::isolate::is_isolate_active ()
+    { return false; }
+
+  let mut tail: Lisp_Object = (*deleted_pid_list.as_mut_ptr ());
+  while CONSP (tail)
+    {
+      let all_pids_are_fixnums: bool
+	= MOST_NEGATIVE_FIXNUM <= PID_T_MIN
+	  && PID_T_MAX <= MOST_POSITIVE_FIXNUM;
+      let head: Lisp_Object = XCAR (tail);
+      if (! CONSP (head))
+	{ tail = XCDR (tail); continue; }
+      let xpid: Lisp_Object = XCAR (head);
+      if (if all_pids_are_fixnums { FIXNUMP (xpid) } else { INTEGERP (xpid) })
+	{
+	  let mut deleted_pid: i64 = 0;
+	  if (integer_to_intmax (xpid, &raw mut deleted_pid)
+	      && child_status_changed (deleted_pid as pid_t, std::ptr::null_mut (), 0) != 0)
+	    {
+	      if (STRINGP (XCDR (head)))
+		{ unlink (SSDATA (XCDR (head)) as *const c_char); }
+	      XSETCAR (tail, Qnil ());
+	    }
+	}
+      tail = XCDR (tail);
+    }
+
+  let mut proc_: Lisp_Object;
+  let mut has_live_child: bool = false;
+  FOR_EACH_PROCESS! (tail, proc_, {
+    let p: *mut Lisp_Process = XPROCESS (proc_);
+    if (process_bits! (alive, p) && (*p).pid > 0)
+      {
+	let mut status: c_int = 0;
+	if (child_status_changed ((*p).pid, &raw mut status, WUNTRACED | WCONTINUED) != 0)
+	  {
+	    (*process_tick.as_mut_ptr ()) += 1;
+	    (*p).tick = (*process_tick.as_mut_ptr ());
+	    (*p).raw_status = status;
+	    process_bits! (raw_status_new, p, 1);
+	    if (WIFSIGNALED (status) || WIFEXITED (status))
+	      {
+		process_bits! (alive, p, 0);
+		if ((*p).infd >= 0)
+		  { delete_read_fd ((*p).infd); }
+	      }
+	    else
+	      { has_live_child = true; }
+	  }
+	else
+	  { has_live_child = true; }
+      }
+  });
+  has_live_child
   }
 }
 

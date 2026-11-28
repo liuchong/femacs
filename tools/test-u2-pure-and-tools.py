@@ -598,7 +598,11 @@ def main() -> int:
             got_sha = hashlib.sha256(git_show.stdout).hexdigest()
             assert got_sha == want_sha, f"SHA-256 mismatch for {rel}: {got_sha} != {want_sha}"
 
-        own_voice = run_cmd([sys.executable, str(REPO / "tools/check-own-voice.py")], timeout=30.0)
+        elisp_bin = os.environ.get("FEMACS_ELISP") or "elisp"
+        own_voice = run_cmd(
+            [elisp_bin, "--batch", "-Q", "--script", str(REPO / "tools/check-own-voice.el")],
+            timeout=60.0,
+        )
         # Verify zero own-voice findings in any file touched in U2 (ignore pre-existing test-stable-suite.py:1228).
         bad_lines = [
             ln
@@ -607,7 +611,10 @@ def main() -> int:
         ]
         assert not bad_lines, f"own-voice violations: {bad_lines}"
 
-        ledger_ticks = run_cmd([sys.executable, str(REPO / "tools/check-ledger-ticks.py")], timeout=30.0)
+        ledger_ticks = run_cmd(
+            [elisp_bin, "--batch", "-Q", "--script", str(REPO / "tools/check-ledger-ticks.el")],
+            timeout=30.0,
+        )
         assert ledger_ticks.returncode == 0, ledger_ticks.stdout.decode(errors="replace")
         return {"retired_verified": len(RETIRED_U2_ITEMS), "recovery_commit": RECOVERY_COMMIT}
 

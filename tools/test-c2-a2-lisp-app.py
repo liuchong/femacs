@@ -990,8 +990,9 @@ def run_acceptance(args: argparse.Namespace) -> int:
 
         export_dir = tmp_root / "clean-export"
         hidden_dir = tmp_root / "clean-export-hidden"
+        elisp_bin = os.environ.get("FEMACS_ELISP") or "elisp"
         exp = run_cmd(
-            [sys.executable, "tools/test-repository-bootstrap.py", "--export", str(export_dir)],
+            [elisp_bin, "--batch", "-Q", "--script", "tools/test-repository-bootstrap.el", "--", "--export", str(export_dir)],
             cwd=REPO,
             timeout=180,
         )

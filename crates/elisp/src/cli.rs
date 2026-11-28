@@ -873,13 +873,18 @@ fn parse_legacy_flags(args: &[OsString]) -> Result<Command, (i32, String)> {
                 });
             }
             "--" => {
+                actions.push(BatchAction::ExtraArg(OsString::from("--")));
                 for extra in &args[idx + 1..] {
                     actions.push(BatchAction::ExtraArg(extra.clone()));
                 }
                 break;
             }
             _ if s.starts_with('-') => {
-                return Err((2, format!("unknown option: {s}")));
+                if batch || !actions.is_empty() {
+                    actions.push(BatchAction::ExtraArg(raw.clone()));
+                } else {
+                    return Err((2, format!("unknown option: {s}")));
+                }
             }
             _ => {
                 actions.push(BatchAction::ExtraArg(raw.clone()));
@@ -948,9 +953,10 @@ pub fn actions_to_argv(actions: &[BatchAction]) -> Vec<OsString> {
                 out.push(OsString::from("-e"));
                 out.push(OsString::from(form));
             }
-            BatchAction::Funcall { func, .. } => {
+            BatchAction::Funcall { func, args } => {
                 out.push(OsString::from("-f"));
                 out.push(OsString::from(func));
+                out.extend(args.iter().cloned());
             }
             BatchAction::Script { path, args } => {
                 out.push(OsString::from("--script"));
@@ -1115,14 +1121,32 @@ fn run_batch_actions(
                 }
             }
             BatchAction::Funcall { func, args } => {
-                engine.funcall_with_args_left(&func, &args)?;
-                idx += 1;
+                let mut tail_argv = args;
+                tail_argv.extend(actions_to_argv(&queue[idx + 1..]));
+                let next_argv = engine.funcall_with_args_left(&func, &tail_argv)?;
+                if next_argv == tail_argv {
+                    idx += 1;
+                } else {
+                    match parse_remaining_batch_actions(&next_argv) {
+                        Ok(next_actions) => {
+                            queue = next_actions;
+                            idx = 0;
+                        }
+                        Err((code, msg)) => {
+                            eprintln!("elisp: {msg}");
+                            return Ok(code);
+                        }
+                    }
+                }
             }
             BatchAction::Script { path, args } => {
                 engine.run_script(&path, &args)?;
                 break;
             }
             BatchAction::ExtraArg(arg) => {
+                if arg == "--" {
+                    break;
+                }
                 eprintln!(
                     "elisp: unrecognized option or argument: {}",
                     arg.to_string_lossy()

@@ -609,8 +609,8 @@
           "kind": "literal-location; not a call proof"
         },
         {
-          "path": "tools/check-own-voice.py",
-          "anchor": "baseline line 675",
+          "path": "tools/check-own-voice.el",
+          "anchor": "cov--own-exempt",
           "kind": "literal-location; not a call proof"
         }
       ],
@@ -1660,9 +1660,9 @@
           "kind": "literal-location; not a call proof"
         },
         {
-          "path": "tools/test-repository-bootstrap.py",
-          "anchor": "baseline line 65",
-          "kind": "literal-location; not a call proof"
+          "path": "tools/test-repository-bootstrap.el",
+          "anchor": "launcher and editor option names",
+          "kind": "current explicit dispatch/import/documented invocation"
         },
         {
           "path": "femacs-build/src/main.rs",
@@ -2127,13 +2127,8 @@
       "family": "comparison-gate",
       "readers": [
         {
-          "path": "tools/check-own-voice.py",
-          "anchor": "baseline line 73",
-          "kind": "literal-location; not a call proof"
-        },
-        {
-          "path": "tools/check-own-voice.py",
-          "anchor": "baseline line 304",
+          "path": "tools/check-own-voice.el",
+          "anchor": "cov--own-exempt",
           "kind": "literal-location; not a call proof"
         },
         {
@@ -2465,17 +2460,11 @@
       "bytes": 12096,
       "git_blob": "5b28ca0ebc1f4fe0bba2efaba936b419a99a1962",
       "family": "comparison-gate",
-      "readers": [
-        {
-          "path": "femacs-build/src/main.rs",
-          "anchor": "baseline line 1655",
-          "kind": "literal-location; not a call proof"
-        }
-      ],
-      "decision": "retain",
-      "replacement": null,
-      "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively",
+      "readers": [],
+      "decision": "retire",
+      "replacement": "tools/check-ledger-ticks.el",
+      "reason": "retired Python gate replaced by pure Lisp tools/check-ledger-ticks.el executed via elisp (Batch 2)",
+      "uncertainty": null,
       "current_sha256": "10249bbe2958a9124343fa7d043f2a5e969b064ef590bed96fc07e8a140b404e",
       "current_bytes": 12018
     },
@@ -2605,19 +2594,11 @@
       "bytes": 32809,
       "git_blob": "ba33ab2f049e49386c7dc6adcf41bf19bb0453c6",
       "family": "comparison-gate",
-      "readers": [
-        {
-          "path": "femacs-build/src/main.rs",
-          "anchor": "baseline line 1908",
-          "kind": "literal-location; not a call proof"
-        }
-      ],
-      "decision": "retain",
-      "replacement": null,
-      "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively",
-      "current_sha256": "a8b7a57b771eaed8f16943be7cb6f93dd9beec001da815893bf22fc23282a23c",
-      "current_bytes": 32809
+      "readers": [],
+      "decision": "retire",
+      "replacement": "tools/check-own-voice.el",
+      "reason": "migrated to pure FEmacs elisp implementation tools/check-own-voice.el; parity verified",
+      "uncertainty": "complete dynamic readers not proved; retained conservatively"
     },
     {
       "path": "tools/check-platform-inventory.py",
@@ -2645,9 +2626,9 @@
       "family": "comparison-gate",
       "readers": [
         {
-          "path": "tools/check-ledger-ticks.py",
-          "anchor": "baseline line 31",
-          "kind": "literal-location; not a call proof"
+          "path": "tools/check-ledger-ticks.el",
+          "anchor": "fe-ticks--self-test",
+          "kind": "current explicit dispatch/import/documented invocation"
         }
       ],
       "decision": "retain",
@@ -2842,8 +2823,8 @@
           "kind": "literal-location; not a call proof"
         },
         {
-          "path": "tools/check-own-voice.py",
-          "anchor": "baseline line 74",
+          "path": "tools/check-own-voice.el",
+          "anchor": "cov--own-exempt",
           "kind": "literal-location; not a call proof"
         }
       ],
@@ -3855,7 +3836,7 @@
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
       "current_sha256": "f78aec69e408784fada16019853729882be584b51a212680555b79e3a9da6e26",
-      "current_bytes": 17783
+      "current_bytes": 18063
     },
     {
       "path": "tools/gen-macos-runtime.py",
@@ -3880,7 +3861,7 @@
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
       "current_sha256": "d4923bb9f6caa4add26d9bbbee58ac699c1232c94972cd83d181ec3f3d9c379a",
-      "current_bytes": 5183
+      "current_bytes": 5280
     },
     {
       "path": "tools/gen-platform-arms.py",
@@ -4108,8 +4089,8 @@
       "replacement": null,
       "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
       "uncertainty": "complete dynamic readers not proved; retained conservatively",
-      "current_sha256": "474a0dea146576efa321c1009e234508675670406676977766bc1f2e92f0d8c7",
-      "current_bytes": 10603
+      "current_sha256": "65aa76b547dfd25cc050b0a0462aaa28660ba66824682efb744b4f9c40cf8335",
+      "current_bytes": 10684
     },
     {
       "path": "tools/pgo/eval.el",
@@ -4513,22 +4494,11 @@
       "bytes": 4495,
       "git_blob": "4988ed61de7439b3dcb90b28b83be4de98ec1973",
       "family": "test",
-      "readers": [
-        {
-          "path": ".github/workflows/ci.yml",
-          "anchor": "baseline line 17",
-          "kind": "literal-location; not a call proof"
-        },
-        {
-          "path": "tools/local-acceptance.py",
-          "anchor": "baseline line 149",
-          "kind": "literal-location; not a call proof"
-        }
-      ],
-      "decision": "retain",
-      "replacement": null,
-      "reason": "retain required or unproved input; no removal inferred from language/name/literal absence",
-      "uncertainty": "complete dynamic readers not proved; retained conservatively",
+      "readers": [],
+      "decision": "retire",
+      "replacement": "tools/test-repository-bootstrap.el",
+      "reason": "retired Python gate replaced by pure Lisp tools/test-repository-bootstrap.el executed via elisp (Batch 2)",
+      "uncertainty": null,
       "current_sha256": "b95077b041f508e286e369038c6884d5ed0e20b347e7ca1af07878568de03484",
       "current_bytes": 4384
     },
@@ -4717,20 +4687,36 @@
       "uncertainty": null
     },
     {
+      "path": "tools/check-cli-options.el",
+      "sha256": "5f3ca2237d6460c4066e59c2f28ec196388b78e6649d9683099fefdf9001dd40",
+      "bytes": 8324,
+      "family": "comparison-gate",
+      "decision": "retain",
+      "replacement": null,
+      "reason": "verify Fe launcher options against Rust port and startup sources using elisp (Batch 2)",
+      "readers": [
+        {
+          "path": "tools/test-repository-bootstrap.el",
+          "anchor": "fe-boot--check-launcher-options",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/testing/suites/suite-static.el",
+          "anchor": "static/repository-bootstrap",
+          "kind": "fe-test-static-case"
+        }
+      ],
+      "uncertainty": null
+    },
+    {
       "path": "tools/check-cli-options.py",
       "sha256": "7d3ccda26e7c47d1336361d6b681183d0356d45db0f4f2aab105e7af1e3301ce",
       "bytes": 3066,
       "family": "comparison-gate",
-      "decision": "retain",
-      "replacement": null,
-      "reason": "owned U1-U5 / Stage I-III verification or safety boundary input; explicit reader retained",
-      "readers": [
-        {
-          "path": "tools/test-repository-bootstrap.py",
-          "anchor": "tools/check-cli-options.py",
-          "kind": "current explicit dispatch/import/documented invocation"
-        }
-      ],
+      "decision": "retire",
+      "replacement": "tools/check-cli-options.el",
+      "reason": "retired Python gate replaced by pure Lisp tools/check-cli-options.el executed via elisp (Batch 2)",
+      "readers": [],
       "uncertainty": null
     },
     {
@@ -4764,6 +4750,75 @@
       "replacement": "tools/check-crate-boundaries.el",
       "reason": "retired Python gate replaced by pure Lisp tools/check-crate-boundaries.el executed via published elisp (CLN321)",
       "readers": [],
+      "uncertainty": null
+    },
+    {
+      "path": "tools/check-ledger-ticks.el",
+      "sha256": "eb26c96e5d3d7feffb3d6cafa383172986ce2ea54ddf6253a45938a5be011dd4",
+      "bytes": 15046,
+      "family": "comparison-gate",
+      "decision": "retain",
+      "replacement": null,
+      "reason": "verify porting ledger symbol ticks consistency using elisp (Batch 2)",
+      "readers": [
+        {
+          "path": "femacs-build/src/main.rs",
+          "anchor": "tools/check-ledger-ticks.el",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/testing/suites/suite-static.el",
+          "anchor": "static/ledger-ticks",
+          "kind": "fe-test-static-case"
+        }
+      ],
+      "uncertainty": null
+    },
+    {
+      "path": "tools/check-own-voice.el",
+      "sha256": "49899c619f1a7b80c38f6f00999de0fc033516aa383edc27c46f549be72b447a",
+      "bytes": 38429,
+      "family": "comparison-gate",
+      "decision": "retain",
+      "replacement": null,
+      "reason": "pure FEmacs elisp own-voice gate replacing tools/check-own-voice.py",
+      "readers": [
+        {
+          "path": "femacs-build/src/release.rs",
+          "anchor": "OWN_VOICE_SCRIPT",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "femacs-build/src/main.rs",
+          "anchor": "tools/check-own-voice.el",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/testing/suites/suite-static.el",
+          "anchor": "static/own-voice",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-u2-pure-and-tools.py",
+          "anchor": "tools/check-own-voice.el",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-u6-globals-and-primitives.py",
+          "anchor": "check-own-voice",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-u7-safe-subsystems.py",
+          "anchor": "check-own-voice",
+          "kind": "current explicit dispatch/import/documented invocation"
+        },
+        {
+          "path": "tools/test-u8-au8-integration.py",
+          "anchor": "repo-own-voice-differential",
+          "kind": "current explicit dispatch/import/documented invocation"
+        }
+      ],
       "uncertainty": null
     },
     {
@@ -7351,8 +7406,8 @@
     },
     {
       "path": "tools/test-c2-a2-lisp-app.py",
-      "sha256": "d6f21612754ea0371be674453eab32038417c8458a8e0dca8355feec222396f0",
-      "bytes": 42606,
+      "sha256": "eee0be111832c0e3b7477ee35d4544a4bbd5eeb43022f787b5235addddf8cdfa",
+      "bytes": 42698,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -7969,6 +8024,28 @@
       "uncertainty": null
     },
     {
+      "path": "tools/test-repository-bootstrap.el",
+      "sha256": "5134a8ce35e2422991c61e15779381edaf6a4b6c4bd98a49748d45329756cfde",
+      "bytes": 11162,
+      "family": "test",
+      "decision": "retain",
+      "replacement": null,
+      "reason": "verify standalone repository layout, ignore rules, owned build descriptions, and clean export using elisp (Batch 2)",
+      "readers": [
+        {
+          "path": "tools/testing/suites/suite-static.el",
+          "anchor": "static/repository-bootstrap",
+          "kind": "fe-test-static-case"
+        },
+        {
+          "path": "tools/local-acceptance.py",
+          "anchor": "root-inputs",
+          "kind": "current explicit dispatch/import/documented invocation"
+        }
+      ],
+      "uncertainty": null
+    },
+    {
       "path": "tools/test-runtime-acceptance.py",
       "sha256": "8c1f4610c9f91083024e8f3e7662f00ddcc41e44c5a180ab348f093b6768e480",
       "bytes": 36625,
@@ -8463,8 +8540,8 @@
     },
     {
       "path": "tools/test-u2-pure-and-tools.py",
-      "sha256": "33d0eba5a3ce0ccae7b12800cff3bca9176132592888ab0740238a44483da1ee",
-      "bytes": 28924,
+      "sha256": "8a10231bdf8ab268b8b3880802623dbfb4fdb7a825269dc342d3289eb4aa09a6",
+      "bytes": 29104,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8548,8 +8625,8 @@
     },
     {
       "path": "tools/test-u6-globals-and-primitives.py",
-      "sha256": "9d0795e19b59fbf7ef07d1876b8f9ee2084256cefad0e8702b18a714b699934c",
-      "bytes": 18746,
+      "sha256": "c223415281d592ea35c42ca26a92d0679296b707b7f216d46815025fc8046433",
+      "bytes": 18858,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8565,8 +8642,8 @@
     },
     {
       "path": "tools/test-u7-safe-subsystems.py",
-      "sha256": "2daa9aa916152e2c4593681abd282bbc613e86bf6a7c81270f8065b2b5041873",
-      "bytes": 30479,
+      "sha256": "56644bc0816bc28372102f49e5578c43d82dfe7b352a234a2bba8756f7fc39be",
+      "bytes": 30591,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8582,8 +8659,8 @@
     },
     {
       "path": "tools/test-u8-au8-integration.py",
-      "sha256": "632f58f97f607609adb66af397b8236dae5123b3e0fda1ae91990efc3713468e",
-      "bytes": 125630,
+      "sha256": "74b6d4913773c5a0aeaef40dca8c424e083814d731efb49d913fac4cf79d3a36",
+      "bytes": 125834,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8599,7 +8676,7 @@
     },
     {
       "path": "tools/testing/fe-test-cache.el",
-      "sha256": "af574a4ad60d8fcffbd1f6e8a048ba26b0bcbe8e1b4d756134470581de8b5a6f",
+      "sha256": "e0727c999c057eb167124906add488313cab148dfdd2bbeb2285106b71363af0",
       "bytes": 7535,
       "family": "test",
       "decision": "retain",
@@ -8811,8 +8888,8 @@
     },
     {
       "path": "tools/testing/suites/suite-static.el",
-      "sha256": "a38522b8cc757bb288ac20eb36fd378b30bb72dda7c2e065e9b2b33b9cbeedfd",
-      "bytes": 5258,
+      "sha256": "4649c2c5e23e42667a9dec28b77c417d988ed5627006eaedacc74bb3a74a1c9b",
+      "bytes": 5305,
       "family": "test",
       "decision": "retain",
       "replacement": null,
@@ -8833,7 +8910,7 @@
     },
     {
       "path": "tools/testing/tests/fe-test-self-tests.el",
-      "sha256": "4f276ab7505b2ce1f7961312328c673f8aa5720630f89d99cefc65d277b1405f",
+      "sha256": "9ea0395d6a621445d45f753fa05eaae476977535e1e9cf853a5f894df4f62128",
       "bytes": 25685,
       "family": "test",
       "decision": "retain",

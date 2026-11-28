@@ -123,6 +123,7 @@ const HOMEBREW_ELISP_FORMULA: &str = "packaging/homebrew/elisp.rb";
 const HOMEBREW_FORMULA: &str = "packaging/homebrew/femacs.rb";
 const INSTALL_SH: &str = "docs/install.sh";
 const CRATE_BOUNDARIES_SCRIPT: &str = "tools/check-crate-boundaries.el";
+const OWN_VOICE_SCRIPT: &str = "tools/check-own-voice.el";
 
 /// Validate strict `MAJOR.MINOR.PATCH` (with optional `-prerelease`) SemVer string.
 pub(crate) fn is_valid_semver(version: &str) -> bool {
@@ -1135,16 +1136,13 @@ pub(crate) fn verify_distribution_artifacts(version: &str) -> Result<(), String>
     Ok(())
 }
 
-fn run_crate_boundaries_check() -> Result<(), String> {
+fn run_elisp_script(script: &str) -> Result<(), String> {
     let elisp_bin = std::env::var_os("FEMACS_ELISP")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("elisp"));
     let elisp_str = elisp_bin.to_str().ok_or("non-utf8 FEMACS_ELISP path")?;
-    run_checked(
-        elisp_str,
-        &["--batch", "-Q", "--script", CRATE_BOUNDARIES_SCRIPT],
-    )
+    run_checked(elisp_str, &["--batch", "-Q", "--script", script])
 }
 
 fn cmd_check(args: &[String]) -> Result<(), String> {
@@ -1167,8 +1165,8 @@ fn cmd_check(args: &[String]) -> Result<(), String> {
         ));
     }
 
-    run_checked("python3", &["tools/check-own-voice.py"])?;
-    run_crate_boundaries_check()?;
+    run_elisp_script(OWN_VOICE_SCRIPT)?;
+    run_elisp_script(CRATE_BOUNDARIES_SCRIPT)?;
 
     if !skip_package {
         for leaf in ["lisp-vm", "lisp-std", "femacs"] {

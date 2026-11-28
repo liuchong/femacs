@@ -8,15 +8,17 @@
 
 (require 'fe-test-dsl)
 
-(let ((py-env '(("PYTHONDONTWRITEBYTECODE" . "1"))))
+(let ((py-env '(("PYTHONDONTWRITEBYTECODE" . "1")))
+      (elisp-bin (or (fe-test-find-elisp)
+                     (plist-get (fe-test-targets) :lisp-host)
+                     "elisp")))
   (fe-test-register-case
    :id "static/own-voice"
    :suite "static"
    :title "No bare reference product name in owned prose"
-   :command '("python3" "tools/check-own-voice.py")
-   :env py-env
-   :timeout-ms 30000
-   :cache-inputs '("tools/check-own-voice.py" "tools/testing" "crates" "femacs-build/src" "src" "lib" "lib-src" "platform")
+   :command (list elisp-bin "--batch" "-Q" "--script" "tools/check-own-voice.el")
+   :timeout-ms 60000
+   :cache-inputs '("tools/check-own-voice.el" "tools/testing" "crates" "femacs-build/src" "src" "lib" "lib-src" "platform")
    :tags '("static" "fast"))
 
   (fe-test-register-case
@@ -46,11 +48,10 @@
    :id "static/repository-bootstrap"
    :suite "static"
    :title "Repository layout, ignore rules & build-support descriptions"
-   :command '("python3" "tools/test-repository-bootstrap.py")
-   :env py-env
+   :command (list elisp-bin "--batch" "-Q" "--script" "tools/test-repository-bootstrap.el")
    :timeout-ms 30000
-   :cache-inputs '("tools/test-repository-bootstrap.py"
-                   "tools/check-cli-options.py"
+   :cache-inputs '("tools/test-repository-bootstrap.el"
+                   "tools/check-cli-options.el"
                    ".gitignore"
                    "Cargo.toml"
                    "build-support")
@@ -72,15 +73,12 @@
    :id "static/ledger-ticks"
    :suite "static"
    :title "Porting ledger symbol ticks consistency"
-   :command '("python3" "tools/check-ledger-ticks.py")
-   :env py-env
+   :command (list elisp-bin "--batch" "-Q" "--script" "tools/check-ledger-ticks.el")
    :timeout-ms 30000
-   :cache-inputs '("tools/check-ledger-ticks.py" "docs/ports" "docs/port-map.md" "lib" "src")
+   :cache-inputs '("tools/check-ledger-ticks.el" "docs/ports" "docs/port-map.md" "lib" "src")
    :tags '("static" "fast"))
 
-  (let ((elisp-bin (or (fe-test-find-elisp)
-                       (plist-get (fe-test-targets) :lisp-host)
-                       "elisp")))
+  (progn
     (fe-test-register-case
      :id "static/crate-boundaries"
      :suite "static"

@@ -445,10 +445,11 @@ def group_clean_export(
     reloc_app = reloc_dir / "Femacs.app"
 
     if not resume_after_build:
+        elisp_bin = os.environ.get("FEMACS_ELISP") or "elisp"
         steps.append(
             run_step(
                 "export-tracked-sources",
-                [sys.executable, "tools/test-repository-bootstrap.py", "--export", str(export_dir)],
+                [elisp_bin, "--batch", "-Q", "--script", "tools/test-repository-bootstrap.el", "--", "--export", str(export_dir)],
                 cwd=REPO,
                 timeout=120,
                 log_path=logs_dir / "01-export.log",
@@ -490,7 +491,7 @@ def group_clean_export(
         steps.append(
             run_step(
                 "repo-own-voice-differential",
-                [sys.executable, "tools/check-own-voice.py"],
+                [os.environ.get("FEMACS_ELISP") or "elisp", "--batch", "-Q", "--script", "tools/check-own-voice.el"],
                 cwd=REPO,
                 timeout=120,
                 log_path=logs_dir / "01b-repo-own-voice.log",
@@ -499,7 +500,7 @@ def group_clean_export(
         steps.append(
             run_step(
                 "repo-ledger-ticks",
-                [sys.executable, "tools/check-ledger-ticks.py"],
+                [os.environ.get("FEMACS_ELISP") or "elisp", "--batch", "-Q", "--script", "tools/check-ledger-ticks.el"],
                 cwd=REPO,
                 timeout=180,
                 log_path=logs_dir / "01c-repo-ledger-ticks.log",

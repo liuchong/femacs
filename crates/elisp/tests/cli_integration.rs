@@ -382,6 +382,354 @@ fn test_init_and_pkg_cli_workflow(bin: &Path, work_dir: &Path, cache_dir: &Path)
     assert!(!app.join(".lisp-packages/local-math").exists());
 }
 
+fn test_dogfood_v002_regressions(bin: &Path, work_root: &Path, cache_dir: &Path) {
+    // 1. Async `make-process` + `accept-process-output` under both no-gil and gil modes.
+    for mode in ["no-gil", "gil"] {
+        let out = run_bin(
+            bin,
+            cache_dir,
+            &[
+                &format!("--concurrency={mode}"),
+                "--no-auto-warm",
+                "--batch",
+                "-Q",
+                "--eval",
+                "(let* ((buf (generate-new-buffer \" *async-it*\"))
+                        (p (let ((process-connection-type nil))
+                             (make-process :name \"async-it\"
+                                           :buffer buf
+                                           :command '(\"/bin/sh\" \"-c\" \"printf 'async-hello\\\\n'\")
+                                           :connection-type 'pipe
+                                           :noquery t)))
+                        (ticks 0))
+                   (unwind-protect
+                       (progn
+                         (while (and (process-live-p p) (< ticks 200))
+                           (accept-process-output p 0.025)
+                           (setq ticks (1+ ticks)))
+                         (princ (format \"%s|%s|%s\"
+                                        (process-status p)
+                                        (process-exit-status p)
+                                        (string-trim (with-current-buffer buf (buffer-string))))))
+                     (when (process-live-p p) (ignore-errors (kill-process p)))
+                     (when (buffer-live-p buf) (kill-buffer buf))))",
+            ],
+        );
+        assert!(out.status.success(), "mode={mode}: {out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("exit|0|async-hello")
+                && stdout.contains("Process async-it finished"),
+            "mode={mode}: {out:?}"
+        );
+    }
+
+    // 2. `-f batch-byte-compile` forwards trailing operands and honors `byte-compile-error-on-warn`.
+    let bc1 = work_root.join("bc1.el");
+    let bc2 = work_root.join("bc2.el");
+    let bc_warn = work_root.join("bc_warn.el");
+    fs::write(
+        &bc1,
+        ";;; bc1.el -*- lexical-binding: t -*-\n(defun bc1-fn (x) (+ x 1))\n(provide 'bc1)\n",
+    )
+    .expect("write bc1.el");
+    fs::write(
+        &bc2,
+        ";;; bc2.el -*- lexical-binding: t -*-\n(defun bc2-fn (x) (+ x 2))\n(provide 'bc2)\n",
+    )
+    .expect("write bc2.el");
+    fs::write(
+        &bc_warn,
+        ";;; bc_warn.el -*- lexical-binding: t -*-\n(defun bc-warn-fn (unused) 1)\n(provide 'bc_warn)\n",
+    )
+    .expect("write bc_warn.el");
+
+    let bc_ok = run_bin(
+        bin,
+        cache_dir,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "-f",
+            "batch-byte-compile",
+            bc1.to_str().unwrap(),
+            bc2.to_str().unwrap(),
+        ],
+    );
+    assert!(bc_ok.status.success(), "{bc_ok:?}");
+    assert!(work_root.join("bc1.elc").is_file(), "bc1.elc missing");
+    assert!(work_root.join("bc2.elc").is_file(), "bc2.elc missing");
+
+    let bc_strict = run_bin(
+        bin,
+        cache_dir,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--eval",
+            "(setq byte-compile-error-on-warn t)",
+            "-f",
+            "batch-byte-compile",
+            bc_warn.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        !bc_strict.status.success(),
+        "strict batch-byte-compile must fail on warning: {bc_strict:?}"
+    );
+
+    // 3. `emacs-lisp-mode-syntax-table` carries balanced brackets and comments/strings/symbols.
+    let syn_out = run_bin(
+        bin,
+        cache_dir,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--eval",
+            "(with-temp-buffer
+               (emacs-lisp-mode)
+               (insert \"(let (([key value] entry)) key)\")
+               (goto-char 8)
+               (let ((end (scan-sexps (point) 1)))
+                 (princ (format \"%c%c%c%c%c|%s\"
+                                (char-syntax ?\\[)
+                                (char-syntax ?\\])
+                                (char-syntax ?|)
+                                (char-syntax ?\\;)
+                                (char-syntax ?\\\")
+                                (buffer-substring 8 end)))))",
+        ],
+    );
+    assert!(syn_out.status.success(), "{syn_out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&syn_out.stdout).trim(),
+        "()_<\"|[key value]"
+    );
+
+    // 4. `ert-run-tests-batch` prints backtrace+condition for failures without aborting later tests.
+    let ert_out = run_bin(
+        bin,
+        cache_dir,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "-l",
+            "ert",
+            "--eval",
+            "(progn
+               (ert-deftest it-bt-fail () (should (= 1 2)))
+               (ert-deftest it-bt-pass () (should (= 1 1)))
+               (ert-run-tests-batch-and-exit))",
+        ],
+    );
+    assert!(!ert_out.status.success());
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&ert_out.stdout),
+        String::from_utf8_lossy(&ert_out.stderr)
+    );
+    assert!(combined.contains("Test it-bt-fail backtrace:"), "{combined}");
+    assert!(combined.contains("Test it-bt-fail condition:"), "{combined}");
+    assert!(combined.contains("FAILED  1/2  it-bt-fail"), "{combined}");
+    assert!(combined.contains("passed  2/2  it-bt-pass"), "{combined}");
+    assert!(
+        combined.contains("Ran 2 tests, 1 results as expected, 1 unexpected"),
+        "{combined}"
+    );
+    assert!(!combined.contains("UNKNOWN  it-bt-pass"), "{combined}");
+
+    // 5. P0 #1/#2: batch scripts receive unknown flags in `command-line-args-left`,
+    //    `--` stays at the head of `command-line-args-left` without triggering exit 2,
+    //    and `--script` populates `command-line-args` with `-scriptload <file>`.
+    let custom_opt_ok = run_bin(
+        bin,
+        cache_dir,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--eval",
+            "(progn (princ (format \"%S\" command-line-args-left)) (setq command-line-args-left nil))",
+            "--stage0",
+            "--output",
+            "foo",
+        ],
+    );
+    assert!(custom_opt_ok.status.success(), "{custom_opt_ok:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&custom_opt_ok.stdout).trim(),
+        "(\"--stage0\" \"--output\" \"foo\")"
+    );
+
+    let unconsumed_opt = run_bin(bin, cache_dir, &["--no-auto-warm", "--batch", "-Q", "--unknown-opt"]);
+    assert_eq!(unconsumed_opt.status.code(), Some(2));
+
+    let dashdash_keep = run_bin(
+        bin,
+        cache_dir,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--eval",
+            "(princ (format \"%S\" command-line-args-left))",
+            "--",
+            "a",
+            "b",
+        ],
+    );
+    assert!(dashdash_keep.status.success(), "{dashdash_keep:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&dashdash_keep.stdout).trim(),
+        "(\"--\" \"a\" \"b\")"
+    );
+
+    let script_args_probe = work_root.join("script_args_probe.el");
+    fs::write(
+        &script_args_probe,
+        "(let ((tail (member \"-scriptload\" command-line-args))\n\
+               (self (and load-file-name (file-truename load-file-name))))\n\
+           (princ (format \"%s|%S\"\n\
+                          (if (and tail (cadr tail) self (equal (file-truename (cadr tail)) self)) \"matched\" \"missed\")\n\
+                          command-line-args-left)))\n",
+    )
+    .expect("write script_args_probe.el");
+    let script_out = run_bin(
+        bin,
+        cache_dir,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--script",
+            script_args_probe.to_str().unwrap(),
+            "--",
+            "arg1",
+        ],
+    );
+    assert!(script_out.status.success(), "{script_out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&script_out.stdout).trim(),
+        "matched|(\"--\" \"arg1\")"
+    );
+
+    // 6. Stdlib parity: time-date (`seconds-to-time`), `compile` vars, `url-parse`/`url-util`,
+    //    `calendar-date-is-valid-p`, `eldoc`, `imenu`, `flymake`, `project`, `pp-to-string`, and
+    //    `atomic-change-group` (commit + rollback) & ERT multi-line continuation.
+    let stdlib_out = run_bin(
+        bin,
+        cache_dir,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--eval",
+            "(progn
+               (require 'compile)
+               (require 'url-parse)
+               (require 'url-util)
+               (require 'calendar)
+               (require 'eldoc)
+               (require 'imenu)
+               (require 'flymake)
+               (require 'project)
+               (let* ((tval (seconds-to-time 1700000000))
+                      (u (url-generic-parse-url \"file:///tmp/hello%20world.eli\"))
+                      (unhex (url-unhex-string (url-filename u)))
+                      (diag (flymake-make-diagnostic (current-buffer) 8 15 :error \"boom\"))
+                      (applied (with-temp-buffer
+                                 (insert \"stable\")
+                                 (atomic-change-group (erase-buffer) (insert \"applied\"))
+                                 (buffer-string)))
+                      (rolled-back (with-temp-buffer
+                                     (insert \"stable\")
+                                     (condition-case nil
+                                         (atomic-change-group
+                                           (erase-buffer)
+                                           (insert \"bad\")
+                                           (error \"boom\"))
+                                       (error nil))
+                                     (buffer-string)))
+                      (pp-str (pp-to-string '(a b c d e f g h i j k l m n o p q r s t u v w x y z 1 2 3 4 5)))
+                      (pf-str (with-temp-buffer
+                                (process-file \"/bin/sh\" nil t nil \"-c\" \"printf pf-ok\")
+                                (buffer-string)))
+                      (ind-str (with-temp-buffer
+                                 (insert \"a\\nb\\n\")
+                                 (indent-region (point-min) (point-max) 2)
+                                 (buffer-string)))
+                      (opened-name (let ((f (make-temp-file \"elisp-ffn-\" nil \".el\")))
+                                     (unwind-protect
+                                         (buffer-name (find-file-noselect f))
+                                       (when (get-file-buffer f)
+                                         (kill-buffer (get-file-buffer f)))
+                                       (delete-file f)))))
+                 (princ (format \"%S|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\"
+                                (listp tval)
+                                (boundp 'compilation-error-regexp-alist-alist)
+                                unhex
+                                (calendar-date-is-valid-p '(2 29 2024))
+                                (calendar-date-is-valid-p '(2 29 2023))
+                                (calendar-date-is-valid-p '(13 1 2024))
+                                (boundp 'eldoc-documentation-functions)
+                                (fboundp 'imenu--make-index-alist)
+                                (fboundp 'imenu--subalist-p)
+                                (and (boundp 'next-error-last-buffer)
+                                     (eq (flymake-diagnostic-beg diag) 8)
+                                     (eq (flymake-diagnostic-end diag) 15)
+                                     (eq (flymake-diagnostic-type diag) :error)
+                                     (equal (flymake-diagnostic-text diag) \"boom\"))
+                                (stringp (project-root '(vc . \"/tmp\")))
+                                applied
+                                rolled-back
+                                (> (length pp-str) 20)
+                                pf-str
+                                (equal ind-str \"  a\\n  b\\n\")
+                                (stringp opened-name)))))",
+        ],
+    );
+    assert!(stdlib_out.status.success(), "{stdlib_out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&stdlib_out.stdout).trim(),
+        "t|t|/tmp/hello world.eli|t|nil|nil|t|t|t|t|t|applied|stable|t|pf-ok|t|t"
+    );
+
+    // 7. ERT multi-line condition pretty-printing does not abort remaining tests.
+    let ert_multiline = run_bin(
+        bin,
+        cache_dir,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--eval",
+            "(progn
+               (require 'ert)
+               (ert-deftest dogfood-ml-fail ()
+                 (should-not '((code . \"apply-error\") (message . \"long message 012345678901234567890123456789\") (operation . document-statistics))))
+               (ert-deftest dogfood-ml-pass ()
+                 (should (= (+ 1 2) 3)))
+               (ert-run-tests-batch-and-exit))",
+        ],
+    );
+    assert_eq!(ert_multiline.status.code(), Some(1), "{ert_multiline:?}");
+    let ert_ml_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&ert_multiline.stdout),
+        String::from_utf8_lossy(&ert_multiline.stderr)
+    );
+    assert!(
+        ert_ml_combined.contains("Ran 2 tests, 1 results as expected, 1 unexpected"),
+        "expected both tests to run cleanly without abort:\n{ert_ml_combined}"
+    );
+    assert!(!ert_ml_combined.contains("Aborted:"), "{ert_ml_combined}");
+    assert!(!ert_ml_combined.contains("UNKNOWN"), "{ert_ml_combined}");
+}
+
 fn main() {
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_elisp"));
     let tmp_root = env::temp_dir().join(format!("elisp-it-{}", std::process::id()));
@@ -393,6 +741,9 @@ fn main() {
 
     println!("running elisp basic cli subcommand checks");
     test_basic_cli_subcommands(&bin, &work_dir, &cache_dir);
+
+    println!("running elisp dogfood v0.0.2 regression checks");
+    test_dogfood_v002_regressions(&bin, &work_dir, &cache_dir);
 
     println!("running elisp --rpc-addr tcp loopback check");
     test_cli_rpc_tcp_loopback(&bin, &work_dir, &cache_dir);

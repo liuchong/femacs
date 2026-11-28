@@ -1434,9 +1434,12 @@ configuration (see PORTING.md 2.1's setup steps)");
     // cannot see, because each of them measures something else (line counts, unticked boxes,
     // the Swift units, the ABI difference).
     println!("== ledger ticks ==");
-    match Command::new("python3")
+    let elisp_bin = std::env::var_os("FEMACS_ELISP")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| std::ffi::OsString::from("elisp"));
+    match Command::new(elisp_bin)
         .current_dir(REPO)
-        .args(["tools/check-ledger-ticks.py"])
+        .args(["--batch", "-Q", "--script", "tools/check-ledger-ticks.el"])
         .status()
     {
         Ok(s) if s.success() => println!("ledger ticks: every ticked function is carried"),
@@ -1608,9 +1611,12 @@ configuration (see PORTING.md 2.1's setup steps)");
     // (a copy, or a citation inside backticks or quotes) or this repository's own voice, which
     // calls the reference `C` (PORTING.md 0.1-19, its twenty-second half).
     println!("== own-voice gate ==");
-    match Command::new("python3")
+    let own_voice_bin = std::env::var_os("FEMACS_ELISP")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| std::ffi::OsString::from("elisp"));
+    match Command::new(own_voice_bin)
         .current_dir(REPO)
-        .args(["tools/check-own-voice.py"])
+        .args(["--batch", "-Q", "--script", "tools/check-own-voice.el"])
         .status()
     {
         Ok(s) if s.success() => {
