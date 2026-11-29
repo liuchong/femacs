@@ -934,12 +934,21 @@ pub(crate) fn command(args: &[String]) -> i32 {
                 }
                 record_product(&repo, &root, opts.product)?;
                 if let Some(journal) = std::env::var_os("FEMACS_RUNTIME_ARTIFACT_JOURNAL") {
-                    let python = std::env::var_os("FEMACS_RUNTIME_HELPER_PYTHON")
-                        .ok_or("selected artifact owner requires its Python interpreter")?;
-                    let status = Command::new(python).arg(repo.join("tools/runtime-owner.py"))
-                        .arg("--journal").arg(journal)
-                        .arg("--product-receipt").arg(root.join("runtime-product.json"))
-                        .arg("--source").arg(&repo)
+                    let elisp = std::env::var_os("FEMACS_RUNTIME_HELPER_ELISP")
+                        .unwrap_or_else(crate::tooling::elisp_program);
+                    let script = repo.join("tools/runtime-owner.el");
+                    let receipt = root.join("runtime-product.json");
+                    let extra = vec![
+                        "--journal".into(),
+                        journal,
+                        "--product-receipt".into(),
+                        receipt.into_os_string(),
+                        "--source".into(),
+                        repo.clone().into_os_string(),
+                    ];
+                    let args = crate::tooling::elisp_script_args(&script, extra);
+                    let status = Command::new(elisp)
+                        .args(&args)
                         .status().map_err(|error| error.to_string())?;
                     if !status.success() { return Err("completed compiler leg preservation failed".into()); }
                     preservation_complete = true;

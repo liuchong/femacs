@@ -105,8 +105,8 @@ cargo run -p femacs-build -- build-macos
 
 ## 7 速查
 
-- **当前本地验收**：`python3 tools/local-acceptance.py --out build/acceptance/local-run`，先构建，整体在资源控制器下运行；实际图形/输入法层显式启用。旧一期聚合脚手架已退役，历史记录不作为当前命令。
-- **两条长扫**：`tools/l5-sweep.sh [--gc-stress] [--start-at N] [--chunk N]` —— L5 与强制 GC 压测共用，
+- **当前本地验收**：`$FEMACS_ELISP --batch -Q --script tools/local-acceptance.el -- --out build/acceptance/local-run`，先构建，整体在资源控制器下运行；实际图形/输入法层显式启用。旧一期聚合脚手架已退役，历史记录不作为当前命令。
+- **两条长扫**：`$FEMACS_ELISP --batch -Q --script tools/l5-sweep.el -- [--gc-stress] [--start-at N] [--chunk N]` —— L5 与强制 GC 压测共用，
   分块可续跑、每块独立 TSV；跑完把分块合成一张总表后删分块（P-190）。
 - **禁止启用 Codex Fast mode**：不得 `/fast on`、不得 `service_tier = "fast"`、不得 `[features].fast_mode = true`（无例外硬规则）。
 - 本项目是**个人项目**：本仓库任何文件（代码、注释、文档、提交信息、PR/changelog）里**不得**出现公司项目的名称、路径、链接或可推断的暗示。

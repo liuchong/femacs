@@ -14,6 +14,30 @@ use std::{
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
+/// Resolve the standalone FEmacs Elisp CLI binary (`FEMACS_ELISP` override or `elisp` on `PATH`).
+pub(crate) fn elisp_program() -> OsString {
+    match std::env::var_os("FEMACS_ELISP") {
+        Some(value) if !value.is_empty() => value,
+        _ => OsString::from("elisp"),
+    }
+}
+
+/// Build standardized batch invocation argv for a repo-local Elisp tool script.
+pub(crate) fn elisp_script_args<I>(script: &Path, extra: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let mut args = vec![
+        OsString::from("--batch"),
+        OsString::from("-Q"),
+        OsString::from("--script"),
+        script.as_os_str().to_os_string(),
+        OsString::from("--"),
+    ];
+    args.extend(extra);
+    args
+}
+
 #[derive(Debug)]
 pub(crate) struct StepPlan {
     pub(crate) id: String,

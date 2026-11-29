@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 //! Pure-Rust gzip/zlib, tar/tar.gz, and zip archive codecs (`std/archive`).
 
-use std::fs::{self, File};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -14,7 +15,10 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::StdHandler;
-use crate::value::{StdValue, expect_bool, expect_bytes, expect_str};
+use crate::value::{
+    StdValue, expect_bool, expect_bytes, expect_int, expect_list, expect_opt_map, expect_opt_str,
+    expect_str,
+};
 
 pub(crate) fn sanitize_archive_rel_path(raw: &Path) -> Result<PathBuf, String> {
     let mut clean = PathBuf::new();
@@ -362,11 +366,243 @@ pub(crate) fn register(mut reg: impl FnMut(&str, StdHandler)) {
             Ok(StdValue::List(names))
         }),
     );
+
+    reg(
+        "%std-zip-entries",
+        Arc::new(|args| {
+            let archive_path = Path::new(expect_str(args.first(), "archive-path")?);
+            let f = File::open(archive_path)
+                .map_err(|e| format!("failed to open {}: {e}", archive_path.display()))?;
+            let mut archive = ZipArchive::new(BufReader::new(f))
+                .map_err(|e| format!("invalid zip archive: {e}"))?;
+            let mut out = Vec::with_capacity(archive.len());
+            for i in 0..archive.len() {
+                let entry = archive
+                    .by_index(i)
+                    .map_err(|e| format!("zip entry #{i} error: {e}"))?;
+                let mut m = BTreeMap::new();
+                m.insert("name".to_string(), StdValue::String(entry.name().to_string()));
+                m.insert(
+                    "size".to_string(),
+                    StdValue::Int(i64::try_from(entry.size()).unwrap_or(i64::MAX)),
+                );
+                m.insert(
+                    "compressed-size".to_string(),
+                    StdValue::Int(i64::try_from(entry.compressed_size()).unwrap_or(i64::MAX)),
+                );
+                m.insert("is-dir".to_string(), StdValue::Bool(entry.is_dir()));
+                let comp = match entry.compression() {
+                    CompressionMethod::Stored => "stored".to_string(),
+                    CompressionMethod::Deflated => "deflated".to_string(),
+                    other => format!("{other:?}").to_ascii_lowercase(),
+                };
+                m.insert("compression".to_string(), StdValue::String(comp));
+                m.insert(
+                    "unix-mode".to_string(),
+                    entry
+                        .unix_mode()
+                        .map(|mode| StdValue::Int(i64::from(mode)))
+                        .unwrap_or(StdValue::Nil),
+                );
+                out.push(StdValue::Map(m));
+            }
+            Ok(StdValue::List(out))
+        }),
+    );
+
+    reg(
+        "%std-zip-read-entry",
+        Arc::new(|args| {
+            let archive_path = Path::new(expect_str(args.first(), "archive-path")?);
+            let entry_name = expect_str(args.get(1), "entry-name")?;
+            let f = File::open(archive_path)
+                .map_err(|e| format!("failed to open {}: {e}", archive_path.display()))?;
+            let mut archive = ZipArchive::new(BufReader::new(f))
+                .map_err(|e| format!("invalid zip archive: {e}"))?;
+            let mut entry = archive
+                .by_name(entry_name)
+                .map_err(|e| format!("zip entry {entry_name} error: {e}"))?;
+            let mut bytes = Vec::new();
+            entry
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("zip read entry {entry_name} error: {e}"))?;
+            Ok(StdValue::Bytes(bytes))
+        }),
+    );
+
+    reg(
+        "%std-zip-build",
+        Arc::new(|args| {
+            let out_path = Path::new(expect_str(args.first(), "out-path")?);
+            let entries = expect_list(args.get(1), "entries")?;
+            let base_archive = expect_opt_str(args.get(2), "base-archive")?;
+            let exclusive = expect_bool(args.get(3));
+
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        format!("failed to create parent dir {}: {e}", parent.display())
+                    })?;
+                }
+            }
+            let out_file = if exclusive {
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(out_path)
+                    .map_err(|e| format!("failed to create exclusive zip {}: {e}", out_path.display()))?
+            } else {
+                File::create(out_path)
+                    .map_err(|e| format!("failed to create zip {}: {e}", out_path.display()))?
+            };
+
+            let mut writer = ZipWriter::new(out_file);
+            if let Some(base_path_str) = base_archive {
+                let bf = File::open(base_path_str)
+                    .map_err(|e| format!("failed to open base archive {base_path_str}: {e}"))?;
+                let mut base = ZipArchive::new(BufReader::new(bf))
+                    .map_err(|e| format!("invalid base zip {base_path_str}: {e}"))?;
+                for i in 0..base.len() {
+                    let entry = base
+                        .by_index(i)
+                        .map_err(|e| format!("base zip entry #{i} error: {e}"))?;
+                    writer
+                        .raw_copy_file(entry)
+                        .map_err(|e| format!("base zip copy entry #{i} error: {e}"))?;
+                }
+            }
+
+            for item in entries {
+                let spec = expect_opt_map(Some(item), "zip entry spec")?
+                    .ok_or_else(|| "zip entry spec must not be nil".to_string())?;
+                let raw_name = expect_str(spec.get("name"), "entry name")?;
+                let clean_rel = sanitize_archive_rel_path(Path::new(raw_name))?;
+                let name = clean_rel.to_string_lossy().replace('\\', "/");
+
+                let comp = match expect_opt_str(spec.get("compression"), "entry compression")? {
+                    None | Some("deflated") => CompressionMethod::Deflated,
+                    Some("stored") => CompressionMethod::Stored,
+                    Some(other) => {
+                        return Err(format!(
+                            "unsupported zip compression '{other}' for '{name}' (expected stored or deflated)"
+                        ));
+                    }
+                };
+
+                let mut opts = SimpleFileOptions::default().compression_method(comp);
+                if let Some(mode_val) = spec.get("mode") {
+                    if !mode_val.is_nil() {
+                        let mode_i = expect_int(Some(mode_val), "entry mode")?;
+                        let mode_u32 = u32::try_from(mode_i)
+                            .map_err(|_| format!("invalid unix mode {mode_i} for '{name}'"))?;
+                        opts = opts.unix_permissions(mode_u32);
+                    }
+                }
+
+                let bytes = if let Some(path_str) = expect_opt_str(spec.get("path"), "entry path")? {
+                    fs::read(path_str)
+                        .map_err(|e| format!("zip read {} error: {e}", path_str))?
+                } else if let Some(raw_bytes) = spec.get("bytes") {
+                    expect_bytes(Some(raw_bytes), "entry bytes")?.to_vec()
+                } else {
+                    return Err(format!("zip entry '{name}' requires either \"path\" or \"bytes\""));
+                };
+
+                writer
+                    .start_file(&name, opts)
+                    .map_err(|e| format!("zip start_file '{name}' error: {e}"))?;
+                writer
+                    .write_all(&bytes)
+                    .map_err(|e| format!("zip write '{name}' error: {e}"))?;
+            }
+
+            writer
+                .finish()
+                .map_err(|e| format!("zip finish error: {e}"))?;
+            Ok(StdValue::Bool(true))
+        }),
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zip_build_entries_and_read_entry_roundtrip_and_exclusive() {
+        let tmp = std::env::temp_dir().join(format!("lisp-std-zip-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let base = tmp.join("base.zip");
+        let out = tmp.join("out.zip");
+
+        let mut handlers: BTreeMap<String, StdHandler> = BTreeMap::new();
+        register(|name, h| {
+            handlers.insert(name.to_string(), h);
+        });
+        let zip_build = &handlers["%std-zip-build"];
+        let zip_entries = &handlers["%std-zip-entries"];
+        let zip_read = &handlers["%std-zip-read-entry"];
+
+        let mut base_e = BTreeMap::new();
+        base_e.insert("name".to_string(), StdValue::String("res/raw.bin".to_string()));
+        base_e.insert("bytes".to_string(), StdValue::Bytes(vec![1, 2, 3, 4]));
+        base_e.insert("compression".to_string(), StdValue::String("deflated".to_string()));
+        zip_build(&[
+            StdValue::String(base.to_string_lossy().into_owned()),
+            StdValue::List(vec![StdValue::Map(base_e)]),
+        ])
+        .unwrap();
+
+        let mut stored_exec = BTreeMap::new();
+        stored_exec.insert(
+            "name".to_string(),
+            StdValue::String("lib/arm64-v8a/wrap.sh".to_string()),
+        );
+        stored_exec.insert("bytes".to_string(), StdValue::Bytes(b"wrap".to_vec()));
+        stored_exec.insert("compression".to_string(), StdValue::String("stored".to_string()));
+        stored_exec.insert("mode".to_string(), StdValue::Int(0o100755));
+
+        zip_build(&[
+            StdValue::String(out.to_string_lossy().into_owned()),
+            StdValue::List(vec![StdValue::Map(stored_exec)]),
+            StdValue::String(base.to_string_lossy().into_owned()),
+            StdValue::Bool(true),
+        ])
+        .unwrap();
+
+        // Exclusive create must fail when target already exists.
+        assert!(
+            zip_build(&[
+                StdValue::String(out.to_string_lossy().into_owned()),
+                StdValue::List(vec![]),
+                StdValue::Nil,
+                StdValue::Bool(true),
+            ])
+            .is_err()
+        );
+
+        let entries = zip_entries(&[StdValue::String(out.to_string_lossy().into_owned())]).unwrap();
+        let list = entries.as_list().unwrap();
+        assert_eq!(list.len(), 2);
+        let second = list[1].as_map().unwrap();
+        assert_eq!(
+            second.get("name"),
+            Some(&StdValue::String("lib/arm64-v8a/wrap.sh".to_string()))
+        );
+        assert_eq!(
+            second.get("compression"),
+            Some(&StdValue::String("stored".to_string()))
+        );
+        assert_eq!(second.get("unix-mode"), Some(&StdValue::Int(0o100755)));
+
+        let bytes = zip_read(&[
+            StdValue::String(out.to_string_lossy().into_owned()),
+            StdValue::String("lib/arm64-v8a/wrap.sh".to_string()),
+        ])
+        .unwrap();
+        assert_eq!(bytes, StdValue::Bytes(b"wrap".to_vec()));
+        let _ = fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn sanitize_archive_rel_path_blocks_traversal_and_roots() {

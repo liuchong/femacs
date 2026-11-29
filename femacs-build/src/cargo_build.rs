@@ -483,13 +483,18 @@ pub(crate) fn link_temacs(arg: Option<&str>) -> i32 {
     }
 
     println!("== coding eol gate ==");
-    let mut coder = Command::new("python3");
+    let mut coder = Command::new(crate::tooling::elisp_program());
     coder
         .current_dir(repo)
-        .args(["tools/check-coding-eol.py", "--port"])
-        .arg(&out_path)
-        .arg("--reference")
-        .arg("build/emacs-ref/src/emacs");
+        .args(crate::tooling::elisp_script_args(
+            Path::new("tools/check-coding-eol.el"),
+            [
+                std::ffi::OsString::from("--port"),
+                out_path.as_os_str().to_os_string(),
+                std::ffi::OsString::from("--reference"),
+                std::ffi::OsString::from("build/emacs-ref/src/emacs"),
+            ],
+        ));
     crate::set_profile_env(&mut coder, "gate");
     match coder.status() {
         Ok(s) if s.success() => {

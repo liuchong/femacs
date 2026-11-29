@@ -122,16 +122,18 @@ pub(super) fn build(
     let logs = tooling::owned_new_output(&repo, None, "manual-command")?;
     let plan = tooling::StepPlan {
         id: "generate-manuals".into(),
-        program: OsString::from("python3"),
-        args: vec![
-            repo.join("tools/build-manuals.py").into_os_string(),
-            "--program".into(),
-            program.clone().into_os_string(),
-            "--format".into(),
-            format.name().into(),
-            "--out".into(),
-            output.clone().into_os_string(),
-        ],
+        program: tooling::elisp_program(),
+        args: tooling::elisp_script_args(
+            &repo.join("tools/build-manuals.el"),
+            [
+                OsString::from("--program"),
+                program.clone().into_os_string(),
+                OsString::from("--format"),
+                OsString::from(format.name()),
+                OsString::from("--out"),
+                output.clone().into_os_string(),
+            ],
+        ),
         cwd: repo.clone(),
         env: Vec::new(),
     };
@@ -195,8 +197,8 @@ pub(super) fn publish_info(repo: &Path, verified: &Path) -> Result<(), String> {
 
 pub(crate) fn recipes_match(repo: &Path, metadata: &Value) -> Result<bool, String> {
     for (key, file) in [
-        ("builder_sha256", "tools/build-manuals.py"),
-        ("version_recipe_sha256", "tools/version_resources.py"),
+        ("builder_sha256", "tools/build-manuals.el"),
+        ("version_recipe_sha256", "tools/version-resources.el"),
     ] {
         if metadata[key].as_str()
             != Some(tooling::sha256_file(&relative_file(repo, file)?)?.as_str())

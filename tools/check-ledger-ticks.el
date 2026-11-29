@@ -95,7 +95,7 @@
         found))))
 
 (defun fe-ticks--ticked-functions (text)
-  "Return alist `(NAME . IS-STATIC)' of ticked items under a `Functions' heading in TEXT."
+  "Return alist (NAME . IS-STATIC) of ticked items under Functions in TEXT."
   (let ((case-fold-search nil)
         (out nil)
         (in-functions nil))

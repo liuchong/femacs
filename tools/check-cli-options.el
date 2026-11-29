@@ -10,6 +10,7 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'std/http)
 
 (defconst fe-cli-opt--upstream-repo "emacs-mirror/emacs")
 (defconst fe-cli-opt--startup-files '("lisp/startup.el" "lisp/term/ns-win.el"))
@@ -37,8 +38,7 @@
     (buffer-string)))
 
 (defun fe-cli-opt--download (url)
-  "Fetch UTF-8 text from URL via `std/http', bounded by `fe-cli-opt--max-source-bytes'."
-  (require 'std/http)
+  "Fetch UTF-8 text from URL via `std/http', bounded by max bytes."
   (let* ((resp (std-http-get url nil 10000))
          (ok (gethash "ok" resp))
          (status (gethash "status" resp))

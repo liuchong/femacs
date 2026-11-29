@@ -1,6 +1,7 @@
 //! Isolated native Cocoa target. No reference object enters the product link.
 #![forbid(unsafe_code)]
 use super::*;
+use std::ffi::OsString;
 
 fn object_dir(repo: &Path, root: &Path) -> Result<PathBuf, String> {
     if let Some(binding) = crate::runtime::verify_selected_root(repo, root)? {
@@ -17,7 +18,8 @@ fn object_dir(repo: &Path, root: &Path) -> Result<PathBuf, String> {
 
 fn generate_paths(repo: &Path, config: &Path) -> Result<(), String> {
     let mut code = String::from(
-        "// Generated target-local bundle paths.\nmod cocoa_target_paths {\nuse super::*;\nunsafe extern \"C\" { #[link_name=\"ns_relocate\"] fn relocate(path: *const c_char) -> *const c_char; }\n",
+        "// Generated target-local bundle paths.\nmod cocoa_target_paths {\nuse super::*;
+use std::ffi::OsString;\nunsafe extern \"C\" { #[link_name=\"ns_relocate\"] fn relocate(path: *const c_char) -> *const c_char; }\n",
     );
     for (name, tree) in [
         ("PATH_LOADSEARCH", "lisp"),
@@ -147,21 +149,23 @@ pub(super) fn build_configured(repo: &Path, root: &Path, selected_config: &Path,
     let objects = object_dir(&repo, &root)?;
     fs::create_dir_all(&objects).map_err(|e| e.to_string())?;
     run(
-        Command::new("python3")
+        Command::new(crate::tooling::elisp_program())
             .current_dir(&repo)
-            .arg("tools/gen-macos-runtime.py")
-            .arg("--out")
-            .arg(&config),
+            .args(crate::tooling::elisp_script_args(
+                Path::new("tools/gen-macos-runtime.el"),
+                [OsString::from("--out"), config.as_os_str().to_os_string()],
+            )),
         "generate target-local Cocoa globals",
     )?;
     let exports = config.join("swift-exports.rs");
     generate_paths(&repo, &config)?;
     run(
-        Command::new("python3")
+        Command::new(crate::tooling::elisp_program())
             .current_dir(&repo)
-            .arg("tools/gen-macos-exports.py")
-            .arg("--out")
-            .arg(&exports),
+            .args(crate::tooling::elisp_script_args(
+                Path::new("tools/gen-macos-exports.el"),
+                [OsString::from("--out"), exports.as_os_str().to_os_string()],
+            )),
         "materialize actual Swift ABI providers",
     )?;
     // Run another femacs-build process with a target-local environment. Never mutate shared env/config.

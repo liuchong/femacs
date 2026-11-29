@@ -54,10 +54,12 @@ fn archive_measurement_preserves_the_real_archive_step_receipt() {
     };
     let candidate = run.path.join("candidate.apk");
     let plan = StepPlan {
-        id: "archive".into(), program: "python3".into(), cwd: repo.clone(), env: vec![],
-        args: vec!["-c".into(),
-            "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1],'x'); z.writestr('assets/directory-tree',b'owned'); z.close()".into(),
-            candidate.clone().into_os_string()],
+        id: "archive".into(), program: crate::tooling::elisp_program(), cwd: repo.clone(), env: vec![],
+        args: vec!["--batch".into(), "-Q".into(), "--eval".into(),
+            format!(
+                "(progn (require 'std/archive) (let ((e (make-hash-table :test 'equal))) (puthash \"name\" \"assets/directory-tree\" e) (puthash \"bytes\" \"owned\" e) (puthash \"compression\" \"stored\" e) (std-zip-build {} (list e) nil t)))",
+                serde_json::to_string(&candidate.to_string_lossy()).unwrap()
+            ).into()],
     };
     let archived = tooling::execute_step(&plan, &run).unwrap();
     assert_eq!(archived.exit_code, Some(0));

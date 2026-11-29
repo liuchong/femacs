@@ -16,7 +16,7 @@ pub(crate) use config::{
     BuildTarget, UnitsManifest, build_target, config_source, expected_objects, load_units,
     support_directory,
 };
-pub(crate) use package::{PackageReport, package_apk, validate_package_report};
+pub(crate) use package::package_apk;
 pub(crate) use toolchain::{
     AndroidToolchain, Jdk, ToolchainOptions, discover_toolchain, parse_numeric_version,
 };
@@ -210,12 +210,11 @@ pub(crate) fn build_android(opts: &BuildOptions) -> Result<BuildReport, AndroidE
             &tools,
             &mut steps,
             "resources-base",
-            "python3",
-            vec![
-                repo.join("tools/bootstrap-resources.py").into_os_string(),
-                "--family".into(),
-                "base".into(),
-            ],
+            crate::tooling::elisp_program(),
+            crate::tooling::elisp_script_args(
+                &repo.join("tools/bootstrap-resources.el"),
+                [OsString::from("--family"), OsString::from("base")],
+            ),
         )?;
         let env = target_env(&run.path, &opts.support_dir, &tools);
         native_command(
@@ -367,18 +366,20 @@ fn build_assets(
         tools,
         steps,
         "assets",
-        "python3",
-        vec![
-            repo.join("tools/gen-android-assets.py").into_os_string(),
-            "--asset-directory-tool".into(),
-            tool.into_os_string(),
-            "--info".into(),
-            crate::manuals::for_product(repo, &host)
-                .map_err(AndroidError::Command)?
-                .into_os_string(),
-            "--out".into(),
-            assets.clone().into_os_string(),
-        ],
+        crate::tooling::elisp_program(),
+        crate::tooling::elisp_script_args(
+            &repo.join("tools/gen-android-assets.el"),
+            [
+                OsString::from("--asset-directory-tool"),
+                tool.into_os_string(),
+                OsString::from("--info"),
+                crate::manuals::for_product(repo, &host)
+                    .map_err(AndroidError::Command)?
+                    .into_os_string(),
+                OsString::from("--out"),
+                assets.clone().into_os_string(),
+            ],
+        ),
     )?;
     Ok(assets)
 }

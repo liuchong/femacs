@@ -50,8 +50,8 @@ fn fixture() -> (Scratch, Value) {
     let scratch = scratch();
     let tools = scratch.path().join("tools");
     fs::create_dir_all(&tools).unwrap();
-    let builder = tools.join("build-manuals.py");
-    let recipe = tools.join("version_resources.py");
+    let builder = tools.join("build-manuals.el");
+    let recipe = tools.join("version-resources.el");
     fs::write(&builder, b"owned builder").unwrap();
     fs::write(&recipe, b"owned recipe").unwrap();
     let metadata = json!({
@@ -75,7 +75,7 @@ fn mutated_builder_or_version_recipe_is_rejected() {
         crate::test_support::CaseTimer::new("mutated_builder_or_version_recipe_is_rejected");
     let (builder_scratch, builder_metadata) = fixture();
     fs::write(
-        builder_scratch.path().join("tools/build-manuals.py"),
+        builder_scratch.path().join("tools/build-manuals.el"),
         b"changed builder",
     )
     .unwrap();
@@ -83,7 +83,7 @@ fn mutated_builder_or_version_recipe_is_rejected() {
 
     let (recipe_scratch, recipe_metadata) = fixture();
     fs::write(
-        recipe_scratch.path().join("tools/version_resources.py"),
+        recipe_scratch.path().join("tools/version-resources.el"),
         b"changed recipe",
     )
     .unwrap();
@@ -113,7 +113,7 @@ fn missing_provenance_hash_is_not_accepted() {
 fn missing_source_file_cannot_match() {
     let _timer = crate::test_support::CaseTimer::new("missing_source_file_cannot_match");
     let (scratch, metadata) = fixture();
-    fs::remove_file(scratch.path().join("tools/version_resources.py")).unwrap();
+    fs::remove_file(scratch.path().join("tools/version-resources.el")).unwrap();
     let result = recipes_match(scratch.path(), &metadata);
     assert!(matches!(result, Ok(false) | Err(_)));
 }

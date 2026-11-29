@@ -121,7 +121,7 @@
     (when (or (string-match-p "emacs/" recipes-raw)
               (string-match-p "\\.\\./" recipes-raw))
       (error "external recipe path in generator-recipes.json"))
-    (dolist (source '("tools/bootstrap-resources.py" "femacs-build/src/macos.rs"))
+    (dolist (source '("tools/bootstrap-resources.el" "femacs-build/src/macos.rs"))
       (let ((txt (fe-boot--read-file-string (expand-file-name source repo))))
         (when (string-match-p "emacs/configure" txt)
           (error "external configure reference in %s" source))))))
@@ -141,7 +141,7 @@
           (error "tools/check-cli-options.el failed (rc=%s)" rc))))))
 
 (defun fe-boot--check-before (repo before-path)
-  "Verify moved `lisp'/`test'/`etc'/`doc'/`leim'/`admin' files against BEFORE-PATH JSON."
+  "Verify moved verbatim directories against BEFORE-PATH JSON."
   (let* ((raw (fe-boot--read-file-string before-path))
          (old (json-parse-string raw :object-type 'hash-table))
          (allowed '("lisp" "test" "etc" "doc" "leim" "admin")))

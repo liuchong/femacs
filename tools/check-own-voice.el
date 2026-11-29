@@ -54,7 +54,7 @@
       (directory-file-name (expand-file-name default-directory)))))
 
 (defun cov--read-text (path)
-  "Read UTF-8 text of PATH safely (like Python `errors=\"replace\"'), returning nil on error."
+  "Read UTF-8 text of PATH safely, returning nil on error."
   (condition-case nil
       (with-temp-buffer
         (set-buffer-multibyte nil)
@@ -327,7 +327,7 @@ When QUOTES is non-nil, `\"' toggles citations in addition to `` ` ''."
     (cov--normalize (substring body 0 end))))
 
 (defun cov--scan-text (repo ref-root path text cache)
-  "Scan ported file PATH (already loaded as TEXT); return findings alist `(LINE . SNIPPET)'."
+  "Scan ported file PATH (TEXT loaded); return findings alist (LINE . SNIPPET)."
   (if (not (let ((case-fold-search nil))
              (string-search cov--bare-product-name text)))
       nil
@@ -522,7 +522,7 @@ COUNTS is (READ QUOTED OWN)."
     (or ext "")))
 
 (defun cov--read-own-text (text suffix)
-  "Scan owned tool prose in TEXT with file SUFFIX; return ((READ QUOTED OWN) . FINDINGS)."
+  "Scan owned tool TEXT with SUFFIX; return ((READ QUOTED OWN) . FINDINGS)."
   (if (not (let ((case-fold-search nil))
              (string-search cov--bare-product-name text)))
       (cons (list 0 0 0) nil)

@@ -244,17 +244,17 @@ pub(crate) fn kotlin_into(
             ".".into(),
         ],
     )?;
-    let mut generate = vec![
-        repo.join("tools/gen-emacs-config.py").into_os_string(),
-        "--out".into(),
+    let mut gen_args = vec![
+        OsString::from("--out"),
         generated.clone().into_os_string(),
-        "--readelf".into(),
+        OsString::from("--readelf"),
         tools.readelf.clone().into_os_string(),
     ];
     if let Some(library) = native {
-        generate.extend(["--library".into(), library.into()]);
+        gen_args.extend([OsString::from("--library"), library.into()]);
     }
-    execute(repo, run, tools, steps, "emacs-config", "python3", generate)?;
+    let generate = crate::tooling::elisp_script_args(&repo.join("tools/gen-emacs-config.el"), gen_args);
+    execute(repo, run, tools, steps, "emacs-config", crate::tooling::elisp_program(), generate)?;
     // Compile the owned closure even for a named leaf; no upstream stand-ins or stubs.
     let mut kotlin = if reference_java {
         if extra.is_empty() {
@@ -350,15 +350,17 @@ fn measure_archive(
         tools,
         steps,
         "measure",
-        "python3",
-        vec![
-            repo.join("tools/android-archive.py").into_os_string(),
-            "inspect".into(),
-            "--apk".into(),
-            candidate.into(),
-            "--out".into(),
-            observation.clone().into_os_string(),
-        ],
+        crate::tooling::elisp_program(),
+        crate::tooling::elisp_script_args(
+            &repo.join("tools/android-archive.el"),
+            [
+                OsString::from("inspect"),
+                OsString::from("--apk"),
+                candidate.into(),
+                OsString::from("--out"),
+                observation.clone().into_os_string(),
+            ],
+        ),
     )?;
     serde_json::from_slice(&fs::read(observation).map_err(input)?).map_err(input)
 }
@@ -429,21 +431,20 @@ pub(crate) fn package_apk(opts: &PackageOptions) -> Result<PackageReport, Androi
             None
         };
         let unsigned = run.path.join("unsigned.apk");
-        let mut args = vec![
-            repo.join("tools/android-archive.py").into_os_string(),
-            "pack".into(),
-            "--resources".into(),
+        let mut extra = vec![
+            OsString::from("pack"),
+            OsString::from("--resources"),
             run.path.join("resources.ap_").into_os_string(),
-            "--dex".into(),
+            OsString::from("--dex"),
             dex.into_os_string(),
-            "--out".into(),
+            OsString::from("--out"),
             unsigned.clone().into_os_string(),
         ];
         if let Some(so) = &opts.native_so {
-            args.extend(["--native".into(), so.into()]);
+            extra.extend([OsString::from("--native"), so.into()]);
         }
         if let Some(assets) = &assets {
-            args.extend(["--assets".into(), assets.into()]);
+            extra.extend([OsString::from("--assets"), assets.into()]);
         }
         if let Some(wrap) = std::env::var_os("FEMACS_ANDROID_WRAP").filter(|v| !v.is_empty()) {
             if !opts.debuggable || opts.native_so.is_none() {
@@ -451,9 +452,10 @@ pub(crate) fn package_apk(opts: &PackageOptions) -> Result<PackageReport, Androi
                     "explicit wrap helper requires debuggable native package".into(),
                 ));
             }
-            args.extend(["--wrap".into(), wrap]);
+            extra.extend([OsString::from("--wrap"), wrap]);
         }
-        execute(&repo, &run, &tools, &mut steps, "archive", "python3", args)?;
+        let args = crate::tooling::elisp_script_args(&repo.join("tools/android-archive.el"), extra);
+        execute(&repo, &run, &tools, &mut steps, "archive", crate::tooling::elisp_program(), args)?;
         let aligned = run.path.join("aligned.apk");
         execute(
             &repo,
@@ -476,13 +478,15 @@ pub(crate) fn package_apk(opts: &PackageOptions) -> Result<PackageReport, Androi
                 &tools,
                 &mut steps,
                 "wrap-mode",
-                "python3",
-                vec![
-                    repo.join("tools/android-archive.py").into_os_string(),
-                    "wrap-mode".into(),
-                    "--apk".into(),
-                    aligned.clone().into_os_string(),
-                ],
+                crate::tooling::elisp_program(),
+                crate::tooling::elisp_script_args(
+                    &repo.join("tools/android-archive.el"),
+                    [
+                        OsString::from("wrap-mode"),
+                        OsString::from("--apk"),
+                        aligned.clone().into_os_string(),
+                    ],
+                ),
             )?;
         }
         execute(

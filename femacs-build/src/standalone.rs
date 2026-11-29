@@ -1,6 +1,7 @@
 //! Independent Apple Silicon macOS bootstrap. No reference source or binary.
 #![forbid(unsafe_code)]
 use super::*;
+use std::ffi::OsString;
 use sha2::{Digest, Sha256};
 
 pub(super) fn check_host() -> Result<(), String> {
@@ -11,13 +12,21 @@ pub(super) fn check_host() -> Result<(), String> {
 }
 
 pub(super) fn resources(repo: &Path, family: &str, program: Option<&Path>) -> Result<(), String> {
-    let mut command = Command::new("python3");
+    let mut extra = vec![
+        OsString::from("--family"),
+        OsString::from(family),
+    ];
+    if let Some(program) = program {
+        extra.push(OsString::from("--program"));
+        extra.push(program.as_os_str().to_os_string());
+    }
+    let mut command = Command::new(crate::tooling::elisp_program());
     command
         .current_dir(repo)
-        .args(["tools/bootstrap-resources.py", "--family", family]);
-    if let Some(program) = program {
-        command.arg("--program").arg(program);
-    }
+        .args(crate::tooling::elisp_script_args(
+            Path::new("tools/bootstrap-resources.el"),
+            extra,
+        ));
     let status = command.status().map_err(|e| e.to_string())?;
     if status.success() {
         Ok(())
@@ -33,9 +42,19 @@ pub(super) fn lisp_paths(repo: &Path, trailing: bool) -> String {
 }
 
 pub(super) fn install_library_corrections(repo: &Path, lisp: &Path) -> Result<(), String> {
-    let status = Command::new("python3").current_dir(repo)
-        .args(["tools/library_corrections.py", "--action", "install", "--lisp-root"])
-        .arg(lisp).status().map_err(|e| e.to_string())?;
+    let status = Command::new(crate::tooling::elisp_program())
+        .current_dir(repo)
+        .args(crate::tooling::elisp_script_args(
+            Path::new("tools/library-corrections.el"),
+            [
+                OsString::from("--action"),
+                OsString::from("install"),
+                OsString::from("--lisp-root"),
+                lisp.as_os_str().to_os_string(),
+            ],
+        ))
+        .status()
+        .map_err(|e| e.to_string())?;
     if status.success() { Ok(()) } else { Err(format!("install generated library corrections: {status}")) }
 }
 

@@ -8,7 +8,6 @@
 use super::*;
 
 use crate::tooling::{RunDirectory, owned_new_output};
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -89,18 +88,18 @@ fn joined(step: &crate::tooling::StepPlan) -> String {
 }
 
 #[test]
-fn inventory_has_the_exact_fourteen_unique_entries() {
+fn inventory_has_the_exact_eleven_unique_entries() {
     let _case_time = crate::test_support::CaseTimer::new(
-        "probes_tests.rs::inventory_has_the_exact_fourteen_unique_entries",
+        "probes_tests.rs::inventory_has_the_exact_eleven_unique_entries",
     );
     let inventory = inventory();
     let names: Vec<&str> = inventory.iter().map(|s| s.name).collect();
-    assert_eq!(names.len(), 14);
+    assert_eq!(names.len(), 11);
     assert_eq!(
         names,
         vec![
-            "inline", "accessor", "write", "va", "syshdrs", "gmp-abi", "lisp-abi", "fam", "shadow",
-            "macro", "jni", "miri", "bringup", "kotlin",
+            "inline", "accessor", "write", "va", "syshdrs", "fam", "shadow",
+            "macro", "jni", "miri", "kotlin",
         ]
     );
     let mut unique = std::collections::BTreeSet::new();
@@ -135,14 +134,6 @@ fn inventory_binds_kind_reference_and_fixture_sources() {
         &spec(&inventory, "syshdrs").kind,
         ProbeKind::Differential
     ));
-    assert!(matches!(
-        &spec(&inventory, "gmp-abi").kind,
-        ProbeKind::AbiSyntax
-    ));
-    assert!(matches!(
-        &spec(&inventory, "lisp-abi").kind,
-        ProbeKind::AbiSyntax
-    ));
     assert!(matches!(&spec(&inventory, "fam").kind, ProbeKind::RustRun));
     assert!(matches!(
         &spec(&inventory, "shadow").kind,
@@ -154,10 +145,6 @@ fn inventory_binds_kind_reference_and_fixture_sources() {
     ));
     assert!(matches!(&spec(&inventory, "jni").kind, ProbeKind::Jni));
     assert!(matches!(&spec(&inventory, "miri").kind, ProbeKind::Miri));
-    assert!(matches!(
-        &spec(&inventory, "bringup").kind,
-        ProbeKind::Bringup
-    ));
     assert!(matches!(
         &spec(&inventory, "kotlin").kind,
         ProbeKind::Kotlin
@@ -179,20 +166,7 @@ fn inventory_binds_kind_reference_and_fixture_sources() {
         assert_eq!(s.c_source, Some(c.as_str()));
         assert!(matches!(&s.reference, ReferenceRequirement::None));
     }
-    let gmp = spec(&inventory, "gmp-abi");
-    assert_eq!(gmp.generator, Some("tools/gen-gmp-abi-probe.py"));
-    assert!(matches!(&gmp.reference, ReferenceRequirement::Tree));
-    let lisp = spec(&inventory, "lisp-abi");
-    assert_eq!(lisp.generator, Some("tools/gen-lisp-abi-probe.py"));
-    assert!(matches!(
-        &lisp.reference,
-        ReferenceRequirement::ConfiguredTree
-    ));
-    let bringup = spec(&inventory, "bringup");
-    assert!(matches!(
-        &bringup.reference,
-        ReferenceRequirement::ConfiguredTree
-    ));
+    assert_eq!(spec(&inventory, "jni").generator, Some("tools/probe-inputs.el"));
     assert!(matches!(
         &spec(&inventory, "kotlin").reference,
         ReferenceRequirement::None
@@ -302,35 +276,6 @@ fn va_and_syshdrs_do_not_require_a_reference_tree() {
 }
 
 #[test]
-fn abi_plans_use_generators_and_syntax_only_checks() {
-    let _case_time = crate::test_support::CaseTimer::new(
-        "probes_tests.rs::abi_plans_use_generators_and_syntax_only_checks",
-    );
-    let inventory = inventory();
-    let fx = Fixture::new("abi-plans");
-    let root = fx.path();
-    fs::create_dir_all(root.join("reference/lib")).expect("reference lib");
-    fs::create_dir_all(root.join("reference/src")).expect("reference src");
-    let run = run_dir(root);
-    let opts = options(root);
-
-    let gmp = plan(root, spec(&inventory, "gmp-abi"), &opts, &run).expect("gmp plan");
-    let gmp_text = gmp.iter().map(joined).collect::<Vec<_>>().join("\n");
-    assert!(gmp_text.contains("gen-gmp-abi-probe.py"));
-    assert!(gmp_text.contains("-fsyntax-only"));
-    assert!(gmp_text.contains("-Werror=incompatible-pointer-types"));
-    assert!(gmp_text.contains("-include"));
-    assert!(gmp_text.contains("stdio.h"));
-
-    let lisp = plan(root, spec(&inventory, "lisp-abi"), &opts, &run).expect("lisp plan");
-    let lisp_text = lisp.iter().map(joined).collect::<Vec<_>>().join("\n");
-    assert!(lisp_text.contains("gen-lisp-abi-probe.py"));
-    assert!(lisp_text.contains("-fsyntax-only"));
-    assert!(lisp_text.contains("-Werror=incompatible-pointer-types"));
-    assert!(lisp_text.contains(&root.join("reference/src").display().to_string()));
-}
-
-#[test]
 fn macro_plan_is_metadata_only_and_rust_run_plans_are_not_metadata() {
     let _case_time = crate::test_support::CaseTimer::new(
         "probes_tests.rs::macro_plan_is_metadata_only_and_rust_run_plans_are_not_metadata",
@@ -397,24 +342,6 @@ fn miri_plan_uses_the_pinned_toolchain_and_isolated_miri_target() {
     assert!(text.contains("cargo"));
     assert!(text.contains(&run.path.join("miri-crate/Cargo.toml").display().to_string()));
     assert!(!text.contains(&repo().join("spikes/miri/Cargo.toml").display().to_string()));
-}
-
-#[test]
-fn bringup_plan_has_opt0_opt2_and_opt3_steps() {
-    let _case_time = crate::test_support::CaseTimer::new(
-        "probes_tests.rs::bringup_plan_has_opt0_opt2_and_opt3_steps",
-    );
-    let inventory = inventory();
-    let fx = Fixture::new("bringup-plan");
-    let root = fx.path();
-    let run = run_dir(root);
-    let opts = options(root);
-    let steps = plan(root, spec(&inventory, "bringup"), &opts, &run).expect("bringup plan");
-    let text = steps.iter().map(joined).collect::<Vec<_>>().join("\n");
-    assert!(text.contains("-O0") || text.contains("opt0"));
-    assert!(text.contains("-O2") || text.contains("opt2"));
-    assert!(text.contains("-O3") || text.contains("opt3"));
-    assert!(text.contains("layout") && text.contains("jump") && text.contains("scan"));
 }
 
 #[test]

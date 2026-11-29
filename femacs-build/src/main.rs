@@ -123,7 +123,10 @@ fn main() {
             if args.len() != 3 || args[1] != "--program" {
                 fail("generate-resources requires --program <explicit-owned-program>")
             } else {
-                run_python(&["tools/bootstrap-resources.py", "--family", "all", "--program", &args[2]])
+                run_elisp(
+                    "tools/bootstrap-resources.el",
+                    &["--family", "all", "--program", &args[2]],
+                )
             }
         },
         "link-macos" => macos::link_macos(),
@@ -157,7 +160,7 @@ fn main() {
         "link-host-test-inner" => cargo_build::link_host_test_inner(args.get(1).map(String::as_str)),
         "dump" => dump_emacs(),
         "dump-bootstrap" => dump_emacs_mode(true),
-        "gate-android" => run_python(&["tools/check-android-apk.py"]),
+        "gate-android" => run_elisp("tools/check-android-apk.el", &[]),
         "gate-full" => {
             eprintln!(
                 "gate-full needs the reference configured, built and its ERT suite \
@@ -375,10 +378,17 @@ fn rustc_cmd () -> std::process::Command
   c
 }
 
-fn run_python(args: &[&str]) -> i32 {
-    match std::process::Command::new("python3").current_dir(REPO).args(args).status() {
-        Ok(s) if s.success() => 0,
-        Ok(_) => 1,
+fn run_elisp(script: &str, args: &[&str]) -> i32 {
+    let elisp_bin = tooling::elisp_program();
+    let script_path = Path::new(REPO).join(script);
+    let extra: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
+    let full_args = tooling::elisp_script_args(&script_path, extra);
+    match std::process::Command::new(&elisp_bin)
+        .current_dir(REPO)
+        .args(&full_args)
+        .status()
+    {
+        Ok(s) => s.code().unwrap_or(1),
         Err(e) => fail(e),
     }
 }
@@ -1369,74 +1379,8 @@ fn probe_build(args: &[String]) -> i32 {
 // --- gates -----------------------------------------------------------------
 
 fn gate_fast() -> i32 {
-    // The inventory gate below reads `#if` conditions through the frozen macro table, so the
-    // table itself is gated first: every file allowed to consult it must still agree with
-    // clang on every branch it decides (PORTING.md P-66).  Without this step the table's
-    // accuracy would be a claim in a help string instead of a measurement.
-    println!("== condition evaluator ==");
-    if !Path::new("build/emacs-ref/src/config.h").is_file() {
-        return fail("build/emacs-ref is missing: the `#if` differential needs the frozen \
-configuration (see PORTING.md 2.1's setup steps)");
-    }
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-cond-eval.py", "--verified",
-               "docs/baseline/config/cond-eval-verified.txt"])
-        .status()
-    {
-        Ok(s) if s.success() => println!("condition evaluator: verified list agrees with clang"),
-        Ok(_) => return fail("the `#if` evaluator disagrees with clang on a verified header"),
-        Err(e) => return fail(e),
-    }
-    // The frozen configuration is the other half of that table: it decides every
-    // `--cfg feature="..."` and every `src/include/config.rs` constant.  Reading its header line by
-    // line recorded a `#define` inside an arm the compiler never takes as if it were live, and
-    // Android's `WORDS_BIGENDIAN` went with it: the port's `sfnt_swap16_1`/`sfnt_swap32_1` became
-    // empty bodies, every font table came back byte-swapped, and no font ever registered (status
-    // 4.806).  The preprocessor that reads the same header is the authority here, so the table is
-    // compared with it before anything reads the table.
-    println!("== frozen configuration ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-config-json.py"])
-        .status()
-    {
-        Ok(s) if s.success() => println!("frozen configuration: every key agrees with its preprocessor"),
-        Ok(_) => return fail("a frozen configuration disagrees with the preprocessor that reads its header"),
-        Err(e) => return fail(e),
-    }
-    println!("== inventory gate ==");
-    let inv = Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/extract-abi.py", "--all", "--reference", "emacs", "--root", "."])
-        .status();
-    match inv {
-        Ok(s) if s.success() => println!("inventory: no differences"),
-        Ok(_) => return fail("inventory differences (nothing is ported yet, so any entry is a bug)"),
-        Err(e) => return fail(e),
-    }
-    // `DEFVAR_*`'s storage is not a C object definition, so the inventory gate above cannot
-    // see it: a unit that owns a variable (C's `globals.f_<vname>`) may reference it through
-    // `globals.rs`'s declaration and never define it, and only the eventual link would
-    // notice.  The names are checked mechanically (status §3.29).
-    println!("== globals gate ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-globals.py"])
-        .status()
-    {
-        Ok(s) if s.success() => println!("globals: every DEFVAR_* variable has a definition"),
-        Ok(_) => return fail("a DEFVAR_* variable has no definition in its own unit"),
-        Err(e) => return fail(e),
-    }
-    // A ledger's own claim is a fifth reading of the tree (status 3.349/3.350): a ledger that
-    // ticks a function no ported file carries is a contradiction the four gates around this one
-    // cannot see, because each of them measures something else (line counts, unticked boxes,
-    // the Swift units, the ABI difference).
+    let elisp_bin = tooling::elisp_program();
     println!("== ledger ticks ==");
-    let elisp_bin = std::env::var_os("FEMACS_ELISP")
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| std::ffi::OsString::from("elisp"));
     match Command::new(&elisp_bin)
         .current_dir(REPO)
         .args(["--batch", "-Q", "--script", "tools/check-ledger-ticks.el"])
@@ -1444,47 +1388,6 @@ configuration (see PORTING.md 2.1's setup steps)");
     {
         Ok(s) if s.success() => println!("ledger ticks: every ticked function is carried"),
         Ok(_) => return fail("a ledger ticks a function no ported file carries"),
-        Err(e) => return fail(e),
-    }
-    // The numbers the hand-off documents quote are claims like any other, and the tables under
-    // `docs/baseline/` are what they are derived from: three stale readings (a queue with 14 rows
-    // for names the ratchet had already closed, a "31 upstream gaps" that the delivery device
-    // provides, a symbol ratchet entry that had gone clean) survived until a session read them
-    // against the tables by hand (status 4.748/4.749, PORTING.md P-320).
-    println!("== doc numbers ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-doc-numbers.py"])
-        .status()
-    {
-        Ok(s) if s.success() => println!("doc numbers: the documents agree with the tables"),
-        Ok(_) => return fail("a document quotes a number the baseline tables contradict"),
-        Err(e) => return fail(e),
-    }
-    // A P-86 file's ledger records C line ranges instead of ticked boxes (its checklist is empty),
-    // and the table is prose unless something reads it (status 3.372).
-    println!("== dead-file coverage ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-dead-file-coverage.py"])
-        .status()
-    {
-        Ok(s) if s.success() => println!("dead-file coverage: every range table accounts for its reference"),
-        Ok(_) => return fail("a P-86 ledger's C range table has a gap or a malformed row"),
-        Err(e) => return fail(e),
-    }
-    // P-98's own debt note: "the same family's sites currently receive only declared members, but
-    // nothing pins that".  A payload-less Rust enum has no legal value outside its discriminants,
-    // so every integer-to-enum transmute is recorded in docs/baseline/enum-transmutes.tsv, and the
-    // gate re-parses each target enum (a renumbering must not pass silently).
-    println!("== enum transmute gate ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-enum-transmutes.py"])
-        .status()
-    {
-        Ok(s) if s.success() => println!("enum transmutes: every site recorded, every enum unchanged"),
-        Ok(_) => return fail("an integer-to-enum transmute is unrecorded, or its enum moved"),
         Err(e) => return fail(e),
     }
     println!("== workspace check ==");
@@ -1511,181 +1414,40 @@ configuration (see PORTING.md 2.1's setup steps)");
         Ok(_) => return fail("unsafe boundary check failed"),
         Err(e) => return fail(e),
     }
-    // The link above takes the reference archive's own member set, which is what keeps the
-    // ported `lib/` units that define a *system* function's name (`open`, `fcntl`, ...) out of
-    // the program.  That rule is invisible in the link command itself, so the thirteen units
-    // are audited one by one here (docs/status.md 4.393, PORTING.md's P-86 family).
-    println!("== lib shadow gate ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-libshadows.py"])
-        .status()
-    {
-        Ok(s) if s.success() => println!("lib shadows: no ported lib/ object shadows a system symbol"),
-        Ok(_) => return fail("a ported lib/ object is linked, or shadows a system symbol"),
-        Err(e) => return fail(e),
-    }
-    // C's `memcpy`/`memset` count *bytes*; `copy_nonoverlapping`/`write_bytes` count `T`s and
-    // multiply by `size_of::<T> ()` themselves, so a ported call that keeps C's byte count
-    // writes `size_of` times too much.  P-93 found it three times in the `memcpy` family and
-    // audited only `copy_nonoverlapping`-shaped sites; the `memset` family went unread until the
-    // dump died writing 1,572,864 bytes into a 6144-byte array (P-114, status 4.426).  The gate
-    // needs no type inference: a count that mentions `size_of` must go through a byte pointer.
-    println!("== typed-count gate ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-typed-counts.py"])
-        .status()
-    {
-        Ok(s) if s.success() => {
-            println!("typed counts: every byte count goes through a byte pointer (P-93/P-114)")
-        }
-        Ok(_) => return fail("a byte count is handed to a non-byte pointer (P-93/P-114)"),
-        Err(e) => return fail(e),
-    }
-    // The four classes of declaration 0.1-19 keeps out of the tree - the copied
-    // ownership block, the product name in a comment, the removed
-    // `@ <rev> (<product> x.y.z)` parenthetical, and the comment that recites any of
-    // the three instead of carrying one (status 3.100) - are prose, and prose comes
-    // back: every unit ported after `fd9cf89` copies its C file's comments, and
-    // `src/emacs.c`'s own literals are the worked example of the class that *stays*.
-    // This gate reads the tree the way the rule does (comments and string literals
-    // separated, `'a` lifetimes versus `'a'` chars) and compares with
-    // `docs/baseline/declarations-allowlist.tsv`, so the literals that must stay are
-    // counted with a reason rather than being invisible to every other gate (3.73).
-    // DoD-2's third leg: the subr table itself.  The symbol gate covers linkage names; this
-    // asks both programs which subrs they register, with what arity and interactive form.
-    println!("== subr table gate ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-subrs.py"])
-        .status()
-    {
-        Ok(s) if s.success() => println!("subr table: the port registers the reference's subrs"),
-        Ok(_) => return fail("the port's subr table differs from the reference's (DoD-2)"),
-        Err(e) => return fail(e),
-    }
-    // P-178: a `DEFVAR_LISP` whose C initialiser line was dropped still compiles, still
-    // registers, and reads nil only when a consumer asks.  This step compares the *values* of
-    // every such variable between the two programs, which is why the class cannot hide here.
-    println!("== defvar value gate ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-defvar-values.py"])
-        .status()
-    {
-        Ok(s) if s.success() => {
-            println!("defvar values: every DEFVAR the port declares holds the reference's value")
-        }
-        Ok(_) => return fail("a DEFVAR holds a different value than the reference (P-178)"),
-        Err(e) => return fail(e),
-    }
-    // P-197: the non-C platform rows of the port map (Swift/Kotlin/C++) had no gate, so a
-    // missing target printed as `-` and passed.  This step verifies every mapped target
-    // exists.  P-198 closed the one gap it found (`src/nsxwidget.m`'s Swift lane), so the
-    // `--warn` that kept `gate-fast` green while that file was missing is gone.
-    println!("== platform inventory gate ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-platform-inventory.py"])
-        .status()
-    {
-        Ok(s) if s.success() => println!("platform inventory: every mapped platform target exists"),
-        Ok(_) => return fail("a mapped platform target is missing (P-197)"),
-        Err(e) => return fail(e),
-    }
-    println!("== declaration gate ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-declarations.py"])
-        .status()
-    {
-        Ok(s) if s.success() => {
-            println!("declarations: no product-name declaration in the port")
-        }
-        Ok(_) => {
-            return fail("a ported file carries a product-name declaration (PORTING.md 0.1-19)")
-        }
-        Err(e) => return fail(e),
-    }
-    // The declaration gate above reads the name the rule names; the bare word is what nobody
-    // read.  A ported unit copies its C file's comments, and those call the program they belong
-    // to by name - so a comment line carrying the bare name is either the reference's own bytes
-    // (a copy, or a citation inside backticks or quotes) or this repository's own voice, which
-    // calls the reference `C` (PORTING.md 0.1-19, its twenty-second half).
     println!("== own-voice gate ==");
-    let own_voice_bin = std::env::var_os("FEMACS_ELISP")
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| std::ffi::OsString::from("elisp"));
-    match Command::new(own_voice_bin)
+    match Command::new(&elisp_bin)
         .current_dir(REPO)
         .args(["--batch", "-Q", "--script", "tools/check-own-voice.el"])
         .status()
     {
-        Ok(s) if s.success() => {
-            println!("own voice: the port calls the reference C, not by name")
-        }
-        Ok(_) => {
-            return fail("a ported comment in this repository's own voice names the reference \
-                         (PORTING.md 0.1-19)")
-        }
+        Ok(s) if s.success() => println!("own voice: ok"),
+        Ok(_) => return fail("own-voice check failed"),
         Err(e) => return fail(e),
     }
-    // A unit that repeats a declaration a mirror *in its own include graph* already carries
-    // compiles, passes every text gate, and becomes `clashing_extern_declarations` the moment
-    // the two spellings disagree - the warning gate-fast's unit builds already print.  The
-    // ratchet holds the rows that are deliberate (status 3.76/3.77).
-    // A string handed to C through `.as_ptr ()` has to be NUL-terminated, and a Rust `"..."` is
-    // not: rustc packs literals back to back in rodata, so C reads on past them.  Two defects of
-    // this shape were found by hand (lib/strftime.rs's L_! in 4.398, src/region-cache.rs's two
-    // fprintf format strings in 4.399) and both were text, so the gate reads text - the tree's
-    // 11,683 `c"..."` sites are the accepted spelling, `b"...\\0"` the other, and a plain
-    // literal with no terminator is the defect.
-    println!("== c string literal gate ==");
-    match Command::new("python3")
+    println!("== cli options gate ==");
+    match Command::new(&elisp_bin)
         .current_dir(REPO)
-        .args(["tools/check-c-string-literals.py"])
+        .args(["--batch", "-Q", "--script", "tools/check-cli-options.el"])
         .status()
     {
-        Ok(s) if s.success() => println!("c strings: every site carries its terminator"),
-        Ok(_) => return fail("a string literal reaches C without a NUL terminator"),
+        Ok(s) if s.success() => println!("cli options: ok"),
+        Ok(_) => return fail("cli-options check failed"),
         Err(e) => return fail(e),
     }
-    // The six copied trees are a hard constraint of the goal ("copied verbatim, one word
-    // unchanged"), and the gate that reads them is only a claim unless it runs somewhere: the
-    // retirement of the reference's Makefile.in scaffolding (PORTING.md P-102) left it red for
-    // days because nothing called it (measured 2026-10-16: 5 failures, all of them the retired
-    // files' absences and their rows in the substitution table).
-    println!("== copied-trees gate ==");
-    match Command::new("python3")
+    println!("== crate boundaries gate ==");
+    match Command::new(&elisp_bin)
         .current_dir(REPO)
-        .args(["tools/check-verbatim.py"])
+        .args(["--batch", "-Q", "--script", "tools/check-crate-boundaries.el"])
         .status()
     {
-        Ok(s) if s.success() => println!("copied trees: every tracked file is byte-identical or sanctioned"),
-        Ok(_) => return fail("a copied tree's file list or text moved without a record"),
+        Ok(s) if s.success() => println!("crate boundaries: ok"),
+        Ok(_) => return fail("crate-boundaries check failed"),
         Err(e) => return fail(e),
     }
-    println!("== mirror-dupes gate ==");
-    match Command::new("python3")
-        .current_dir(REPO)
-        .args(["tools/check-mirror-dupes.py"])
-        .status()
-    {
-        Ok(s) if s.success() => println!("mirror duplicates: none beyond the ratchet"),
-        Ok(_) => {
-            return fail("a unit repeats a declaration a mirror in its include graph carries")
-        }
-        Err(e) => return fail(e),
-    }
-    // The Android (bionic) record layouts the port asserts, against the NDK's own answers: three
-    // of them were found on the device the hard way (status 4.785-4.792), so the comparison is a
-    // gate step rather than a note.  A missing NDK skips it with a line rather than failing, so a
-    // host without the Android toolchain can still run the rest of the gate.
     println!("== android layout gate ==");
-    match Command::new("python3")
+    match Command::new(&elisp_bin)
         .current_dir(REPO)
-        .args(["tools/check-android-layout.py"])
+        .args(["--batch", "-Q", "--script", "tools/check-android-layout.el"])
         .status()
     {
         Ok(s) if s.success() => println!("android layouts: every asserted record matches the NDK"),

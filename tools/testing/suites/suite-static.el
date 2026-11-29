@@ -8,8 +8,7 @@
 
 (require 'fe-test-dsl)
 
-(let ((py-env '(("PYTHONDONTWRITEBYTECODE" . "1")))
-      (elisp-bin (or (fe-test-find-elisp)
+(let ((elisp-bin (or (fe-test-find-elisp)
                      (plist-get (fe-test-targets) :lisp-host)
                      "elisp")))
   (fe-test-register-case
@@ -60,10 +59,9 @@
    :id "static/tooling-modernization"
    :suite "static"
    :title "Tooling inventory SHA-256 & G4 contract suite"
-   :command '("python3" "tools/test-tooling-modernization.py")
-   :env py-env
+   :command (list elisp-bin "--batch" "-Q" "--script" "tools/test-tooling-modernization.el")
    :timeout-ms 45000
-   :cache-inputs '("tools/test-tooling-modernization.py"
+   :cache-inputs '("tools/test-tooling-modernization.el"
                    "maintenance/tooling-inventory.json"
                    "tools")
    :tags '("static" "fast"))

@@ -132,7 +132,7 @@
            (= ch ?_))))
 
 (defun cub--strip-comments-and-strings (source)
-  "Replace comments and string/char literals in SOURCE with spaces, preserving newlines."
+  "Replace comments and string/char literals in SOURCE with spaces."
   (with-temp-buffer
     (insert source)
     (goto-char (point-min))
@@ -221,7 +221,7 @@
       count)))
 
 (defun cub--extract-include-targets (raw scrubbed)
-  "Extract literal targets of `include!(\"...\")' using SCRUBBED for call sites and RAW for literals."
+  "Extract literal targets of include!(...) from SCRUBBED and RAW."
   (with-syntax-table cub--rust-ident-syntax
     (let ((case-fold-search nil)
           (targets nil)
@@ -579,7 +579,7 @@
         ("workspace_members" . ,(cub--json-array workspace-members))))))
 
 (defun cub--check-nm-symbols (nm-lines kind native-comp require-modules)
-  "Validate single-VM-state uniqueness and required ABI exports from `nm' output lines."
+  "Validate single-VM-state uniqueness and required ABI exports from nm lines."
   (let ((errors nil)
         (defined-unmangled (make-hash-table :test 'equal))
         (defined-any (make-hash-table :test 'equal))
@@ -655,7 +655,7 @@
    (t val)))
 
 (defun cub--parse-json-file (path)
-  "Parse JSON file at PATH into nested string-keyed alists (`:false' for JSON false)."
+  "Parse JSON file at PATH into nested string-keyed alists."
   (cub--json-normalize
    (json-parse-string (cub--read-text path)
                       :object-type 'hash-table
@@ -803,7 +803,7 @@
     (nreverse errs)))
 
 (defun cub--json-array (items)
-  "Tag ITEMS list explicitly so JSON serialization distinguishes empty arrays from empty objects."
+  "Tag ITEMS list explicitly so JSON serialization distinguishes arrays."
   (cons 'cub--array items))
 
 (defun cub--unwrap-json-array (val)
@@ -853,7 +853,7 @@
      (t (error "Unsupported JSON value: %S" val)))))
 
 (defun cub--run-selftest ()
-  "Execute built-in self-tests matching Python `check-unsafe-boundary.py --selftest'."
+  "Execute built-in self-tests for unsafe-boundary checks."
   (let ((failures 0))
     (cl-flet ((run-case (name fn)
                 (let ((t0 (float-time)))

@@ -106,15 +106,17 @@ pub(super) fn native(
         tools,
         steps,
         "native-imports",
-        "python3",
-        vec![
-            repo.join("tools/check-android-imports.py").into_os_string(),
-            "--so".into(),
-            so.into(),
-            "--api".into(),
-            "21".into(),
-            "--json".into(),
-        ],
+        crate::tooling::elisp_program(),
+        crate::tooling::elisp_script_args(
+            &repo.join("tools/check-android-imports.el"),
+            [
+                OsString::from("--so"),
+                so.into(),
+                OsString::from("--api"),
+                OsString::from("21"),
+                OsString::from("--json"),
+            ],
+        ),
     )?;
     let imports: Value = serde_json::from_slice(
         &fs::read(run.path.join("native-imports.stdout.log")).map_err(input)?,
@@ -152,16 +154,17 @@ pub(super) fn static_checks(
         tools,
         steps,
         "assertions",
-        "python3",
-        vec![
-            repo.join("tools/check-android-assertions.py")
-                .into_os_string(),
-            "--check".into(),
-            "--config-file".into(),
-            support.join("config.json").into_os_string(),
-            "--units-file".into(),
-            list.into_os_string(),
-        ],
+        crate::tooling::elisp_program(),
+        crate::tooling::elisp_script_args(
+            &repo.join("tools/check-android-assertions.el"),
+            [
+                OsString::from("--check"),
+                OsString::from("--config-file"),
+                support.join("config.json").into_os_string(),
+                OsString::from("--units-file"),
+                list.into_os_string(),
+            ],
+        ),
     )?;
     execute(
         repo,
@@ -169,18 +172,20 @@ pub(super) fn static_checks(
         tools,
         steps,
         "target-layout",
-        "python3",
-        vec![
-            repo.join("tools/check-android-layout.py").into_os_string(),
-            "--ndk-bin".into(),
-            tools
-                .readelf
-                .parent()
-                .ok_or_else(|| input("NDK bin missing"))?
-                .into(),
-            "--out".into(),
-            run.path.join("layout-measurements").into_os_string(),
-        ],
+        crate::tooling::elisp_program(),
+        crate::tooling::elisp_script_args(
+            &repo.join("tools/check-android-layout.el"),
+            [
+                OsString::from("--ndk-bin"),
+                tools
+                    .readelf
+                    .parent()
+                    .ok_or_else(|| input("NDK bin missing"))?
+                    .into(),
+                OsString::from("--out"),
+                run.path.join("layout-measurements").into_os_string(),
+            ],
+        ),
     )?;
     execute(
         repo,
@@ -188,13 +193,14 @@ pub(super) fn static_checks(
         tools,
         steps,
         "target-constants",
-        "python3",
-        vec![
-            repo.join("tools/check-android-constants.py")
-                .into_os_string(),
-            "--ndk".into(),
-            tools.clang.clone().into_os_string(),
-        ],
+        crate::tooling::elisp_program(),
+        crate::tooling::elisp_script_args(
+            &repo.join("tools/check-android-constants.el"),
+            [
+                OsString::from("--ndk"),
+                tools.clang.clone().into_os_string(),
+            ],
+        ),
     )?;
     let probe = crate::probes::run_probe(
         repo,
@@ -272,12 +278,14 @@ pub(crate) fn command(args: &[String]) -> i32 {
                 "macos" => {
                     let plan = StepPlan {
                         id: "macos".into(),
-                        program: "python3".into(),
-                        args: vec![
-                            repo.join("tools/local-acceptance.py").into_os_string(),
-                            "--out".into(),
-                            run.path.join("macos").into_os_string(),
-                        ],
+                        program: crate::tooling::elisp_program(),
+                        args: crate::tooling::elisp_script_args(
+                            &repo.join("tools/local-acceptance.el"),
+                            [
+                                OsString::from("--out"),
+                                run.path.join("macos").into_os_string(),
+                            ],
+                        ),
                         cwd: repo.clone(),
                         env: vec![],
                     };

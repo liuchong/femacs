@@ -18,10 +18,10 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "sh ./scripts/build.sh",
-    "prepack": "sh ./scripts/build.sh",
+    "build": "elisp --batch -Q --script ./scripts/build.el",
+    "prepack": "elisp --batch -Q --script ./scripts/build.el",
     "postinstall": "node -e \"Promise.all([import('node:fs'),import('node:url')]).then(([fs,url])=>{if(fs.existsSync('./dist/postinstall.mjs'))return import(url.pathToFileURL('./dist/postinstall.mjs').href)})\"",
-    "test": "sh ./scripts/test.sh"
+    "test": "elisp --batch -Q --script ./scripts/test.el"
   },
   "devDependencies": {
     "eliscript": "^0.1.4"

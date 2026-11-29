@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use super::*;
 use serde_json::json;
-use std::{fs, path::Path};
+use std::fs;
 pub(crate) fn measure_reference_config(opts: &ConfigOptions) -> Result<ConfigReport, AndroidError> {
     let repo = config::repo();
     let reference = fs::canonicalize(&opts.reference).map_err(input)?;
@@ -158,23 +158,23 @@ pub(crate) fn measure_reference_config(opts: &ConfigOptions) -> Result<ConfigRep
             if api >= 9 { "1" } else { "undefined" }
         ));
         let generated = run.path.join("config.json");
-        let mut args = vec![
-            repo.join("tools/gen-config-json.py").into_os_string(),
-            "--keys-from-header".into(),
-            "--preprocessed".into(),
+        let mut extra = vec![
+            OsString::from("--keys-from-header"),
+            OsString::from("--preprocessed"),
             run.path.join("preprocessor.stdout.log").into_os_string(),
         ];
         for value in macros {
-            args.extend(["--macro".into(), value.into()]);
+            extra.extend([OsString::from("--macro"), OsString::from(value)]);
         }
-        args.extend([
+        extra.extend([
             header.clone().into_os_string(),
-            "--target".into(),
-            "android-arm64 explicit reference audit".into(),
-            "--out".into(),
+            OsString::from("--target"),
+            OsString::from("android-arm64 explicit reference audit"),
+            OsString::from("--out"),
             generated.clone().into_os_string(),
         ]);
-        execute(&repo, &run, &tools, &mut steps, "json", "python3", args)?;
+        let args = crate::tooling::elisp_script_args(&repo.join("tools/gen-config-json.el"), extra);
+        execute(&repo, &run, &tools, &mut steps, "json", crate::tooling::elisp_program(), args)?;
         Ok(
             json!({"schema":"femacs-android-config-audit-v1","status":"passed","steps":steps,"toolchain":tools,"inputs":{"configure_sha256":tooling::sha256_file(&reference.join("configure")).map_err(input)?},"products":{"configuration":generated,"sha256":tooling::sha256_file(&generated).map_err(input)?,"header_sha256":tooling::sha256_file(&header).map_err(input)?},"promoted":false,"errors":[]}),
         )

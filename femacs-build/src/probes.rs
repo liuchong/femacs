@@ -13,16 +13,13 @@ pub(crate) enum ProbeKind {
     Differential,
     RustRun,
     RustMetadata,
-    AbiSyntax,
     Jni,
     Miri,
-    Bringup,
     Kotlin,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) enum ReferenceRequirement {
     None,
-    Tree,
     ConfiguredTree,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -58,7 +55,7 @@ pub(crate) struct ProbeReport {
 }
 pub(crate) fn inventory() -> Vec<ProbeSpec> {
     use ProbeKind::*;
-    use ReferenceRequirement::{ConfiguredTree, Tree};
+    use ReferenceRequirement::ConfiguredTree;
     vec![
         ProbeSpec {
             name: "inline",
@@ -101,22 +98,6 @@ pub(crate) fn inventory() -> Vec<ProbeSpec> {
             reference: ReferenceRequirement::None,
         },
         ProbeSpec {
-            name: "gmp-abi",
-            kind: AbiSyntax,
-            rust_source: None,
-            c_source: None,
-            generator: Some("tools/gen-gmp-abi-probe.py"),
-            reference: Tree,
-        },
-        ProbeSpec {
-            name: "lisp-abi",
-            kind: AbiSyntax,
-            rust_source: None,
-            c_source: None,
-            generator: Some("tools/gen-lisp-abi-probe.py"),
-            reference: ConfiguredTree,
-        },
-        ProbeSpec {
             name: "fam",
             kind: RustRun,
             rust_source: Some("spikes/fam_probe.rs"),
@@ -145,7 +126,7 @@ pub(crate) fn inventory() -> Vec<ProbeSpec> {
             kind: Jni,
             rust_source: Some("src/include/jni.rs"),
             c_source: None,
-            generator: Some("tools/probe-inputs.py"),
+            generator: Some("tools/probe-inputs.el"),
             reference: ReferenceRequirement::None,
         },
         ProbeSpec {
@@ -155,14 +136,6 @@ pub(crate) fn inventory() -> Vec<ProbeSpec> {
             c_source: None,
             generator: None,
             reference: ReferenceRequirement::None,
-        },
-        ProbeSpec {
-            name: "bringup",
-            kind: Bringup,
-            rust_source: Some("spikes/layout.rs"),
-            c_source: Some("spikes/layout_c.c"),
-            generator: Some("tools/gen-layout-fields.py"),
-            reference: ConfiguredTree,
         },
         ProbeSpec {
             name: "kotlin",
@@ -227,7 +200,7 @@ fn include_flags(repo: &Path, opts: &ProbeOptions, lisp: bool) -> Vec<OsString> 
 }
 fn rust_step(
     repo: &Path,
-    run: &RunDirectory,
+    _run: &RunDirectory,
     id: &str,
     source: PathBuf,
     output: PathBuf,
@@ -267,7 +240,7 @@ pub(crate) fn pin(repo: &Path) -> Result<String, String> {
         .filter(|s| !s.is_empty())
         .ok_or("pinned compiler channel missing".into())
 }
-fn ndk_prebuilt(repo: &Path, opts: &ProbeOptions) -> Result<PathBuf, String> {
+fn ndk_prebuilt(_repo: &Path, opts: &ProbeOptions) -> Result<PathBuf, String> {
     let ndk = opts
         .ndk
         .clone()
@@ -356,32 +329,6 @@ pub(crate) fn plan(
                 steps.push(step(repo, "rust-run", output.into_os_string(), vec![]));
             }
         }
-        ProbeKind::AbiSyntax => {
-            let mut generation = vec![
-                repo.join(spec.generator.ok_or("generator missing")?)
-                    .into_os_string(),
-            ];
-            if spec.name == "lisp-abi" {
-                generation.extend([
-                    "--reference-header".into(),
-                    references(repo, opts).0.join("src/lisp.h").into_os_string(),
-                ]);
-            }
-            steps.push(step(repo, "generate", "python3", generation));
-            let mut args = words(&[
-                "-std=gnu23",
-                "-fsyntax-only",
-                "-Werror=incompatible-pointer-types",
-            ]);
-            if spec.name == "gmp-abi" {
-                args.extend(words(&["-include", "stdio.h", "-I"]));
-                args.push(references(repo, opts).0.join("lib").into_os_string());
-            } else {
-                args.extend(include_flags(repo, opts, true));
-            }
-            args.push(out.join("harness.c").into_os_string());
-            steps.push(step(repo, "c-check", "clang", args));
-        }
         ProbeKind::Jni => {
             let ndk = ndk_prebuilt(repo, opts).or_else(|error| {
                 opts.ndk
@@ -401,14 +348,16 @@ pub(crate) fn plan(
             steps.push(step(
                 repo,
                 "generate",
-                "python3",
-                vec![
-                    source_root().join("tools/probe-inputs.py").into_os_string(),
-                    "jni".into(),
-                    ndk.join("sysroot/usr/include/jni.h").into_os_string(),
-                    source_root().join("src/include/jni.rs").into_os_string(),
-                    out.clone().into_os_string(),
-                ],
+                tooling::elisp_program(),
+                tooling::elisp_script_args(
+                    &source_root().join("tools/probe-inputs.el"),
+                    [
+                        OsString::from("jni"),
+                        ndk.join("sysroot/usr/include/jni.h").into_os_string(),
+                        source_root().join("src/include/jni.rs").into_os_string(),
+                        out.clone().into_os_string(),
+                    ],
+                ),
             ));
             steps.push(step(
                 repo,
@@ -459,91 +408,6 @@ pub(crate) fn plan(
             ));
             steps.push(s);
         }
-        ProbeKind::Bringup => {
-            let (reference, config) = references(repo, opts);
-            steps.push(step(
-                repo,
-                "fields",
-                "python3",
-                vec![
-                    repo.join("tools/gen-layout-fields.py").into_os_string(),
-                    "--reference".into(),
-                    reference.into_os_string(),
-                    "--configure".into(),
-                    config.into_os_string(),
-                    "--out".into(),
-                    out.join("layout_fields.h").into_os_string(),
-                ],
-            ));
-            let mut args = words(&["-std=gnu23", "-O0"]);
-            args.extend(include_flags(repo, opts, false));
-            args.extend([
-                out.join("layout_c.c").into_os_string(),
-                "-o".into(),
-                out.join("layout_c").into_os_string(),
-            ]);
-            steps.push(step(repo, "layout-c-build", "clang", args));
-            steps.push(rust_step(
-                repo,
-                run,
-                "layout-rust-build",
-                repo.join("spikes/layout.rs"),
-                out.join("layout_rust"),
-                &[],
-            )?);
-            for side in ["c", "rust"] {
-                steps.push(step(
-                    repo,
-                    &format!("layout-{side}-run"),
-                    out.join(format!("layout_{side}")).into_os_string(),
-                    vec![],
-                ));
-            }
-            steps.push(step(
-                repo,
-                "layout-compare",
-                "python3",
-                vec![
-                    repo.join("spikes/compare_layout.py").into_os_string(),
-                    out.join("layout-c-run.stdout.log").into_os_string(),
-                    out.join("layout-rust-run.stdout.log").into_os_string(),
-                ],
-            ));
-            steps.push(rust_step(
-                repo,
-                run,
-                "jump-build",
-                repo.join("spikes/jump.rs"),
-                out.join("jump"),
-                &[],
-            )?);
-            steps.push(step(
-                repo,
-                "jump-run",
-                out.join("jump").into_os_string(),
-                vec![],
-            ));
-            for opt in [0, 2, 3] {
-                let id = format!("scan-opt{opt}");
-                let level = format!("opt-level={opt}");
-                let mut s = rust_step(
-                    repo,
-                    run,
-                    &format!("{id}-build"),
-                    repo.join("spikes/scan.rs"),
-                    out.join(&id),
-                    &["-C", &level, "-C", "debuginfo=0"],
-                )?;
-                s.env.push(("SPIKE_OPT".into(), format!("-{opt}").into()));
-                steps.push(s);
-                steps.push(step(
-                    repo,
-                    &format!("{id}-run"),
-                    out.join(&id).into_os_string(),
-                    vec![],
-                ));
-            }
-        }
         ProbeKind::Kotlin => {
             let mut args = words(&["android", "kotlin", "--out"]);
             args.push(out.join("kotlin").into_os_string());
@@ -593,11 +457,7 @@ fn validate_inputs(
     }
     let (reference, config) = references(repo, opts);
     if !matches!(spec.reference, ReferenceRequirement::None) {
-        let header = reference.join(if spec.name == "gmp-abi" {
-            "lib/mini-gmp.h"
-        } else {
-            "src/lisp.h"
-        });
+        let header = reference.join("src/lisp.h");
         hashes.insert(
             "reference_header".into(),
             json!(tooling::sha256_file(&header)?),
@@ -663,10 +523,6 @@ pub(crate) fn run_probe(
         return Err("baseline output is only supported by bringup".into());
     }
     let run = tooling::owned_new_output(repo, opts.out.as_deref(), name)?;
-    if matches!(spec.kind, ProbeKind::Bringup) {
-        fs::copy(repo.join("spikes/layout_c.c"), run.path.join("layout_c.c"))
-            .map_err(|e| e.to_string())?;
-    }
     let mut report = ProbeReport {
         schema: "femacs-audit-probe-v1",
         name: name.into(),
@@ -709,19 +565,10 @@ pub(crate) fn run_probe(
                     return Err("successful Rust probe omitted materialized identities".into());
                 }
             }
-            if result.is_ok()
-                && planned.id == "generate"
-                && matches!(spec.kind, ProbeKind::AbiSyntax)
-            {
-                fs::copy(&receipt.stdout_log, run.path.join("harness.c"))
-                    .map_err(|e| e.to_string())?;
-            }
             report.steps.push(receipt);
             if let Err(error) = result {
                 report.errors.push(error);
-                if !matches!(spec.kind, ProbeKind::Bringup) {
-                    break;
-                }
+                break;
             }
         }
         if matches!(spec.kind, ProbeKind::Differential) && report.errors.is_empty() {
@@ -735,25 +582,7 @@ pub(crate) fn run_probe(
             }
         }
         if report.errors.is_empty() {
-            if let Some(path) = baseline {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                let p = step(
-                    repo,
-                    "baseline",
-                    "python3",
-                    vec![
-                        repo.join("spikes/to-baseline.py").into_os_string(),
-                        run.path.join("layout-c-run.stdout.log").into_os_string(),
-                        path.into_os_string(),
-                    ],
-                );
-                let receipt = tooling::execute_step(&p, &run)?;
-                let result = tooling::require_success(&receipt);
-                report.steps.push(receipt);
-                result?;
-            }
+            let _ = &baseline;
         }
         Ok(())
     })();

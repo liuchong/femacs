@@ -43,5 +43,18 @@ Rejects path-traversal entries and symlinks."
   "Return list of entry paths inside zip ARCHIVE-PATH."
   (internal-host-call "%std-zip-list" archive-path))
 
+(defun std-zip-entries (archive-path)
+  "Return entry metadata hash-tables inside zip ARCHIVE-PATH."
+  (internal-host-call "%std-zip-entries" archive-path))
+
+(defun std-zip-read-entry (archive-path entry-name)
+  "Read raw unibyte bytes of ENTRY-NAME inside zip ARCHIVE-PATH."
+  (internal-host-call "%std-zip-read-entry" archive-path entry-name))
+
+(defun std-zip-build (out-path entries &optional base-archive exclusive)
+  "Write zip archive OUT-PATH with ENTRIES, optionally cloning BASE-ARCHIVE.
+When EXCLUSIVE is non-nil, fail if OUT-PATH already exists."
+  (internal-host-call "%std-zip-build" out-path entries base-archive exclusive))
+
 (provide 'std/archive)
 ;;; std/archive.el ends here

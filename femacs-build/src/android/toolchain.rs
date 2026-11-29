@@ -293,7 +293,6 @@ pub(crate) fn discover_toolchain(
 #[cfg(all(test, unix))]
 mod invocation_tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     #[test]
     fn executable_alias_keeps_argv_zero_mode_through_symlink() {
         let _timer = crate::test_support::CaseTimer::new("executable_alias_keeps_argv_zero_mode");
@@ -309,8 +308,10 @@ mod invocation_tests {
         let bin = run.path.join("bin with spaces");
         fs::create_dir(&bin).unwrap();
         let target = bin.join("llvm-readobj");
-        fs::write(&target,"#!/usr/bin/env python3\nimport pathlib,sys\nprint('readelf mode' if pathlib.Path(sys.argv[0]).name=='llvm-readelf' else 'wrong multicall mode')\n").unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        let src = run.path.join("readobj.c");
+        fs::write(&src, "#include <stdio.h>\n#include <string.h>\nint main(int c, char **v){(void)c; const char *b=strrchr(v[0], '/'); b=b?b+1:v[0]; puts(strcmp(b, \"llvm-readelf\")==0 ? \"readelf mode\" : \"wrong multicall mode\"); return 0;}\n").unwrap();
+        let cc_status = Command::new("cc").arg(&src).arg("-o").arg(&target).status().unwrap();
+        assert!(cc_status.success());
         let alias = bin.join("llvm-readelf");
         std::os::unix::fs::symlink(&target, &alias).unwrap();
         let selected = need(alias, "test readelf").unwrap();

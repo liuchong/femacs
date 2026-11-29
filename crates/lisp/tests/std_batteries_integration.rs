@@ -263,6 +263,25 @@ fn case_formats_archive_crypto_time_fs_regex_proc_cli_log() {
                       (_ (std-tar-unpack tgz out1 t))
                       (_ (std-zip-pack src zipf))
                       (_ (std-zip-unpack zipf out2))
+                      (zip-entries-built
+                       (let* ((base-z (std-path-join (list root \"base-apk.zip\")))
+                              (out-z (std-path-join (list root \"out-apk.zip\")))
+                              (b1 (make-hash-table :test 'equal))
+                              (e1 (make-hash-table :test 'equal)))
+                         (puthash \"name\" \"resources.arsc\" b1)
+                         (puthash \"bytes\" (unibyte-string 65 66 67) b1)
+                         (puthash \"compression\" \"stored\" b1)
+                         (std-zip-build base-z (list b1))
+                         (puthash \"name\" \"lib/arm64-v8a/wrap.sh\" e1)
+                         (puthash \"bytes\" (unibyte-string 35 33) e1)
+                         (puthash \"compression\" \"stored\" e1)
+                         (puthash \"mode\" #o100755 e1)
+                         (std-zip-build out-z (list e1) base-z t)
+                         (list (length (std-zip-entries out-z))
+                               (gethash \"unix-mode\" (nth 1 (std-zip-entries out-z)))
+                               (gethash \"compression\" (nth 1 (std-zip-entries out-z)))
+                               (equal (std-zip-read-entry out-z \"resources.arsc\")
+                                      (unibyte-string 65 66 67)))))
                       (globbed (std-fs-glob out1 \"**/*.el\"))
                       (caps (std-regex-captures \"([a-z]+)-([0-9]+)\" \"item-42\"))
                       (dotenv (std-env-parse-dotenv \"export FOO=bar\\nNUM=9\\n\"))
@@ -286,6 +305,7 @@ fn case_formats_archive_crypto_time_fs_regex_proc_cli_log() {
                        (std-regex-match-p \"^[0-9a-f-]+$\" u4)
                        (gethash \"minute\" parsed-ts)
                        (std-fs-read-string (std-path-join (list out2 \"nested\" \"a.el\")))
+                       zip-entries-built
                        (length globbed)
                        (nth 2 caps)
                        (gethash \"FOO\" dotenv)
@@ -313,6 +333,12 @@ fn case_formats_archive_crypto_time_fs_regex_proc_cli_log() {
             Value::Bool(true),
             Value::Int(1),
             Value::String("(+ 1 2)".to_string()),
+            Value::List(vec![
+                Value::Int(2),
+                Value::Int(0o100755),
+                Value::String("stored".to_string()),
+                Value::Bool(true),
+            ]),
             Value::Int(1),
             Value::String("42".to_string()),
             Value::String("bar".to_string()),
