@@ -1174,6 +1174,14 @@ fn exit_for_error(err: &Error) -> i32 {
     1
 }
 
+fn finish_normal_exit(engine: &mut Engine, code: i32) -> i32 {
+    match engine.eval_silent(&format!("(kill-emacs {code})")) {
+        Ok(()) => code,
+        Err(Error::Exit(exit_code)) => exit_code,
+        Err(err) => exit_for_error(&err),
+    }
+}
+
 fn run_batch_actions(
     engine: &mut Engine,
     batch: bool,
@@ -1511,7 +1519,8 @@ pub fn run_cli(raw_args: &[OsString]) -> i32 {
                 }
             }
             println!("{last}");
-            0
+            let _ = io::stdout().flush();
+            finish_normal_exit(&mut engine, 0)
         }
         Command::Run {
             file,
@@ -1534,7 +1543,10 @@ pub fn run_cli(raw_args: &[OsString]) -> i32 {
                 return exit_for_error(&err);
             }
             match engine.run_script(&file, &script_args) {
-                Ok(()) => 0,
+                Ok(()) => {
+                    let _ = io::stdout().flush();
+                    finish_normal_exit(&mut engine, 0)
+                }
                 Err(err) => exit_for_error(&err),
             }
         }
@@ -1735,6 +1747,10 @@ pub fn run_cli(raw_args: &[OsString]) -> i32 {
             };
             maybe_auto_warm(&options, &mut engine);
             match run_batch_actions(&mut engine, batch, &actions) {
+                Ok(0) => {
+                    let _ = io::stdout().flush();
+                    finish_normal_exit(&mut engine, 0)
+                }
                 Ok(code) => code,
                 Err(err) => exit_for_error(&err),
             }

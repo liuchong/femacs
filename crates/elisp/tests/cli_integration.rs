@@ -870,6 +870,101 @@ fn test_upstream_backports(bin: &Path, work_dir: &Path, cache_dir: &Path) {
     let _ = fs::remove_file(work_dir.join(".dir-locals.elc"));
 }
 
+fn test_kill_emacs_hook_implicit_and_explicit_exit(
+    bin: &Path,
+    work_dir: &Path,
+    cache_dir: &Path,
+) {
+    let batch_script_out = work_dir.join("hook-batch-script.txt");
+    let run_script_out = work_dir.join("hook-run-script.txt");
+    let eval_out = work_dir.join("hook-batch-eval.txt");
+    let explicit_out = work_dir.join("hook-explicit-exit.txt");
+    for path in [&batch_script_out, &run_script_out, &eval_out, &explicit_out] {
+        let _ = fs::remove_file(path);
+    }
+
+    let script_path = work_dir.join("kill-hook-implicit.el");
+    fs::write(
+        &script_path,
+        "(add-hook 'kill-emacs-hook
+                   (lambda ()
+                     (with-temp-buffer
+                       (insert \"ran\\n\")
+                       (append-to-file (point-min) (point-max) (getenv \"HOOK_OUT\")))))\n",
+    )
+    .expect("write kill-hook-implicit.el");
+
+    let run_with_out = |out_file: &Path, args: &[&str]| {
+        let mut cmd = Command::new(bin);
+        cmd.args(args)
+            .current_dir("/tmp")
+            .env("LISP_CACHE_DIR", cache_dir)
+            .env("HOOK_OUT", out_file);
+        scrub_cmd_env(&mut cmd);
+        cmd.output().expect("execute elisp hook test")
+    };
+
+    // 1. Implicit normal exit from `--batch -Q --script <file>`
+    let out1 = run_with_out(
+        &batch_script_out,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--script",
+            script_path.to_str().unwrap(),
+        ],
+    );
+    assert!(out1.status.success(), "batch script hook failed: {out1:?}");
+    assert_eq!(fs::read_to_string(&batch_script_out).unwrap(), "ran\n");
+
+    // 2. Implicit normal exit from `--batch -Q --eval ...`
+    let out2 = run_with_out(
+        &eval_out,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--eval",
+            "(add-hook 'kill-emacs-hook (lambda () (with-temp-buffer (insert \"ran\\n\") (append-to-file (point-min) (point-max) (getenv \"HOOK_OUT\")))))",
+        ],
+    );
+    assert!(out2.status.success(), "batch eval hook failed: {out2:?}");
+    assert_eq!(fs::read_to_string(&eval_out).unwrap(), "ran\n");
+
+    // 3. Implicit normal exit from `elisp run <file>`
+    let out3 = run_with_out(
+        &run_script_out,
+        &["--no-auto-warm", "run", script_path.to_str().unwrap()],
+    );
+    assert!(out3.status.success(), "run subcommand hook failed: {out3:?}");
+    assert_eq!(fs::read_to_string(&run_script_out).unwrap(), "ran\n");
+
+    // 4. Explicit `(kill-emacs 0)` still executes `kill-emacs-hook` exactly once
+    let out4 = run_with_out(
+        &explicit_out,
+        &[
+            "--no-auto-warm",
+            "--batch",
+            "-Q",
+            "--eval",
+            "(progn (add-hook 'kill-emacs-hook (lambda () (with-temp-buffer (insert \"ran\\n\") (append-to-file (point-min) (point-max) (getenv \"HOOK_OUT\"))))) (kill-emacs 0))",
+        ],
+    );
+    assert!(out4.status.success(), "explicit kill-emacs hook failed: {out4:?}");
+    assert_eq!(fs::read_to_string(&explicit_out).unwrap(), "ran\n");
+
+    for path in [
+        &script_path,
+        &batch_script_out,
+        &run_script_out,
+        &eval_out,
+        &explicit_out,
+    ] {
+        let _ = fs::remove_file(path);
+    }
+}
+
 fn main() {
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_elisp"));
     let tmp_root = env::temp_dir().join(format!("elisp-it-{}", std::process::id()));
@@ -890,6 +985,9 @@ fn main() {
 
     println!("running elisp upstream backports checks");
     test_upstream_backports(&bin, &work_dir, &cache_dir);
+
+    println!("running elisp kill-emacs-hook implicit & explicit exit checks");
+    test_kill_emacs_hook_implicit_and_explicit_exit(&bin, &work_dir, &cache_dir);
 
     println!("running elisp --rpc-addr tcp loopback check");
     test_cli_rpc_tcp_loopback(&bin, &work_dir, &cache_dir);

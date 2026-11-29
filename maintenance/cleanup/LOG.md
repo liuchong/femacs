@@ -1,3 +1,11 @@
+## CLN326 — 2026-11-30: `eliscript` Push, `install.sh` Smoke, `kill-emacs-hook` Implicit Exit Fix & Cleanup
+
+- Retired transient `target/` (`1.7G`), `build/*`, and `packaging/npm/femacs/{node_modules,dist,.tmp,package-lock.json}` (empty `build/`, absent `target/` and `node_modules/`, kept `dist/lisp` `210M` and `dist/macos/Femacs.app` `235M`):
+  - **Cross-Repo Push & Live `install.sh` Smoke**: Verified GPG signature and pushed `eliscript` commit `3e0350bc` to `origin/master` (clean tree); verified isolated real-network `curl -fsSL https://femacs.com/install.sh | ... sh -s -- --only elisp` (`run_id=5b085b9a547b44d686d16c8e5226137f`, `elisp 0.0.2`, `42`).
+  - **npm `femacs@0.0.2` Interactive 2FA Boundary**: Verified `npm whoami` (`liuchong`), `npm test` (`9/9`), and `prepack` (`85.9 kB`); `npm publish --access public` paused at interactive browser CLI auth (`Authenticate your account at: https://www.npmjs.org/auth/cli/...`), cleanly halted and cleaned transient files pending user interactive publish.
+  - **`elisp` `kill-emacs-hook` Implicit Normal Exit Fix**: Added `finish_normal_exit` in `crates/elisp/src/cli.rs` for normal completion of `Command::Eval`, `Command::Run`, and `Command::Batch` plus 4 regression checks (`test_kill_emacs_hook_implicit_and_explicit_exit`) in `crates/elisp/tests/cli_integration.rs`; `cargo test -p elisp` passed (`0` warnings, `4/4` unit + `cli_integration`, `run_id=7581e48da5834a3c9eb29bb87c27c5fe`) alongside `fe-test --suite static --no-cache` (`7/7`).
+- [Report and recovery recipe](reports/2026-11-30-326-kill-emacs-hook-and-eliscript-push.md).
+
 ## CLN325 — 2026-11-29: Unified `v0.0.2` Multi-Channel Release & Post-Release Cleanup
 
 - Retired transient `target/` (`5.3G`), `build/*` (`63M`, incl. release archive staging & temporary `homebrew-tap` clone), `tools/__pycache__`, and `packaging/npm/femacs/{node_modules,dist,.tmp,package-lock.json}` (empty `build/`, absent `target/` and `tools/__pycache__/`, kept `dist/lisp` `210M` and `dist/macos/Femacs.app` `235M`) after publishing unified `v0.0.2`:
