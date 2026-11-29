@@ -33,6 +33,7 @@
   (or (getenv "FEMACS_ELISP")
       (let ((cand (std-path-join (list test-tm--repo "build" "local-elisp" "elisp"))))
         (and (file-executable-p cand) cand))
+      (executable-find "elisp")
       "elisp"))
 
 (ert-deftest test-tm-l5-sweep-contracts ()

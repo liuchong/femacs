@@ -6756,7 +6756,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 12581,
+      "bytes": 12613,
       "decision": "retain",
       "family": "test",
       "path": "tools/test-tooling-modernization.el",
@@ -6774,7 +6774,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "c4e2399ce7f8629024313383c3ebaa4c47d8b79b07efb13dc51091a78482fcb3",
+      "sha256": "2af805c3aee9becb670b559b2fd8c9aefeb03cf620d9257171ad0d36e1ebbf35",
       "uncertainty": null
     },
     {
