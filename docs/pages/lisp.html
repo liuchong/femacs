@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Standalone Lisp · FEmacs</title>
-  <meta name="description" content="Standalone zero-C-dependency, No-GIL Elisp-compatible CLI (elisp) and embeddable Rust runtime (lisp, lisp-std, lisp-vm) v0.0.1.">
+  <meta name="description" content="Standalone zero-C-dependency, No-GIL Elisp-compatible CLI (elisp) and embeddable Rust runtime (lisp, lisp-std, lisp-vm) v0.0.2.">
   <link rel="canonical" href="https://femacs.com/pages/lisp.html">
   <link rel="icon" type="image/png" href="assets/fe-logo.png">
   <link rel="stylesheet" href="assets/site.css">
@@ -41,7 +41,7 @@
   </header>
   <main class="shell" id="main-content">
     <header class="page-intro">
-      <p class="eyebrow">Standalone Lisp · v0.0.1</p>
+      <p class="eyebrow">Standalone Lisp · v0.0.2</p>
       <h1><span data-lang-en lang="en">Zero-C, No-GIL <em>Elisp.</em></span><span data-lang-zh lang="zh-CN">零 C 依赖、<br>无 GIL 的 <em>Elisp</em> 运行时。</span></h1>
       <p class="lede" data-lang-en lang="en">Run scripts, interactive TTY sessions, and parallel Rust-backed stdlib tasks with <code>elisp</code>, or embed the Lisp engine directly in Rust via <code>lisp</code>.</p>
       <p class="lede" data-lang-zh lang="zh-CN">使用 <code>elisp</code> 直接运行脚本、交互式 TTY REPL 与纯 Rust 标准库任务，或通过 <code>lisp</code> 将多核无 GIL Lisp 运行时嵌入你的 Rust 应用。</p>
@@ -86,7 +86,7 @@ elisp --concurrency=no-gil eval '(progn (require (quote std/json)) (std-json-str
             <div><h3>Embed <code>lisp</code> in your Rust application</h3><p><code>Engine</code> is <code>Send</code> in <code>NoGil</code> mode and supports safe host closures plus binary <code>Value::Bytes</code>.</p></div>
             <button type="button" class="copy-button" data-copy-target="#code-lisp-embed" data-eli-control disabled>Copy</button>
           </div>
-          <pre tabindex="0"><code id="code-lisp-embed">// Cargo.toml: lisp = "0.0.1"
+          <pre tabindex="0"><code id="code-lisp-embed">// Cargo.toml: lisp = "0.0.2"
 use lisp::prelude::*;
 
 fn main() -&gt; Result&lt;(), Error&gt; {
@@ -103,10 +103,10 @@ fn main() -&gt; Result&lt;(), Error&gt; {
             <button type="button" class="copy-button" data-copy-target="#code-lisp-features" data-eli-control disabled>Copy</button>
           </div>
           <pre tabindex="0"><code id="code-lisp-features"># Full embedder runtime (default = ["vm", "std"])
-lisp = "0.0.1"
+lisp = "0.0.2"
 
 # Lightweight VM sandbox without HTTP/TLS/redb
-lisp = { version = "0.0.1", default-features = false, features = ["vm"] }
+lisp = { version = "0.0.2", default-features = false, features = ["vm"] }
 
 # Binary CLI without rustyline or std/* batteries
 cargo install elisp --no-default-features --features repl-tty</code></pre>
@@ -165,7 +165,7 @@ cargo install elisp --no-default-features --features repl-tty</code></pre>
           </thead>
           <tbody>
             <tr><td><strong>macOS (<code>aarch64-apple-darwin</code>)</strong></td><td>Verified (real host)</td><td>Full feature matrix, unit/integration tests, TTY REPL, <code>otool -L</code> (<code>libiconv.2</code> &amp; <code>libSystem.B</code> only), isolated 4-crate rebuild, <code>fe-test</code>, and real-network npm / <code>install.sh</code> smoke tests</td></tr>
-            <tr><td><strong>macOS (<code>x86_64-apple-darwin</code>)</strong></td><td>Cross-compile + Mach-O</td><td>Prebuilt <code>v0.0.1</code> archive verified via clean <code>--release</code> build + <code>otool -L</code> system dylibs only (no physical Intel Mac / Rosetta test)</td></tr>
+            <tr><td><strong>macOS (<code>x86_64-apple-darwin</code>)</strong></td><td>Cross-compile + Mach-O</td><td>Prebuilt <code>v0.0.2</code> archive verified via clean <code>--release</code> build + <code>otool -L</code> system dylibs only (no physical Intel Mac / Rosetta test)</td></tr>
             <tr><td><strong>Linux (<code>aarch64</code> / <code>x86_64</code>)</strong></td><td>VM runtime + Zig ELF</td><td>Real Debian 12 <code>aarch64</code> Lima VM runtime + 4-worker <code>NoGil</code> speedup; prebuilt <code>aarch64</code> &amp; <code>x86_64</code> archives compiled via Zig (<code>glibc &gt;= 2.31</code>)</td></tr>
             <tr><td><strong>Windows (<code>x86_64-pc-windows-msvc</code> / <code>gnu</code>)</strong></td><td><strong>Cross-compile ONLY</strong></td><td>Architecture verified via clean <code>cargo check</code> (<code>windows-sys</code> Job Objects, Toolhelp32, TCP loopback RPC); <strong>no physical Windows host runtime verification</strong> (no prebuilt Windows binary)</td></tr>
           </tbody>
@@ -177,7 +177,7 @@ cargo install elisp --no-default-features --features repl-tty</code></pre>
     <div class="shell footer-inner">
       <a class="footer-brand" href="../index.html">FEmacs</a>
       <a href="https://github.com/liuchong/femacs/blob/master/LICENSE">GPL-3.0-or-later</a>
-      <a href="https://github.com/liuchong/femacs/releases/tag/v0.0.1">Releases (v0.0.1)</a>
+      <a href="https://github.com/liuchong/femacs/releases/tag/v0.0.2">Releases (v0.0.2)</a>
       <a href="https://crates.io/crates/elisp">elisp</a>
       <a href="https://crates.io/crates/lisp">lisp</a>
       <a href="https://crates.io/crates/femacs">femacs</a>

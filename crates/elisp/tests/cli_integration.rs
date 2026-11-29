@@ -28,7 +28,10 @@ fn run_bin(bin: &Path, cache_dir: &Path, args: &[&str]) -> std::process::Output 
 fn test_basic_cli_subcommands(bin: &Path, work_root: &Path, cache_dir: &Path) {
     let ver = run_bin(bin, cache_dir, &["--version"]);
     assert!(ver.status.success(), "{ver:?}");
-    assert_eq!(String::from_utf8_lossy(&ver.stdout).trim(), "elisp 0.0.1");
+    assert_eq!(
+        String::from_utf8_lossy(&ver.stdout).trim(),
+        concat!("elisp ", env!("CARGO_PKG_VERSION"))
+    );
 
     let help = run_bin(bin, cache_dir, &["--help"]);
     assert!(help.status.success(), "{help:?}");

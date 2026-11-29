@@ -28,7 +28,7 @@ All public workspace crates, prebuilt release archives, the zero-dependency npm 
 1. Clean `master` working tree (`git status --short` empty before final publish).
 2. Valid GPG key configured for `git commit -S` and `git tag -s`.
 3. Valid GitHub CLI authentication (`gh auth status`), crates.io token, and npm login (`npm whoami`).
-4. Cross-compile toolchains installed for release archives (`rustup target add` + Zig `0.17+` for `aarch64`/`x86_64` Linux via `tools/zig-linux-linker.sh`).
+4. Cross-compile toolchains installed for release archives (`rustup target add` + Zig `0.17+` for `aarch64`/`x86_64` Linux via `tools/zig-linux-linker.el`).
 5. Independent `README.md` and `LICENSE` in every crate and in `packaging/npm/femacs/`, with **zero `../` relative links** and **zero `.js`/`.mjs` files tracked in Git** under `docs/` or `packaging/npm/femacs/`.
 6. Website under `docs/` verified in headless Chrome (`1440`, `390`, `320`px viewports, `data-eli-ready="true"`).
 
@@ -47,7 +47,7 @@ cargo run -p femacs-build -- release bump --version 0.0.2
 
 ### Step B — Cross-Compile Release Archives & Sync Distribution Manifests
 
-Build `--release -p elisp -p femacs` for each target (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` via `tools/zig-linux-linker.sh`), pack flat `elisp femacs fe LICENSE` into `build/release-assets/femacs-v<X.Y.Z>-<triple>.tar.gz`, write `build/release-assets/SHA256SUMS.txt`, and sync:
+Build `--release -p elisp -p femacs` for each target (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` via `tools/zig-linux-linker.el`), pack flat `elisp femacs fe LICENSE` into `build/release-assets/femacs-v<X.Y.Z>-<triple>.tar.gz`, write `build/release-assets/SHA256SUMS.txt`, and sync:
 
 ```sh
 cargo run -p femacs-build -- release sync-dist --version 0.0.2 --checksums build/release-assets/SHA256SUMS.txt
@@ -66,7 +66,7 @@ cargo run -p femacs-build -- release check --version 0.0.2 --allow-dirty
 cargo test -p femacs-build --bin femacs-build
 ```
 
-`femacs-build release check` enforces Cargo metadata, npm `package.json`/`manifest.json`/`README.md`/`LICENSE` (0 runtime deps, 0 tracked `.js`/`.mjs`), Homebrew `ruby -c`, `sh -n docs/install.sh`, `check-own-voice.py`, `check-crate-boundaries.el`, and multi-crate `cargo package` size limits (`< 10 MiB`).
+`femacs-build release check` enforces Cargo metadata, npm `package.json`/`manifest.json`/`README.md`/`LICENSE` (0 runtime deps, 0 tracked `.js`/`.mjs`), Homebrew `ruby -c`, `sh -n docs/install.sh`, `check-own-voice.el`, `check-crate-boundaries.el`, and multi-crate `cargo package` size limits (`< 10 MiB`).
 
 Commit and GPG-sign push to `origin/master` (`[skip ci]`).
 

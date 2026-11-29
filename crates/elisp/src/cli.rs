@@ -138,9 +138,11 @@ pub struct CommonOptions {
     pub libraries: Vec<String>,
 }
 
-const HELP_TEXT: &str = "\
-elisp 0.0.1 - Standalone general-purpose Elisp-compatible Lisp CLI & REPL
-
+const HELP_TEXT: &str = concat!(
+    "elisp ",
+    env!("CARGO_PKG_VERSION"),
+    " - Standalone general-purpose Elisp-compatible Lisp CLI & REPL\n\n",
+    "\
 USAGE:
   elisp <SUBCOMMAND> [OPTIONS]
   elisp <FILE> [ARGS...]
@@ -171,7 +173,8 @@ COMMON OPTIONS:
 
 BATCH COMPATIBILITY FLAGS:
   --batch, -Q, --quick, -e/--eval <EXPR>, -f/--funcall <FN>, --script <FILE>,
-  --repl, --lisp-dir <DIR>, --data-dir <DIR>, --dump-file <PATH>, --dump-out <PATH>";
+  --repl, --lisp-dir <DIR>, --data-dir <DIR>, --dump-file <PATH>, --dump-out <PATH>"
+);
 
 pub fn parse_args(args: &[OsString]) -> Result<Command, (i32, String)> {
     if args.is_empty() {

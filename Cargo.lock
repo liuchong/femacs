@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "elisp"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "lisp",
  "rustyline",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "femacs"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "femacs-host"
@@ -1110,7 +1110,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lisp"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "flate2",
  "lisp-std",
@@ -1124,7 +1124,7 @@ dependencies = [
 
 [[package]]
 name = "lisp-std"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64 0.22.1",
  "csv",
@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "lisp-vm"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "litemap"

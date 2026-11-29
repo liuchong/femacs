@@ -1,14 +1,18 @@
 {
-  "name": "femacs",
-  "version": "0.0.1",
-  "description": "Prebuilt FEmacs & standalone Elisp CLI binaries (elisp, femacs, fe) distributed as a zero-dependency launcher.",
-  "type": "module",
-  "main": "./dist/index.mjs",
-  "types": "./types/index.d.ts",
   "bin": {
-    "femacs": "dist/bin/femacs.mjs",
+    "elisp": "dist/bin/elisp.mjs",
     "fe": "dist/bin/fe.mjs",
-    "elisp": "dist/bin/elisp.mjs"
+    "femacs": "dist/bin/femacs.mjs"
+  },
+  "bugs": {
+    "url": "https://github.com/liuchong/femacs/issues"
+  },
+  "description": "Prebuilt FEmacs & standalone Elisp CLI binaries (elisp, femacs, fe) distributed as a zero-dependency launcher.",
+  "devDependencies": {
+    "eliscript": "^0.1.4"
+  },
+  "engines": {
+    "node": ">=18"
   },
   "files": [
     "dist/",
@@ -17,28 +21,7 @@
     "README.md",
     "LICENSE"
   ],
-  "scripts": {
-    "build": "elisp --batch -Q --script ./scripts/build.el",
-    "prepack": "elisp --batch -Q --script ./scripts/build.el",
-    "postinstall": "node -e \"Promise.all([import('node:fs'),import('node:url')]).then(([fs,url])=>{if(fs.existsSync('./dist/postinstall.mjs'))return import(url.pathToFileURL('./dist/postinstall.mjs').href)})\"",
-    "test": "elisp --batch -Q --script ./scripts/test.el"
-  },
-  "devDependencies": {
-    "eliscript": "^0.1.4"
-  },
-  "engines": {
-    "node": ">=18"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/liuchong/femacs.git",
-    "directory": "packaging/npm/femacs"
-  },
   "homepage": "https://femacs.com/",
-  "bugs": {
-    "url": "https://github.com/liuchong/femacs/issues"
-  },
-  "license": "GPL-3.0-or-later",
   "keywords": [
     "femacs",
     "fe",
@@ -47,5 +30,22 @@
     "editor",
     "cli",
     "repl"
-  ]
+  ],
+  "license": "GPL-3.0-or-later",
+  "main": "./dist/index.mjs",
+  "name": "femacs",
+  "repository": {
+    "directory": "packaging/npm/femacs",
+    "type": "git",
+    "url": "git+https://github.com/liuchong/femacs.git"
+  },
+  "scripts": {
+    "build": "elisp --batch -Q --script ./scripts/build.el",
+    "postinstall": "node -e \"Promise.all([import('node:fs'),import('node:url')]).then(([fs,url])=>{if(fs.existsSync('./dist/postinstall.mjs'))return import(url.pathToFileURL('./dist/postinstall.mjs').href)})\"",
+    "prepack": "elisp --batch -Q --script ./scripts/build.el",
+    "test": "elisp --batch -Q --script ./scripts/test.el"
+  },
+  "type": "module",
+  "types": "./types/index.d.ts",
+  "version": "0.0.2"
 }
