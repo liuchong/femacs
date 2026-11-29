@@ -1,0 +1,162 @@
+# Manual-only npm OIDC Trusted Publishing workflow for `femacs`.
+#
+# Never runs automatically on push or pull_request. A maintainer explicitly
+# dispatches this workflow after creating a GPG-signed release tag `vX.Y.Z`
+# and uploading its release archives + `SHA256SUMS.txt`.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version matching the signed tag without its `v` prefix (for example 0.0.2).
+        required: true
+        type: string
+      publish:
+        description: Publish directly instead of staging for 2FA review (`npm stage publish`). Requires Trusted Publisher on npm.
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  npm-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify signed GitHub release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::version must match X.Y.Z (for example 0.0.2)"
+            exit 1
+          fi
+          gh release view "v$VERSION" --json isDraft --jq '.isDraft' \
+            | grep -qx false || {
+              echo "::error::release v$VERSION does not exist or is still a draft"
+              exit 1
+            }
+          tag_sha=$(gh api "repos/$GH_REPO/git/ref/tags/v$VERSION" --jq '.object.sha')
+          gh api "repos/$GH_REPO/git/tags/$tag_sha" --jq '.verification.verified' \
+            | grep -qx true || {
+              echo "::error::tag v$VERSION does not carry a verified GPG signature"
+              exit 1
+            }
+          echo "Verified signed release v$VERSION ($tag_sha)"
+
+      - name: Checkout signed release tag
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: "v${{ inputs.version }}"
+          fetch-depth: 1
+
+      - name: Install verified elisp from GitHub Release
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          archive="femacs-v$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          base_url="https://github.com/${{ github.repository }}/releases/download/v$VERSION"
+          elisp_dir="$RUNNER_TEMP/femacs-elisp"
+          mkdir -p "$elisp_dir/bin"
+          cd "$elisp_dir"
+          curl --fail --silent --show-error --location \
+            --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 \
+            "$base_url/$archive" --output "$archive"
+          curl --fail --silent --show-error --location \
+            --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 1 \
+            "$base_url/SHA256SUMS.txt" --output SHA256SUMS.txt
+          awk -v file="$archive" '$2 == file { print }' SHA256SUMS.txt > elisp.sha256
+          test -s elisp.sha256
+          sha256sum -c elisp.sha256
+          tar -xzf "$archive" -C "$elisp_dir/bin" elisp
+          "$elisp_dir/bin/elisp" --version
+          test "$("$elisp_dir/bin/elisp" --version | head -n 1)" = "elisp $VERSION"
+          "$elisp_dir/bin/elisp" cache warm --quiet
+          echo "$elisp_dir/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: "1.4.5"
+
+      - name: Set up Node 24 for npm OIDC Trusted Publishing
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Verify manifests, test npm wrapper, and pack tarball
+        working-directory: packaging/npm/femacs
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          node -e '
+            import { readFileSync } from "node:fs";
+            const version = process.env.VERSION;
+            const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+            if (pkg.version !== version) {
+              throw new Error(`package.json version ${pkg.version} != ${version}`);
+            }
+            const manifest = JSON.parse(readFileSync("manifest.json", "utf8"));
+            if (manifest.version !== version) {
+              throw new Error(`manifest.json version ${manifest.version} != ${version}`);
+            }
+            const sums = new Map(
+              readFileSync(`${process.env.RUNNER_TEMP}/femacs-elisp/SHA256SUMS.txt`, "utf8")
+                .trim()
+                .split(/\r?\n/)
+                .map((line) => line.trim().split(/\s+/))
+                .filter((parts) => parts.length >= 2)
+                .map(([sha, file]) => [file, sha])
+            );
+            for (const [key, target] of Object.entries(manifest.targets || {})) {
+              const expected = sums.get(target.archive);
+              if (!expected || expected !== target.sha256) {
+                throw new Error(`manifest SHA-256 mismatch for ${key} (${target.archive})`);
+              }
+            }
+          ' --input-type=module
+          npm install --ignore-scripts --no-audit --no-fund
+          npm test
+          npm pack
+          test -f "femacs-$VERSION.tgz"
+          packed_ver=$(tar -xOf "femacs-$VERSION.tgz" package/package.json \
+            | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).version))')
+          if [ "$packed_ver" != "$VERSION" ]; then
+            echo "::error::packed tarball version $packed_ver != $VERSION"
+            exit 1
+          fi
+          sha256sum "femacs-$VERSION.tgz"
+
+      - name: Stage npm release with OIDC provenance
+        if: ${{ !inputs.publish }}
+        working-directory: packaging/npm/femacs
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          npm stage publish "femacs-$VERSION.tgz" --access public --provenance --loglevel verbose
+          echo "::notice::staged femacs@$VERSION; review with 'npm stage list' and approve with 'npm stage approve <stage-id>'"
+
+      - name: Publish npm release with OIDC provenance
+        if: ${{ inputs.publish }}
+        working-directory: packaging/npm/femacs
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -eu
+          if ! npm publish "femacs-$VERSION.tgz" --access public --provenance --loglevel verbose; then
+            echo "::warning::direct OIDC publish returned non-zero; falling back to 'npm stage publish' with provenance"
+            npm stage publish "femacs-$VERSION.tgz" --access public --provenance --loglevel verbose
+            echo "::notice::staged femacs@$VERSION; review with 'npm stage list' and approve with 'npm stage approve <stage-id>'"
+          fi

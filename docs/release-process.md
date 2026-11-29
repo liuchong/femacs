@@ -95,7 +95,24 @@ This single command:
 2. Creates and verifies GPG-signed tag `v<X.Y.Z>` on `HEAD` and pushes `origin v<X.Y.Z>`.
 3. Creates GitHub Release `v<X.Y.Z>` with standardized multi-channel release notes and uploads all `.tar.gz` archives + `SHA256SUMS.txt`.
 4. Tests and publishes `femacs@<X.Y.Z>` (`packaging/npm/femacs`) to npm.
-5. Copies `packaging/homebrew/femacs.rb` to `liuchong/homebrew-tap`, GPG-sign commits, and pushes `origin/master`.
+5. Copies `packaging/homebrew/{elisp,femacs}.rb` to `liuchong/homebrew-tap`, GPG-sign commits, and pushes `origin/master`.
+
+### Step E — npm OIDC Trusted Publishing (`.github/workflows/release.yml`)
+
+Manual-only (`workflow_dispatch`, zero push triggers) npm OIDC publishing workflow modeled on `eliscript`:
+
+1. Configure **Trusted Publisher** once at `https://www.npmjs.com/package/femacs/access`:
+   - **Organization or user**: `liuchong`
+   - **Repository**: `femacs`
+   - **Workflow filename**: `release.yml`
+   - **Environment name**: leave blank
+2. Dispatch after the signed tag `v<X.Y.Z>` and GitHub Release (`SHA256SUMS.txt` + archives) are live:
+
+```sh
+gh workflow run release.yml --repo liuchong/femacs -f version=0.0.2 -f publish=true
+```
+
+Pass `-f publish=false` (the default) to stage with `npm stage publish --access public --provenance` for explicit 2FA approval before general availability.
 
 ## 4. Cleanup & Recovery
 
