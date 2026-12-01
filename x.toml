@@ -1,0 +1,99 @@
+# Workspace task definitions for `cargo x` (`cargo-x = "=0.4.2"`).
+# Zero trailing `--` before `"{{args}}"` on strict-arg Elisp gates.
+
+check-all = ["test-static", "test-self", "test-build"]
+
+[build-terminal]
+cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "build-terminal", "{{args}}"]
+desc = "Build the standalone terminal editor binary"
+cwd = "."
+
+[build-macos]
+cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "build-macos", "{{args}}"]
+desc = "Build the native macOS Cocoa app bundle"
+cwd = "."
+
+[build-lisp]
+cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "build-lisp", "{{args}}"]
+desc = "Build the standalone Lisp runtime distribution"
+cwd = "."
+
+[build-elisp]
+cmd = ["cargo", "build", "--locked", "--release", "-p", "elisp", "{{args}}"]
+desc = "Build the release `elisp` CLI binary"
+cwd = "."
+
+[femacs-build]
+cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "{{args}}"]
+desc = "Forward arbitrary subcommands directly to `femacs-build`"
+cwd = "."
+
+[release]
+cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "release", "{{args}}"]
+desc = "Run unified multi-channel `femacs-build release` commands"
+cwd = "."
+
+[test-static]
+cmd = ["elisp", "--batch", "-Q", "--script", "tools/testing/fe-test.el", "--suite", "static", "--no-cache", "{{args}}"]
+desc = "Run all 7 static hygiene and boundary gates via `fe-test`"
+cwd = "."
+
+[test-self]
+cmd = ["elisp", "--batch", "-Q", "--script", "tools/testing/fe-test.el", "--suite", "self", "--no-cache", "{{args}}"]
+desc = "Run `fe-test` scheduler/cache/supervisor self-tests"
+cwd = "."
+
+[test-lisp]
+cmd = ["cargo", "test", "--locked", "-p", "lisp-vm", "-p", "lisp-std", "-p", "lisp", "-p", "elisp", "{{args}}"]
+desc = "Run Rust unit and integration suites for standalone Lisp crates"
+cwd = "."
+
+[test-build]
+cmd = ["cargo", "test", "--locked", "-p", "femacs-build", "--bin", "femacs-build", "{{args}}"]
+desc = "Run `femacs-build` unit tests"
+cwd = "."
+
+[check-own-voice]
+cmd = ["elisp", "--batch", "-Q", "--script", "tools/check-own-voice.el", "{{args}}"]
+desc = "Verify owned source/docs omit bare reference product names"
+cwd = "."
+
+[check-unsafe-boundary]
+cmd = [
+    "elisp",
+    "--batch",
+    "-Q",
+    "--script",
+    "tools/check-unsafe-boundary.el",
+    "--manifest",
+    "tools/unsafe-boundary-manifest.json",
+    "--require-zero-static-mut",
+    "--require-zero-active-stitching",
+    "--require-100pct-safety-docs",
+    "--require-no-file-allows",
+    "--min-forbid-files",
+    "150",
+    "{{args}}",
+]
+desc = "Verify `#![forbid(unsafe_code)]`, `SAFETY:`, and ABI gates"
+cwd = "."
+
+[check-crate-boundaries]
+cmd = ["elisp", "--batch", "-Q", "--script", "tools/check-crate-boundaries.el", "{{args}}"]
+desc = "Verify standalone crates pull zero C toolchain crates"
+cwd = "."
+
+[check-cli-options]
+cmd = ["elisp", "--batch", "-Q", "--script", "tools/check-cli-options.el", "{{args}}"]
+desc = "Verify CLI option parity against baseline metadata"
+cwd = "."
+
+[check-ledger-ticks]
+cmd = ["elisp", "--batch", "-Q", "--script", "tools/check-ledger-ticks.el", "{{args}}"]
+desc = "Verify porting ledger symbol backtick consistency"
+cwd = "."
+
+[check-bootstrap]
+cmd = ["elisp", "--batch", "-Q", "--script", "tools/test-repository-bootstrap.el", "{{args}}"]
+desc = "Verify repository bootstrap layout and ignore rules"
+cwd = "."

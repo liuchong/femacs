@@ -201,12 +201,7 @@ pub(crate) fn register(mut reg: impl FnMut(&str, StdHandler)) {
                 .spawn()
                 .map_err(|e| format!("failed to spawn '{program}': {e}"))?;
 
-            if let Some(bytes) = stdin_data {
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(&bytes);
-                }
-            }
-
+            let stdin_pipe = child.stdin.take();
             let mut stdout_pipe = child.stdout.take();
             let mut stderr_pipe = child.stderr.take();
             let out_handle = thread::spawn(move || {
@@ -223,6 +218,15 @@ pub(crate) fn register(mut reg: impl FnMut(&str, StdHandler)) {
                 }
                 buf
             });
+            // Feed stdin on a worker thread after stdout/stderr readers are live so
+            // large payloads cannot deadlock on full OS pipe buffers or block timeout_ms.
+            let in_handle = if let (Some(bytes), Some(mut stdin)) = (stdin_data, stdin_pipe) {
+                Some(thread::spawn(move || {
+                    let _ = stdin.write_all(&bytes);
+                }))
+            } else {
+                None
+            };
 
             let mut timed_out = false;
             let status = if let Some(limit) = timeout_ms {
@@ -249,6 +253,9 @@ pub(crate) fn register(mut reg: impl FnMut(&str, StdHandler)) {
                     .map_err(|e| format!("process wait error: {e}"))?
             };
 
+            if let Some(handle) = in_handle {
+                let _ = handle.join();
+            }
             let stdout_bytes = out_handle.join().unwrap_or_default();
             let stderr_bytes = err_handle.join().unwrap_or_default();
             let code = status.code().unwrap_or(-1);
@@ -337,5 +344,37 @@ EMPTY=
             Some("raw # not comment")
         );
         assert_eq!(map.get("EMPTY").map(String::as_str), Some(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn std_proc_run_large_stdin_does_not_deadlock() {
+        let mut handler: Option<StdHandler> = None;
+        register(|name, h| {
+            if name == "%std-proc-run" {
+                handler = Some(h);
+            }
+        });
+        let run = handler.expect("registered %std-proc-run");
+        let payload = vec![b'x'; 256 * 1024];
+        let mut opts = BTreeMap::new();
+        opts.insert("stdin".to_string(), StdValue::Bytes(payload.clone()));
+        opts.insert("timeout-ms".to_string(), StdValue::Int(10_000));
+        let res = run(&[
+            StdValue::String("cat".to_string()),
+            StdValue::List(Vec::new()),
+            StdValue::Map(opts),
+        ])
+        .expect("%std-proc-run cat");
+        let StdValue::Map(map) = res else {
+            panic!("expected result map, got {res:?}");
+        };
+        assert_eq!(map.get("ok"), Some(&StdValue::Bool(true)));
+        assert_eq!(map.get("timed-out"), Some(&StdValue::Bool(false)));
+        assert_eq!(map.get("code"), Some(&StdValue::Int(0)));
+        assert_eq!(
+            map.get("stdout").and_then(StdValue::as_bytes),
+            Some(payload.as_slice())
+        );
     }
 }

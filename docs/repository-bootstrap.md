@@ -10,7 +10,7 @@ Android 独立入口为 `cargo run -p femacs-build -- android build --assets --p
 
 ### Pinned Tree-sitter SDK
 
-当前构建门要求 Tree-sitter 0.27.1，API header SHA256 为 `f8480415ae20cb5e0fd519ba44c84268c5acb4c918106238fc1d328d91431783`。系统包升级到 0.27.2 后会在编译前被拒绝；使用独立兼容前缀，不修改版本字段或替换系统安装。
+当前构建门接受 Tree-sitter `0.27.1` 与 `0.27.2`（二者 `include/tree_sitter/api.h` 与 ABI `15` 完全一致），API header SHA256 为 `f8480415ae20cb5e0fd519ba44c84268c5acb4c918106238fc1d328d91431783`。header 摘要或 ABI 发生变化会在编译前被拒绝；如需隔离兼容前缀，可单独指定前缀，不修改版本字段或替换系统安装。
 
 先在自行选择的 `TREE_SITTER_SDK` 前缀安装兼容 SDK，确认该前缀的 `include/tree_sitter/api.h`、动态库及 `lib/pkgconfig/tree-sitter.pc` 一致。普通 `femacs-build` 支持 `FEMACS_TREE_SITTER_PREFIX`；运行时矩阵会清除 `FEMACS_*` 环境变量，应显式通过 pkg-config 选择同一前缀：
 

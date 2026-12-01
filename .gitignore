@@ -1,5 +1,6 @@
 /emacs
 /build
+/.x-cache/
 /.femacs-cache
 # Unchanged version-bound test payloads; identities remain in sources.json.
 /compatibility/stable-31.1/test/

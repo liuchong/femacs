@@ -53,7 +53,11 @@ fn prefix() -> Result<PathBuf, String> {
     fs::canonicalize(path).map_err(|e| format!("Tree-sitter prefix: {e}"))
 }
 
-fn inputs() -> Result<(PathBuf, PathBuf, u32), String> {
+fn is_supported_sdk_version(version: &str) -> bool {
+    matches!(version, "0.27.1" | "0.27.2")
+}
+
+fn inputs() -> Result<(PathBuf, PathBuf, String, u32), String> {
     let prefix = prefix()?;
     let header = fs::canonicalize(prefix.join("include/tree_sitter/api.h")).map_err(|e| e.to_string())?;
     let library = fs::canonicalize(prefix.join("lib/libtree-sitter.dylib")).map_err(|e| e.to_string())?;
@@ -63,14 +67,15 @@ fn inputs() -> Result<(PathBuf, PathBuf, u32), String> {
     // complete struct/function compatibility from the grammar ABI number alone.
     const SDK_HEADER: &str = "f8480415ae20cb5e0fd519ba44c84268c5acb4c918106238fc1d328d91431783";
     if digest(&header)? != SDK_HEADER {
-        return Err("Tree-sitter SDK header differs from the supported 0.27.1 ABI; rebind and validate the mirror first".into());
+        return Err("Tree-sitter SDK header differs from the supported 0.27.1/0.27.2 ABI; rebind and validate the mirror first".into());
     }
     let package = fs::read_to_string(prefix.join("lib/pkgconfig/tree-sitter.pc"))
         .map_err(|e| format!("Tree-sitter package metadata: {e}"))?;
     let package_versions: Vec<_> = package.lines().filter_map(|line| line.strip_prefix("Version:").map(str::trim)).collect();
-    if package_versions != ["0.27.1"] {
-        return Err("Tree-sitter package must match the supported 0.27.1 SDK".into());
+    if package_versions.len() != 1 || !is_supported_sdk_version(package_versions[0]) {
+        return Err("Tree-sitter package must match the supported 0.27.1 or 0.27.2 SDK".into());
     }
+    let sdk_version = package_versions[0].to_owned();
     let versions: Vec<_> = text.lines().filter_map(|line| {
         let words: Vec<_> = line.split_whitespace().collect();
         if words.len() >= 3 && words[0] == "#define" && words[1] == "TREE_SITTER_LANGUAGE_VERSION" {
@@ -78,12 +83,12 @@ fn inputs() -> Result<(PathBuf, PathBuf, u32), String> {
         } else { None }
     }).collect::<Result<_, _>>()?;
     if versions != [15] { return Err("Tree-sitter header must provide the supported grammar ABI 15".into()); }
-    Ok((header, library, versions[0]))
+    Ok((header, library, sdk_version, versions[0]))
 }
 
 pub(crate) fn bind_configuration(config: &mut Value) -> Result<(), String> {
     if !enabled(config)? { return Ok(()); }
-    let (header, library, version) = inputs()?;
+    let (header, library, _sdk_version, version) = inputs()?;
     let header_hash = digest(&header)?;
     let identity = crate::runtime::capture_tls_dependency_identity(
         &header, &library, &crate::macos::deployment_target()?)?;
@@ -111,7 +116,7 @@ pub(crate) fn prepare(repo: &Path, root: &Path, selected: &Path, destination: &P
         return Err("Tree-sitter dependency changed after precompile binding".into());
     }
     config = resolved;
-    let (header, library, version) = inputs()?;
+    let (header, library, sdk_version, version) = inputs()?;
     let header_hash = digest(&header)?;
     let expected_header: String = serde_json::from_str(config["macros"]["FEMACS_TREE_SITTER_HEADER_SHA256"]
         .as_str().ok_or("missing Tree-sitter header binding")?).map_err(|e| e.to_string())?;
@@ -135,7 +140,7 @@ pub(crate) fn prepare(repo: &Path, root: &Path, selected: &Path, destination: &P
     let name = Path::new(primary["destination"].as_str().ok_or("missing Tree-sitter destination")?)
         .file_name().and_then(|name| name.to_str()).ok_or("invalid Tree-sitter basename")?;
     crate::tooling::write_json(&owned.join("build-receipt.json"), &json!({
-        "schema":1, "sdk_version":"0.27.1", "grammar_abi_max":version, "grammar_abi_min":13, "header_sha256":header_hash,
+        "schema":1, "sdk_version":sdk_version, "grammar_abi_max":version, "grammar_abi_min":13, "header_sha256":header_hash,
         "primary":name, "identity":identity,
         "scope":"captured Tree-sitter library/license closure; functional acceptance separate"
     }))?;
@@ -206,5 +211,13 @@ mod tests {
         assert_eq!(config, original);
         eprintln!("TREESIT_PROTECTION_CASE contradictory_targets_fail_before_dependency_capture {:.9}",
                   started.elapsed().as_secs_f64());
+    }
+
+    #[test]
+    fn supported_sdk_versions_accept_0271_and_0272_only() {
+        assert!(is_supported_sdk_version("0.27.1"));
+        assert!(is_supported_sdk_version("0.27.2"));
+        assert!(!is_supported_sdk_version("0.27.0"));
+        assert!(!is_supported_sdk_version("0.27.3"));
     }
 }

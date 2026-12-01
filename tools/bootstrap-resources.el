@@ -143,13 +143,34 @@
 
 (defun bootstrap-resources--pipe-run (repo env prog args stdin-bytes)
   "Run pipeline step PROG ARGS with STDIN-BYTES under REPO using ENV."
-  (let* ((opts (let ((o (list (list "cwd" repo) (list "env" env))))
-                 (if stdin-bytes (cons (list "stdin" stdin-bytes) o) o)))
-         (res (std-proc-run prog args opts))
-         (code (or (gethash "code" res) 127)))
-    (when (/= code 0)
-      (error "Charset step %s failed (%d): %s" prog code (or (gethash "stderr" res) "")))
-    (or (gethash "stdout" res) "")))
+  (if (not stdin-bytes)
+      (let* ((res (std-proc-run prog args (list (list "cwd" repo) (list "env" env))))
+             (code (or (gethash "code" res) 127)))
+        (when (/= code 0)
+          (error "Charset step %s failed (%d): %s" prog code (or (gethash "stderr" res) "")))
+        (or (gethash "stdout" res) ""))
+    (let ((in-tmp (make-temp-file "fe-pipe-in-"))
+          (err-tmp (make-temp-file "fe-pipe-err-"))
+          (proc-env (let ((items nil))
+                      (maphash (lambda (k v) (push (concat k "=" v) items)) env)
+                      (nreverse items))))
+      (unwind-protect
+          (progn
+            (std-fs-write-bytes in-tmp stdin-bytes t)
+            (with-temp-buffer
+              (set-buffer-multibyte nil)
+              (let ((default-directory (file-name-as-directory repo))
+                    (process-environment proc-env)
+                    (coding-system-for-read 'no-conversion)
+                    (coding-system-for-write 'no-conversion))
+                (let ((code (apply #'call-process prog in-tmp (list t err-tmp) nil args)))
+                  (unless (eql code 0)
+                    (error "Charset step %s failed (%s): %s"
+                           prog code
+                           (if (file-exists-p err-tmp) (std-fs-read-string err-tmp) "")))
+                  (buffer-string)))))
+        (ignore-errors (delete-file in-tmp))
+        (ignore-errors (delete-file err-tmp))))))
 
 (defun bootstrap-resources--run-mapconv (repo env src-rel sed-pat fmt awk-rel)
   "Execute admin/charsets/mapconv transform directly in Elisp + sed/sort/gawk."

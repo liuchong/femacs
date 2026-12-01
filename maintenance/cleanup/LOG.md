@@ -1,3 +1,11 @@
+## CLN327 — 2026-12-02: Pinned `cargo-x 0.4.2` Adoption, `std-proc-run` Pipe Deadlock & `tree-sitter 0.27.2` Fixes
+
+- Retired transient `target/` (`2.2G`), `build/*` (`1011M`), `tools/__pycache__`, and `.x-cache/` (empty `build/`, absent `target/` and `.x-cache/`, kept `dist/lisp` `210M` and freshly built/signed `dist/macos/Femacs.app` `235M`) after migrating repo workflows to workspace-pinned `cargo-x = "=0.4.2"` and resolving both `build-terminal`/`build-macos` blockers:
+  - **`std-proc-run` Deadlock & `bootstrap-resources.el`**: Fixed `crates/lisp-std/src/system.rs` to drain `stdout`/`stderr` on reader threads before feeding `stdin` on a writer thread (added `std_proc_run_large_stdin_does_not_deadlock` `256 KiB` test; `cargo test --locked -p lisp-std` `10/10`) and updated `tools/bootstrap-resources.el` (`bootstrap-resources--pipe-run`, strict compile `0` warnings, updated `maintenance/tooling-inventory.json`).
+  - **`tree-sitter 0.27.2` SDK Compatibility**: Updated `femacs-build/src/treesit.rs` (`is_supported_sdk_version` accepting `0.27.1` & `0.27.2` with identical `api.h` SHA-256 & ABI `15`, added `supported_sdk_versions_accept_0271_and_0272_only`; `cargo x test-build` `124/124`) and `docs/repository-bootstrap.md`.
+  - **`cargo-x 0.4.2` Workspace Runner**: Added `crates/femacs-x` (`#![forbid(unsafe_code)]`, `cargo_x::run_os`), `.cargo/config.toml`, `x.toml` (without spurious `"--"` before `"{{args}}"` on strict-arg `.el` gates), `.gitignore` (`/.x-cache/`), `tools/unsafe-boundary-manifest.json`, and `AGENTS.md`/`README.md` docs; verified `cargo x --version`, `--list`, `check-own-voice -- --selftest` (`20/20`), `check-own-voice`, `check-crate-boundaries`, `check-unsafe-boundary`, `test-static` (`7/7`), `test-self` (`9/9`), and full end-to-end `cargo x build-terminal` (`284.218s`, smoke `42`) + `cargo x build-macos` (`325.489s`, `codesign` & smoke `42`).
+- [Report and recovery recipe](reports/2026-12-02-327-cargo-x-and-proc-treesit-fixes.md).
+
 ## CLN326 — 2026-11-30: `eliscript` Push, `install.sh` Smoke, `kill-emacs-hook` Implicit Exit Fix & Cleanup
 
 - Retired transient `target/` (`1.7G`), `build/*`, and `packaging/npm/femacs/{node_modules,dist,.tmp,package-lock.json}` (empty `build/`, absent `target/` and `node_modules/`, kept `dist/lisp` `210M` and `dist/macos/Femacs.app` `235M`):

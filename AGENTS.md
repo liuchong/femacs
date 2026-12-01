@@ -26,11 +26,12 @@
 开工先确认 `git status --short` 和当前提交。独立生成与 macOS 构建不要求参照检出；`python3 tools/test-repository-bootstrap.py` 检查根布局和已提交输入。
 只有明确做对照审计且存在只读 `emacs/` 时，才运行 `tools/extract-abi.py --all` 与 `git -C emacs status --short`；缺参照不阻塞构建。
 
-当前独立构建入口（仓库根目录）：
+当前独立构建入口（仓库根目录，已通过 `crates/femacs-x` 锁定 `cargo-x = "=0.4.2"` 与 `x.toml`）：
 
 ```sh
-cargo run -p femacs-build -- build-terminal
-cargo run -p femacs-build -- build-macos
+cargo x --list
+cargo x build-terminal   # 等价 cargo run -p femacs-build -- build-terminal
+cargo x build-macos      # 等价 cargo run -p femacs-build -- build-macos
 ```
 
 编译与运行按现行 controlled-run 保护；普通 Git、搜索、文件及轻量检查直接运行。源码与生成链、外部依赖及验收见 `docs/repository-bootstrap.md`。旧审计命令和历史记录保留其上下文，不作为独立构建的前置条件。

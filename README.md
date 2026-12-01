@@ -77,13 +77,13 @@ Runtime & prebuilt platform scope (`v0.0.2`): verified on real Apple Silicon mac
 
 ## Build and try
 
-Install Xcode command-line tools, Python 3.9+, Rust via rustup, and GNU awk (`brew install gawk`).
-The committed `rust-toolchain.toml` selects the compiler. From the repository root:
+Install Xcode command-line tools, Rust via rustup, `elisp` (for repo task gates), and GNU awk (`brew install gawk`).
+The committed `rust-toolchain.toml` selects the compiler, and `x.toml` + `crates/femacs-x` pin `cargo-x = "=0.4.2"` (`cargo x --list`). From the repository root:
 
 ```sh
-cargo run -p femacs-build -- build-terminal
+cargo x build-terminal
 build/terminal/port/src/emacs -Q -nw
-cargo run -p femacs-build -- build-macos
+cargo x build-macos
 dist/macos/Femacs.app/Contents/MacOS/Femacs -Q
 ```
 
@@ -95,7 +95,7 @@ Rust/Swift; terminal and GUI outputs are separate.
 To regenerate resources after a source/data change:
 
 ```sh
-python3 tools/bootstrap-resources.py --program build/terminal/port/src/emacs --family all
+cargo x femacs-build -- generate-resources --program build/terminal/port/src/emacs
 ```
 
 `--family bytecode --all-bytecode` also compiles optional Lisp libraries. See

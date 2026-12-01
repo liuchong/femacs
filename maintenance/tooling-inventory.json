@@ -4680,7 +4680,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 37390,
+      "bytes": 38450,
       "decision": "retain",
       "family": "generator",
       "path": "tools/bootstrap-resources.el",
@@ -4708,7 +4708,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "afc45fcffa68b07f05d38169e0b970b1646f2c53bab264390071924db8f48439",
+      "sha256": "04d4f7e8a3ea38604d4ab5754167b42a3fe030f9ef37f9feb59b54033cc27830",
       "uncertainty": null
     },
     {
@@ -7020,7 +7020,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 157811,
+      "bytes": 157846,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/unsafe-boundary-manifest.json",
@@ -7033,7 +7033,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "34dfdb366ec8688737fe3798702b0a4dea969a705c8eda3d98486a443b6359e2",
+      "sha256": "495f083aa9e09c95c9e58456684adb9de07d4f5051996051be7fc15cde3e5814",
       "uncertainty": null
     },
     {
