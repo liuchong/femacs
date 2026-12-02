@@ -76,6 +76,8 @@
     },
     {
       "bytes": 1709,
+      "current_bytes": 1730,
+      "current_sha256": "d4450aebb2f584bb86bbaa237703816d68d979c2973568a03e452622b3953ca5",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "ace22532bd2fee94b931bbb42acdae4613142ca8",
@@ -94,6 +96,8 @@
     },
     {
       "bytes": 1666,
+      "current_bytes": 1680,
+      "current_sha256": "1645fa9eec81031712317e76a7e2bced7f4b6507018c03e43bf1f9470fe2a6e5",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "fed38633b8343d795374ce486016978c321a04e9",
@@ -159,6 +163,8 @@
     },
     {
       "bytes": 2951,
+      "current_bytes": 2958,
+      "current_sha256": "f02186bf067fb603fae721d324b3d35256d873db90a086d3cd686aa1515ad4af",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "8b7a62a6a2f7a3522216f3ab5762af348811e135",
@@ -285,6 +291,8 @@
     },
     {
       "bytes": 3882,
+      "current_bytes": 3910,
+      "current_sha256": "99008d7461eb08aec6d1df094f45f3fbd7a4b07af6ac64f030128d5bafd74194",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "160c7e7cd458e2538d45965f782776e8540d887d",
@@ -660,6 +668,8 @@
     },
     {
       "bytes": 3812,
+      "current_bytes": 3840,
+      "current_sha256": "983d0adf4bf1afde177362938a8a3d8686d5e0646089de60e6805a8a800038af",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "62802d9dc3ff8f6e0cb4e8dc00c3263523c39168",
@@ -784,6 +794,8 @@
     },
     {
       "bytes": 2951,
+      "current_bytes": 2958,
+      "current_sha256": "a156b8f2639ccf01fe8232f18e2a74dd225e30643b787b7efcfbbcbdf0236d08",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "fc2b2c56812abb5e732c9332fca5cd0b41233724",
@@ -1027,6 +1039,8 @@
     },
     {
       "bytes": 2134,
+      "current_bytes": 2141,
+      "current_sha256": "30c9d6208bb11e88ac9c5314f7a84bae776b95b2ec20a35b19acfae9cfff60eb",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "0792ab75176d08465b365ac3643ae0b706039182",
@@ -1045,6 +1059,8 @@
     },
     {
       "bytes": 4664,
+      "current_bytes": 4699,
+      "current_sha256": "47e4c34a229cccec9b48d03389e3f86c077bbb3f1fc8a18784248818a3da46f2",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "b964f4d8a64760732c2829e01d407dfd9e51ee62",
@@ -1112,6 +1128,8 @@
     },
     {
       "bytes": 1274,
+      "current_bytes": 1281,
+      "current_sha256": "8545651c7559e823da4a321c305748b4b4e12afa3cf0b056dc9ad062f1ceb089",
       "decision": "retain",
       "family": "fixture",
       "git_blob": "6fea73cffcf5ef85f6110ba1aaa2a763f1f8e069",
@@ -4739,7 +4757,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 2786,
+      "bytes": 2800,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-android-apk.el",
@@ -4762,7 +4780,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "131677afdeeaaa90e5028031a8eb9ef23bd361b980cab81fa33114d4962d5138",
+      "sha256": "10c4c692c597fc014601d361535530759890047e7746340bb1939a56fdc9a286",
       "uncertainty": null
     },
     {
@@ -4810,7 +4828,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 16170,
+      "bytes": 16177,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-android-imports.el",
@@ -4828,7 +4846,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "fcceaa2f772961fb9b83d49fd49fb45ec2f219b4218422d8bf06426800aadb82",
+      "sha256": "ef361ee6cc079cf3e362724a8e706aa42aa597bacbb6d38e1016d63b9b779c1e",
       "uncertainty": null
     },
     {
@@ -4903,7 +4921,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 8704,
+      "bytes": 8725,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-crate-boundaries.el",
@@ -4921,7 +4939,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "499de95363418680b7e263cd11c356b1692bcc3425cc1370fefb9e0d6851c65f",
+      "sha256": "e3a17ded41e5f80916b76cc4df74bfaa42ec8aeb37c606eae39eec8be140c953",
       "uncertainty": null
     },
     {
@@ -4974,7 +4992,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 38367,
+      "bytes": 38381,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-own-voice.el",
@@ -4997,11 +5015,11 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "df5963941aaac46444966fcffe5cee8bcc45b0f3b6f2e34f179c81936f0dc0da",
+      "sha256": "5cafe6f3fd58f707d9efe234e69932792c96388155061eff4abce865858c1172",
       "uncertainty": null
     },
     {
-      "bytes": 59737,
+      "bytes": 59751,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-unsafe-boundary.el",
@@ -5019,7 +5037,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "b3a209c0a1cf667231187d3636f80999770f710383fe1086a35e5da378578417",
+      "sha256": "170719860863aef938c51c8f596faaf402dcb7fda934385c5e7b4854840d33d2",
       "uncertainty": null
     },
     {
@@ -5544,7 +5562,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 9346,
+      "bytes": 9353,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/fixtures/runtime-acceptance-plan.json",
@@ -5557,7 +5575,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "d26546ae662bfc321ee137b4d28cfffdda6af88199b89cbd80a8d3249164eb0f",
+      "sha256": "505a36cb2e7e9082de62141ff734e15fe52b17019e96ab5c22245a203667c30c",
       "uncertainty": null
     },
     {
@@ -6458,7 +6476,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 11170,
+      "bytes": 11177,
       "decision": "retain",
       "family": "measurement",
       "path": "tools/l5-sweep.el",
@@ -6476,7 +6494,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "ba8a8ebb3382430e1cced4acda8c07ab56175f28fd59b15bf649ef9869a985db",
+      "sha256": "84792dd33fdee1dc8f2193eec82d1cdd3d2c0642cbdf58ca7265e66beda947ea",
       "uncertainty": null
     },
     {
@@ -6739,7 +6757,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 11136,
+      "bytes": 11150,
       "decision": "retain",
       "family": "test",
       "path": "tools/test-repository-bootstrap.el",
@@ -6752,11 +6770,11 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "3e9beab747b86eb9701e892549ee10029eeee1487b71a6b3bae3f6d91971579a",
+      "sha256": "fd49347edcfa8f872a5797e0542a26573091cb3de674e87b3ac3b1640e634b05",
       "uncertainty": null
     },
     {
-      "bytes": 12613,
+      "bytes": 12620,
       "decision": "retain",
       "family": "test",
       "path": "tools/test-tooling-modernization.el",
@@ -6774,11 +6792,11 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "2af805c3aee9becb670b559b2fd8c9aefeb03cf620d9257171ad0d36e1ebbf35",
+      "sha256": "8eb887f88068b22467b6787dc5b05d386a7903751ea5cc7dfb35ed93b6c19a06",
       "uncertainty": null
     },
     {
-      "bytes": 7535,
+      "bytes": 7518,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/fe-test-cache.el",
@@ -6796,11 +6814,11 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "e0727c999c057eb167124906add488313cab148dfdd2bbeb2285106b71363af0",
+      "sha256": "5082c2c078b0daa21f60e0478c0107b4d2d2ad6ac0411808c84116e5a85b3b67",
       "uncertainty": null
     },
     {
-      "bytes": 15097,
+      "bytes": 14840,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/fe-test-dsl.el",
@@ -6818,7 +6836,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "6348d69c4b59e2b8e9aaffffa5ddcc429f24227ac88e98a6c100a174013245bf",
+      "sha256": "504f18923fd7cf0e51b9a8fea367f0652f865e293b283bcc66d91066fa39c647",
       "uncertainty": null
     },
     {
@@ -6866,7 +6884,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 21875,
+      "bytes": 21855,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/fe-test-scheduler.el",
@@ -6884,11 +6902,11 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "9dd4fa6eac22f85d03a3400dc96bfb987669d0a35ed49fec750e09da13bce4cb",
+      "sha256": "7807d21ef73ab238585108eff04a91ab1484c087d30342a9a0d44779b7ed2a9f",
       "uncertainty": null
     },
     {
-      "bytes": 12622,
+      "bytes": 12415,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/fe-test.el",
@@ -6906,7 +6924,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "14254aa54014e8ffa694136bc4fb42af2a1bb5dd0d6f6c8386fd2db17f90f3b3",
+      "sha256": "86a2bd8a0b4fa9a7ba4d6713f00c6d2cbcff8c355da5700c63287c7e88b34d17",
       "uncertainty": null
     },
     {
@@ -6954,7 +6972,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 5949,
+      "bytes": 5955,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/suites/suite-smoke.el",
@@ -6972,11 +6990,11 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "338ada4957cddb4c56ffbe08f90e2cf2c17719b15f9ce5e9ed48148b4c7d64fa",
+      "sha256": "8d267708c0cc3847e6313eb8a50e95156e0bc8ef89083de991920c5380eabbe3",
       "uncertainty": null
     },
     {
-      "bytes": 5283,
+      "bytes": 5304,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/suites/suite-static.el",
@@ -6994,11 +7012,11 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "4690e4b419e09f41be38f5b79f1e54d2ef9f820556b2386d8a4a3f0aaf185c9b",
+      "sha256": "fa2a232b1c3b5c67f448dc0facc59a9efb0e63cb8a968a69419792f8aa1866ea",
       "uncertainty": null
     },
     {
-      "bytes": 25685,
+      "bytes": 25695,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/tests/fe-test-self-tests.el",
@@ -7016,11 +7034,11 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "9ea0395d6a621445d45f753fa05eaae476977535e1e9cf853a5f894df4f62128",
+      "sha256": "01748cbd73c1735eb14155c0203c28d3da8ed200d3de4a73de142cd70bf38f4b",
       "uncertainty": null
     },
     {
-      "bytes": 157846,
+      "bytes": 158098,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/unsafe-boundary-manifest.json",
@@ -7033,7 +7051,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "495f083aa9e09c95c9e58456684adb9de07d4f5051996051be7fc15cde3e5814",
+      "sha256": "ca8167827c35ddaef0785c3e93a134c07c88c3f54a8ae0611504a566ac6bf5bb",
       "uncertainty": null
     },
     {

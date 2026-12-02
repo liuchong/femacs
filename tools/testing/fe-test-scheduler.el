@@ -2,7 +2,7 @@
 
 ;;; Commentary:
 ;; Dispatches test cases sorted in Longest Processing Time (LPT) order using
-;; asynchronous `make-process` workers backed by `femacs-build test-exec supervise`,
+;; asynchronous `make-process` workers backed by `elisp exec supervise`,
 ;; gating launches via live process-tree RSS/footprint sampling (`mem-tree`).
 
 ;;; Code:
@@ -44,7 +44,7 @@
 (defun fe-test--build-supervise-argv (tc &optional runner-bin)
   "Build `supervise ...' argument vector for TC via RUNNER-BIN."
   (let ((args (fe-test--exec-argv
-               (or runner-bin "femacs-build")
+               (or runner-bin "elisp")
                "supervise"
                "--timeout-ms" (number-to-string (fe-test-case-timeout-ms tc))
                "--poll-ms" "40")))
@@ -162,8 +162,8 @@ workers that have not yet been sampled or remain inside cold-start grace."
                   (t obs))))))
     total))
 
-(defun fe-test--refresh-active-memory! (femacs-build-bin workers)
-  "Sample live process-tree memory via `femacs-build test-exec mem-tree' into WORKERS.
+(defun fe-test--refresh-active-memory! (exec-bin workers)
+  "Sample live process-tree memory via `elisp exec mem-tree' into WORKERS.
 Requires a valid `femacs-test-mem-v1' schema and numeric `accounted_bytes' row
 for each live worker; preserves prior samples or reservations when a snapshot
 fails or omits a worker's PID row."
@@ -175,8 +175,8 @@ fails or omits a worker's PID row."
     (when pids
       (let ((mem (condition-case nil
                      (fe-test-call-json
-                      femacs-build-bin
-                      (apply #'fe-test--exec-argv femacs-build-bin "mem-tree" (nreverse pids)))
+                      exec-bin
+                      (apply #'fe-test--exec-argv exec-bin "mem-tree" (nreverse pids)))
                    (error nil))))
         (when (and mem (equal (alist-get 'schema mem) "femacs-test-mem-v1"))
           (let ((live-total (alist-get 'total_accounted_bytes mem))
@@ -211,7 +211,7 @@ fails or omits a worker's PID row."
 
 (defun fe-test-run-schedule (cases options profile-table)
   "Execute CASES under OPTIONS using PROFILE-TABLE; return results plist."
-  (let* ((femacs-build-bin (plist-get options :femacs-build-bin))
+  (let* ((exec-bin (plist-get options :exec-bin))
          (state-dir (plist-get options :state-dir))
          (use-cache (plist-get options :cache))
          (keep-going (plist-get options :keep-going))
@@ -233,13 +233,13 @@ fails or omits a worker's PID row."
     (make-directory (expand-file-name "tmp" state-dir) t)
 
     (when use-cache
-      (fe-test-cache-warm-digests femacs-build-bin cases digest-memo))
+      (fe-test-cache-warm-digests exec-bin cases digest-memo))
 
     ;; Partition cached hits from runnable queue (in LPT order for uncached cases).
     (let ((to-run nil))
       (dolist (tc cases)
         (let* ((key (and use-cache (fe-test-case-cacheable tc)
-                         (fe-test-cache-key tc femacs-build-bin digest-memo)))
+                         (fe-test-cache-key tc exec-bin digest-memo)))
                (hit (and key (fe-test-cache-lookup state-dir key))))
           (if hit
               (push (list (cons 'id (fe-test-case-id tc))
@@ -271,7 +271,7 @@ fails or omits a worker's PID row."
            (let* ((tc (car item))
                   (ckey (cdr item))
                   (buf (generate-new-buffer (format " *fe-test-%s*" (fe-test-case-id tc))))
-                  (argv (fe-test--build-supervise-argv tc femacs-build-bin))
+                  (argv (fe-test--build-supervise-argv tc exec-bin))
                   (est (fe-test-profile-predict-mem-bytes profile-table tc))
                   (worker (fe-test--make-worker
                            :case tc
@@ -284,7 +284,7 @@ fails or omits a worker's PID row."
                           (make-process
                            :name (format "fe-test:%s" (fe-test-case-id tc))
                            :buffer buf
-                           :command (cons femacs-build-bin argv)
+                           :command (cons exec-bin argv)
                            :connection-type 'pipe
                            :coding 'utf-8-unix
                            :noquery t
@@ -381,7 +381,7 @@ fails or omits a worker's PID row."
                      (or (= last-mem-check-ms 0)
                          (>= (- now-ms last-mem-check-ms) fe-test-mem-sample-interval-ms)))
             (setq last-mem-check-ms now-ms)
-            (let ((live-total (fe-test--refresh-active-memory! femacs-build-bin active)))
+            (let ((live-total (fe-test--refresh-active-memory! exec-bin active)))
               (when (and (numberp live-total) (> live-total peak-agg))
                 (setq peak-agg live-total)))))
 

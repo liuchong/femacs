@@ -32,11 +32,8 @@
 (defvar fe-test-repo-root-override nil
   "Optional override for repository root discovery in tests.")
 
-(defvar fe-test-build-override nil
-  "Optional override for the supervisor/digest runner executable path.")
-
 (defvar fe-test-exec-override nil
-  "Optional override for the `elisp'/`femacs-build' exec runner executable path.")
+  "Optional override for the `elisp' or `femacs-build' exec runner executable path.")
 
 (defvar fe-test-state-dir-override nil
   "Optional override for persistent state storage directory.")
@@ -101,15 +98,15 @@
    (expand-file-name
     (or override fe-test-state-dir-override (fe-test-path "build/test-framework")))))
 
-(defun fe-test--femacs-build-binary-p (program)
-  "Return non-nil when PROGRAM invokes legacy `femacs-build test-exec ...' subcommands."
+(defun fe-test--driver-binary-p (program)
+  "Return non-nil when PROGRAM invokes `femacs-build test-exec ...' subcommands."
   (and (stringp program)
        (string-match-p "\\`femacs-build\\(\\.exe\\)?\\'"
                        (file-name-nondirectory program))))
 
 (defun fe-test--exec-subcommand (runner-bin)
   "Return top-level exec subcommand (`\"test-exec\"' or `\"exec\"') for RUNNER-BIN."
-  (if (fe-test--femacs-build-binary-p runner-bin)
+  (if (fe-test--driver-binary-p runner-bin)
       "test-exec"
     "exec"))
 
@@ -138,7 +135,6 @@
   "Locate the built `elisp' or `femacs-build' exec runner."
   (let* ((cand (or override
                    fe-test-exec-override
-                   fe-test-build-override
                    (fe-test-find-elisp)
                    (cl-find-if
                     (lambda (p) (and p (file-executable-p p)))
@@ -149,10 +145,6 @@
     (unless (and cand (file-executable-p cand))
       (error "No exec runner found; install `elisp' on PATH or set FEMACS_ELISP"))
     (expand-file-name cand)))
-
-(defun fe-test-find-femacs-build (&optional override)
-  "Locate the exec runner binary (`elisp' or `femacs-build')."
-  (fe-test-find-exec-runner override))
 
 (defun fe-test-targets ()
   "Discover built target binaries in the workspace and host environment."
@@ -272,7 +264,7 @@ runtime shared-library directories when verified present on disk."
                          :null-object nil
                          :false-object nil))))
 
-(defun fe-test-verify-stable-host (femacs-build-bin)
+(defun fe-test-verify-stable-host (exec-bin)
   "Verify cached `dist/lisp' binaries against `dist/lisp/manifest.json'."
   (let* ((manifest-path (fe-test-path "dist/lisp/manifest.json"))
          (manifest (fe-test-json-read-file manifest-path)))
@@ -283,8 +275,8 @@ runtime shared-library directories when verified present on disk."
            (lisp-pdmp (fe-test-path "dist/lisp/bin/femacs-lisp.pdmp"))
            (http-bin (fe-test-path "dist/lisp/bin/http-host"))
            (digest-res (fe-test-call-json
-                        femacs-build-bin
-                        (fe-test--exec-argv femacs-build-bin "digest" lisp-bin lisp-pdmp http-bin)))
+                        exec-bin
+                        (fe-test--exec-argv exec-bin "digest" lisp-bin lisp-pdmp http-bin)))
            (entries (alist-get 'entries digest-res)))
       (dolist (pair `((femacs-lisp . ,lisp-bin)
                       (femacs-lisp.pdmp . ,lisp-pdmp)

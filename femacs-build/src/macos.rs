@@ -168,7 +168,7 @@ pub(super) fn build_configured(repo: &Path, root: &Path, selected_config: &Path,
             )),
         "materialize actual Swift ABI providers",
     )?;
-    // Run another femacs-build process with a target-local environment. Never mutate shared env/config.
+    // Run another `femacs-build` process with a target-local environment. Never mutate shared env/config.
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let deployment = deployment_target()?;
     let config_rs = config.join("config.rs");

@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Fe artwork and platform release packaging. The editor remains built by femacs-build.
+//! Fe artwork and platform release packaging. The editor remains built by `femacs-build`.
 use resvg::{tiny_skia, usvg};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};

@@ -618,6 +618,17 @@ name = "femacs"
 version = "0.0.2"
 
 [[package]]
+name = "femacs-build"
+version = "0.0.0"
+dependencies = [
+ "fe-packaging",
+ "lisp",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "femacs-host"
 version = "0.1.0"
 dependencies = [
@@ -2678,17 +2689,6 @@ dependencies = [
  "curve25519-dalek",
  "rand_core",
  "zeroize",
-]
-
-[[package]]
-name = "femacs-build"
-version = "0.0.0"
-dependencies = [
- "fe-packaging",
- "lisp",
- "serde",
- "serde_json",
- "sha2",
 ]
 
 [[package]]

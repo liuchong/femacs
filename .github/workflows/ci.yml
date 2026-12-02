@@ -16,11 +16,11 @@ jobs:
       - name: Check root layout and committed build inputs
         run: python3 tools/test-repository-bootstrap.py
       - name: Build terminal from owned source only
-        run: cargo run -p femacs-build -- build-terminal
+        run: cargo x build-terminal
       - name: Batch edit and Unicode smoke
         run: build/terminal/port/src/emacs -Q --batch --eval '(progn (with-temp-buffer (insert "你好 abc") (goto-char (point-min)) (forward-char 2) (unless (= (point) 3) (error "Unicode movement failed"))) (princ "standalone batch ok"))'
       - name: Build native application from owned source only
-        run: cargo run -p femacs-build -- build-macos
+        run: cargo x build-macos
       - name: Verify application signature and batch startup
         run: |
           codesign --verify --deep --strict dist/macos/Femacs.app

@@ -56,7 +56,7 @@ Once cached (in `~/Library/Caches/femacs-npm` on macOS or `${XDG_CACHE_HOME:-~/.
 
 ### What Is NOT Included
 
-- **Cocoa `.app` bundle (`Femacs.app` / `Fe.app`)**: Not distributed inside this npm package; build from source on Apple Silicon macOS via `cargo run -p femacs-build -- build-macos` ([Build guide](https://femacs.com/pages/start.html)).
+- **Cocoa `.app` bundle (`Femacs.app` / `Fe.app`)**: Not distributed inside this npm package; build from source on Apple Silicon macOS via `cargo x build-macos` ([Build guide](https://femacs.com/pages/start.html)).
 - **Prebuilt Windows binaries (`v0.0.2`)**: Windows does not have prebuilt archives in `v0.0.2`; install from Rust source via `cargo install elisp femacs` instead.
 
 ## Supported Prebuilt Platforms (`v0.0.2`)

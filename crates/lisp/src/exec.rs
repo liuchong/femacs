@@ -159,7 +159,7 @@ pub fn run_cli(args: &[String]) -> i32 {
 
 fn run_command(args: &[String]) -> Result<i32, String> {
     let Some((sub, rest)) = args.split_first() else {
-        return Err("usage: femacs-build test-exec <supervise|mem-tree|digest> ...".to_string());
+        return Err("usage: elisp exec <supervise|mem-tree|digest> ...".to_string());
     };
     match sub.as_str() {
         "supervise" => cmd_supervise(rest),

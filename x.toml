@@ -23,14 +23,14 @@ cmd = ["cargo", "build", "--locked", "--release", "-p", "elisp", "{{args}}"]
 desc = "Build the release `elisp` CLI binary"
 cwd = "."
 
-[femacs-build]
+[driver]
 cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "{{args}}"]
-desc = "Forward arbitrary subcommands directly to `femacs-build`"
+desc = "Forward arbitrary subcommands directly to the build driver"
 cwd = "."
 
 [release]
 cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "release", "{{args}}"]
-desc = "Run unified multi-channel `femacs-build release` commands"
+desc = "Run unified multi-channel release commands"
 cwd = "."
 
 [test-static]
@@ -50,7 +50,7 @@ cwd = "."
 
 [test-build]
 cmd = ["cargo", "test", "--locked", "-p", "femacs-build", "--bin", "femacs-build", "{{args}}"]
-desc = "Run `femacs-build` unit tests"
+desc = "Run build driver unit tests"
 cwd = "."
 
 [check-own-voice]

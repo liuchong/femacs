@@ -95,7 +95,7 @@ Rust/Swift; terminal and GUI outputs are separate.
 To regenerate resources after a source/data change:
 
 ```sh
-cargo x femacs-build -- generate-resources --program build/terminal/port/src/emacs
+cargo x driver -- generate-resources --program build/terminal/port/src/emacs
 ```
 
 `--family bytecode --all-bytecode` also compiles optional Lisp libraries. See
@@ -181,7 +181,7 @@ program order across rounds. Existing `bench.sh`, `smoke.sh` and `differential.s
 small argument-forwarding launchers. Differential comparison requires both processes to
 exit normally; equal crashes or an empty corpus fail. Every output directory must be new.
 
-Explicit translation-unit lists use `cargo run -p femacs-build -- check-units [list]`,
+Explicit translation-unit lists use `cargo x driver -- check-units [list]`,
 with the same configured normal and checking compiler as full builds. The legacy
 `check-all-units.sh` only forwards arguments; it no longer deletes shared unit trees.
 

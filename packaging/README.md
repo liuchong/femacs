@@ -29,7 +29,7 @@ provides the default for systems that use conventional bundle icons.
 Build the editor first, then package it locally:
 
 ```sh
-cargo run -p femacs-build -- build-macos
+cargo x build-macos
 cargo run -p fe-packaging -- macos --app dist/macos/Femacs.app --out dist/releases/local
 ```
 

@@ -110,7 +110,7 @@
      :suite "smoke"
      :title "dist/lisp/manifest.json binary SHA-256 verification"
      :command (list lisp-host "--batch" "-Q" "-L" "tools/testing" "--eval"
-                    "(progn (require (quote fe-test-dsl)) (fe-test-verify-stable-host (fe-test-find-femacs-build)) (princ \"MANIFEST_OK\"))")
+                    "(progn (require (quote fe-test-dsl)) (fe-test-verify-stable-host (fe-test-find-exec-runner)) (princ \"MANIFEST_OK\"))")
      :timeout-ms 20000
      :cacheable nil
      :tags '("smoke" "fast")))

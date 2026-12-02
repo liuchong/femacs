@@ -533,7 +533,7 @@ pub(crate) fn link_host_test(name: Option<&str>) -> i32 {
         Ok(p) => p,
         Err(e) => return crate::fail(e),
     };
-    let run_femacs-build = |args: &[&str]| -> Result<(), String> {
+    let run_driver = |args: &[&str]| -> Result<(), String> {
         let mut command = Command::new(&executable);
         command
             .current_dir(&repo)
@@ -559,11 +559,11 @@ pub(crate) fn link_host_test(name: Option<&str>) -> i32 {
         }
     };
     if need_prepare {
-        if let Err(e) = run_femacs-build(&["gen-config"]) {
+        if let Err(e) = run_driver(&["gen-config"]) {
             return crate::fail(e);
         }
     }
-    if let Err(e) = run_femacs-build(&["link-host-test-inner", test_name]) {
+    if let Err(e) = run_driver(&["link-host-test-inner", test_name]) {
         return crate::fail(e);
     }
     0

@@ -1,3 +1,10 @@
+## CLN328 — 2026-12-02: Replace Legacy Build Driver with `femacs-build` Under `cargo-x 0.4.2`
+
+- Retired transient `target/` (`903M`), `build/*` (`1020M`), and `.x-cache/` (empty `build/`, absent `target/` and `.x-cache/`, kept `dist/lisp` `210M` and freshly built/signed `dist/macos/Femacs.app` `235M`) after migrating the build driver crate to `femacs-build/` and completing zero-trace cleanup:
+  - **Build Driver & Task Runner Migration**: Relocated build driver crate to `femacs-build/`, updated `Cargo.toml`, `femacs-build/Cargo.toml`, `Cargo.lock` (`cargo metadata --locked --offline --no-deps`), `.github/workflows/ci.yml`, `x.toml` (`[driver]`, `[test-build]`, `check-all`), `crates/lisp/src/exec.rs`, `packaging/src/lib.rs`, `tools/**`, `AGENTS.md`, `README.md`, `packaging/**`, `docs/**`, `maintenance/**`, and refreshed `maintenance/tooling-inventory.json` (`26` file hashes/sizes refreshed) while preserving `%std-proc-run` deadlock & `tree-sitter 0.27.2` fixes verbatim.
+  - **Verification (`controlled-run --profile build`, `exit_code=0`)**: `cargo x --version` (`cargo-x 0.4.2`), `cargo test --locked -p lisp-std` (`10/10`), `cargo x test-build` (`124/124`), `cargo x test-self` (`9/9`), `cargo x test-static` (`7/7`, `31.440s`), `cargo x build-terminal` + smoke (`299.803s`, `"42"`), and `cargo x build-macos` + `codesign --verify --deep --strict` + smoke (`305.725s`, `"42"`).
+- [Report and recovery recipe](reports/2026-12-02-328-adopt-femacs-build.md).
+
 ## CLN327 — 2026-12-02: Pinned `cargo-x 0.4.2` Adoption, `std-proc-run` Pipe Deadlock & `tree-sitter 0.27.2` Fixes
 
 - Retired transient `target/` (`2.2G`), `build/*` (`1011M`), `tools/__pycache__`, and `.x-cache/` (empty `build/`, absent `target/` and `.x-cache/`, kept `dist/lisp` `210M` and freshly built/signed `dist/macos/Femacs.app` `235M`) after migrating repo workflows to workspace-pinned `cargo-x = "=0.4.2"` and resolving both `build-terminal`/`build-macos` blockers:

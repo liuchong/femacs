@@ -2,7 +2,7 @@
 
 ;;; Commentary:
 ;; Computes deterministic SHA-256 keys from command lines, environment overrides,
-;; executable digests, and declared input digests via `femacs-build test-exec digest`.
+;; executable digests, and declared input digests via `elisp exec digest`.
 
 ;;; Code:
 
@@ -20,17 +20,17 @@
   "Normalize PATH relative to repository root without a trailing slash."
   (directory-file-name (expand-file-name path (fe-test-repo-root))))
 
-(defun fe-test--digest-path (femacs-build-bin path memo)
-  "Return cached SHA-256 hex digest for PATH using MEMO and FEMACS_BUILD-BIN."
+(defun fe-test--digest-path (exec-bin path memo)
+  "Return cached SHA-256 hex digest for PATH using MEMO and EXEC-BIN."
   (let ((abs (fe-test--normalize-digest-path path)))
     (or (gethash abs memo)
         (if (not (file-exists-p abs))
             (puthash abs "missing" memo)
-          (let* ((res (fe-test-call-json femacs-build-bin (fe-test--exec-argv femacs-build-bin "digest" abs)))
+          (let* ((res (fe-test-call-json exec-bin (fe-test--exec-argv exec-bin "digest" abs)))
                  (hex (alist-get 'digest res)))
             (puthash abs hex memo))))))
 
-(defun fe-test-cache-warm-digests (femacs-build-bin cases memo)
+(defun fe-test-cache-warm-digests (exec-bin cases memo)
   "Batch-compute digests for all unique targets and inputs in CASES into MEMO."
   (let ((needed nil)
         (seen (make-hash-table :test #'equal)))
@@ -53,7 +53,7 @@
             (enqueue inp t)))))
     (when needed
       (let* ((batch (nreverse needed))
-             (res (fe-test-call-json femacs-build-bin (apply #'fe-test--exec-argv femacs-build-bin "digest" batch)))
+             (res (fe-test-call-json exec-bin (apply #'fe-test--exec-argv exec-bin "digest" batch)))
              (entries (alist-get 'entries res)))
         (dolist (entry entries)
           (let ((path (alist-get 'path entry))
@@ -75,8 +75,8 @@
                    (not (null (getenv var))))))
              fe-test-resource-override-env-vars)))
 
-(defun fe-test-cache-key (tc femacs-build-bin memo)
-  "Compute SHA-256 cache key for TC via FEMACS_BUILD-BIN and MEMO, or nil."
+(defun fe-test-cache-key (tc exec-bin memo)
+  "Compute SHA-256 cache key for TC via EXEC-BIN and MEMO, or nil."
   (when (and (fe-test-case-cacheable tc)
              (not (fe-test--external-resource-overrides-p tc)))
     (let* ((cmd (fe-test-case-command tc))
@@ -85,11 +85,11 @@
                          prog
                        (or (executable-find prog) (fe-test-path prog))))
            (prog-sha (if (and prog-abs (file-regular-p prog-abs))
-                         (fe-test--digest-path femacs-build-bin prog-abs memo)
+                         (fe-test--digest-path exec-bin prog-abs memo)
                        "system-exe"))
-           (framework-sha (fe-test--digest-path femacs-build-bin (fe-test-path "tools/testing") memo))
+           (framework-sha (fe-test--digest-path exec-bin (fe-test-path "tools/testing") memo))
            (inputs (mapcar (lambda (rel)
-                             (list rel (fe-test--digest-path femacs-build-bin rel memo)))
+                             (list rel (fe-test--digest-path exec-bin rel memo)))
                            (sort (copy-sequence (fe-test-case-cache-inputs tc)) #'string<)))
            (env-sorted (sort (copy-sequence (fe-test-case-env tc))
                              (lambda (a b) (string< (car a) (car b)))))
