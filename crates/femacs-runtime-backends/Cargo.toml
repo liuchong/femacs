@@ -10,6 +10,7 @@ path = "src/lib.rs"
 
 [dependencies]
 libc = "0.2"
+femacs-tty = { path = "../femacs-tty" }
 # TLS / X.509 / Crypto (pure Rust, zero C OpenSSL/ring/aws-lc)
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = "0.0.2-alpha"

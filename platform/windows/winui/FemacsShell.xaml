@@ -1,0 +1,21 @@
+<Window
+    x:Class="Femacs.WinUI.FemacsShellWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="FEmacs">
+    <Window.SystemBackdrop>
+        <MicaBackdrop Kind="BaseAlt" />
+    </Window.SystemBackdrop>
+    <Grid RowDefinitions="Auto,*,Auto">
+        <Border x:Name="TitleBarChrome" Grid.Row="0" Height="34" Padding="12,0">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock x:Name="WorkspaceTitle" Text="FEmacs" FontWeight="SemiBold" />
+                <TextBlock x:Name="DirtyBadge" Text="Modified" Opacity="0.7" Visibility="Collapsed" />
+            </StackPanel>
+        </Border>
+        <SwapChainPanel x:Name="D3D12SurfaceHost" Grid.Row="1" />
+        <Border Grid.Row="2" Padding="10,4" Opacity="0.85">
+            <TextBlock x:Name="EchoHudText" Text="" FontFamily="Cascadia Mono" FontSize="12" />
+        </Border>
+    </Grid>
+</Window>

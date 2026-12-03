@@ -7038,7 +7038,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 169395,
+      "bytes": 173630,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/unsafe-boundary-manifest.json",
@@ -7051,7 +7051,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "0040e71b6ad2c99e48df7a8a750aad86b64a2f28f04d5411e6e9498d303b43ba",
+      "sha256": "56572309ab3bfa04a35936912047659eef3fd972c25f067dcfb7f55e3edab937",
       "uncertainty": null
     },
     {
@@ -7208,6 +7208,23 @@
       "reason": "owned pure-Elisp Phase 3 100MiB B-tree Rope + SIMD search acceptance runner; explicit reader retained",
       "replacement": null,
       "sha256": "3c55c7522d41a029432b6e4850edf07780852d40ed9df4f6b33aa2245df15dd8",
+      "uncertainty": null
+    },
+    {
+      "bytes": 10914,
+      "decision": "retain",
+      "family": "test",
+      "readers": [
+        {
+          "anchor": "test-phase4-tty-acceptance.el",
+          "kind": "current explicit dispatch/import/documented invocation",
+          "path": "docs/status.md"
+        }
+      ],
+      "path": "tools/test-phase4-tty-acceptance.el",
+      "reason": "owned pure-Elisp Phase 4 modern TTY (DEC 2026 / CSI u / TrueColor / Undercurl / Sixel / APC / OSC 52/8) live PTY acceptance runner; explicit reader retained",
+      "replacement": null,
+      "sha256": "3c4f380a5c76af0e1e56da19ce4676cf1f4eff8c678b3094c35c65149423847e",
       "uncertainty": null
     }
   ],

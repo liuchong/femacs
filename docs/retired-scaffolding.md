@@ -481,3 +481,14 @@ G4 Android historical diagnostic stages: `back`, kernel-wchan-only `threads`, te
 | `femacs-build/src/lcms.rs` | 外部 `liblcms2` 动态库捕获与捆绑 | `crates/femacs-runtime-backends/src/lcms{_math,}.rs`（`moxcms`）；可由 `git show 54f1423d:femacs-build/src/lcms.rs` 恢复 | 2026-12-03 |
 | `femacs-build/src/treesit.rs` | 外部 `libtree-sitter` 动态库捕获与头文件 SHA-256 绑定 | `crates/femacs-runtime-backends/src/treesit.rs`（静态编译 `tree-sitter 0.26` ABI 13–15）；可由 `git show 54f1423d:femacs-build/src/treesit.rs` 恢复 | 2026-12-03 |
 | `-lncurses`、`-lxml2`、`-lz`（`build-support/macos/{cocoa,terminal}/libraries.txt`） | 系统外部 C `ncurses`、`libxml2`、`libz` 动态库链接项 | `crates/femacs-runtime-backends/src/{terminfo,terminfo_db,xml,xml_ffi,zlib}.rs`（`roxmltree` + `html5ever` + `zlib-rs` + 纯 Rust terminfo 解析与 `%` 栈机）；可由 `git show 54f1423d:build-support/macos/cocoa/libraries.txt` 恢复 | 2026-12-03 |
+
+## 十六、Phase 3–4 现代引擎与终端协议改造退役清单（2026-12-04）
+
+基线 `6af1f6d108c1ae45ba2572060b376e6087039962`（Phase 3 引擎现代化）至 `f60ccdfa79fdffa5b7649061d26fe56ce04751f2`（Phase 4 终端与跨端原生后端收口）；在保持 100% 可观察 Lisp 语义兼容前提下，完成本地 JIT/GC/Rope 与纯终端/跨端前端切换：
+
+| 路径 / 组件 / 链接项 | 原用途 / 退役依据 | 取代者 / 恢复依据 | 日期 |
+| --- | --- | --- | --- |
+| 外部 `libgccjit` 原生编译路径 | Phase 3 已引入内进程 Cranelift Tier-1（W^X 零重定位）与 Tier-2 AOT `.o` 发射，不再依赖外部 GCC JIT 动态库 | `crates/lisp-vm/src/jit/{compiler,mem,mod}.rs`（`cranelift-codegen`/`cranelift-frontend`/`cranelift-object`）；参照构建配置可通过历史提交复查 | 2026-12-04 |
+| `crates/femacs-runtime-backends/src/terminfo_db.rs` | Phase 2 过渡期 terminfo 解析与 `%` 栈机实现；Phase 4 将全部现代终端协议、屏幕双缓冲差分与 terminfo 收拢进独立 `#![forbid(unsafe_code)]` crate | `crates/femacs-tty/src/terminfo.rs` + `crates/femacs-runtime-backends/src/terminfo.rs`（`pub use femacs_tty::terminfo`）；可由 `git show f60ccdfa:crates/femacs-runtime-backends/src/terminfo_db.rs` 恢复 | 2026-12-04 |
+| 旧 `-lncurses`/termcap TTY 输出链路 | 仅支持有限 8/256 色与传统控制码的终端渲染路径 | `crates/femacs-tty/src/{protocol,screen,ffi}.rs` + `crates/lisp-vm/src/ported/src/{term,keyboard}.rs`（DEC 2026 同步帧、CSI u、24-bit TrueColor、波浪下划线、Sixel、Kitty APC、OSC 52/8）；macOS live PTY 实测通过 | 2026-12-04 |
+| 非 macOS 历史 X11/GTK/GDI/OpenGL 后端构想 | Phase 4 按平台原生顶级栈替换为纯 Wayland/Vulkan 1.3、WinUI 3/D3D12/DirectComposition/DirectWrite/TSF 与 Jetpack Compose/Vulkan 1.3 NDK | `platform/linux/`、`platform/windows/`、`platform/android/{vulkan,compose,kotlin/FemacsVulkanSurface.kt}` 与 `femacs-build/src/platform_targets.rs`（物理 Linux/Windows/Android 实机运行验收待对应物理硬件执行） | 2026-12-04 |

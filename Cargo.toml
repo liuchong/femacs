@@ -11,9 +11,13 @@ members = [
     "crates/femacs-host",
     "crates/femacs-render-abi",
     "crates/femacs-runtime-backends",
+    "crates/femacs-tty",
     "crates/femacs-tools",
     "crates/femacs-x",
     "crates/http-host",
+    "platform/linux",
+    "platform/windows",
+    "platform/android/vulkan",
 ]
 
 [workspace.package]

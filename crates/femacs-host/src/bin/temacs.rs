@@ -8,6 +8,7 @@ pub unsafe extern "C" fn main(
 ) -> core::ffi::c_int {
     femacs_render_abi::ensure_linked();
     femacs_runtime_backends::ensure_linked();
+    femacs_tty::ensure_linked();
     // SAFETY: Invoked directly by the OS C startup runtime with valid `argc`/`argv`.
     unsafe { lisp_vm::editor_main(argc, argv) }
 }

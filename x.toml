@@ -13,6 +13,26 @@ cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "build-macos", "{
 desc = "Build the native macOS Cocoa app bundle"
 cwd = "."
 
+[build-linux]
+cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "build-linux", "{{args}}"]
+desc = "Compile Linux SPIR-V shaders and check Wayland+Vulkan frontend targets"
+cwd = "."
+
+[build-windows]
+cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "build-windows", "{{args}}"]
+desc = "Validate WinUI3/HLSL assets and check D3D12/TSF frontend targets"
+cwd = "."
+
+[build-android]
+cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "build-android", "{{args}}"]
+desc = "Compile SPIR-V, check Android Vulkan NDK target, and verify signed APK"
+cwd = "."
+
+[bench-native]
+cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "bench-native", "{{args}}"]
+desc = "Run live PTY acceptance and native VM benchmarks"
+cwd = "."
+
 [build-lisp]
 cmd = ["cargo", "run", "--locked", "-p", "femacs-build", "--", "build-lisp", "{{args}}"]
 desc = "Build the standalone Lisp runtime distribution"

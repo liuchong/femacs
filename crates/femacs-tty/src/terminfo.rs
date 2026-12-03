@@ -1,4 +1,4 @@
-//! Pure-Rust terminfo database parser, builtin term profiles, and `%` `tparm` evaluator (`C12`).
+//! Pure-Rust terminfo database parser, built-in term profiles, and `%` `tparm` evaluator (`C12`/`C22`).
 
 #![forbid(unsafe_code)]
 
@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use crate::protocol::is_modern_terminal;
 
 /// Pre-defined terminfo entry with termcap (2-char) & terminfo names.
 #[derive(Debug, Clone)]
@@ -15,21 +17,21 @@ pub struct TerminfoEntry {
     pub strs: HashMap<String, String>,
 }
 
-// Standard SVr4 / ncurses boolean names ordered by standard terminfo index.
+// Standard SVr4 / terminfo boolean names ordered by standard terminfo index.
 const BOOL_NAMES: &[&str] = &[
     "bw", "am", "xsb", "xhp", "xenl", "eo", "gn", "hc", "km", "hs", "in", "db", "da", "mir",
     "msgr", "os", "eslok", "xt", "hz", "ul", "xon", "nxon", "mc5i", "chts", "nrrmc", "npc",
     "ndscr", "ccc", "bce", "hls", "xhpa", "crxm", "daisy", "xvpa", "sam", "cpix", "lpix",
 ];
 
-// Standard SVr4 / ncurses numeric names ordered by standard terminfo index.
+// Standard SVr4 / terminfo numeric names ordered by standard terminfo index.
 const NUM_NAMES: &[&str] = &[
     "cols", "it", "lines", "lm", "xmc", "pb", "vt", "wsl", "nlab", "lh", "lw", "ma", "wnum",
     "colors", "pairs", "ncv", "bufsz", "spinv", "spinh", "maddr", "mjump", "mcs", "mls", "npins",
     "orc", "orl", "orhi", "orvi", "cps", "widcs", "btns", "bitwin", "bitype",
 ];
 
-// Standard SVr4 / ncurses string names ordered by standard terminfo index (truncated beyond 150+ keys, with extended table handled dynamically).
+// Standard SVr4 / terminfo string names ordered by standard terminfo index.
 const STR_NAMES: &[&str] = &[
     "cbt", "bel", "cr", "csr", "tbc", "clear", "el", "ed", "hpa", "cmdch", "cup", "cud1",
     "home", "civis", "cub1", "mrcup", "cnorm", "cuf1", "ll", "cuu1", "cvvis", "dch1", "dl1",
@@ -280,7 +282,7 @@ pub fn parse_terminfo_binary(bytes: &[u8]) -> Option<TerminfoEntry> {
         pos += 1;
     }
 
-    // Extended terminfo section (`ncurses` extension for `Tc`, `RGB`, `Smulx`, `setrgbf`, etc.).
+    // Extended terminfo section (`Tc`, `RGB`, `Smulx`, `setrgbf`, etc.).
     if pos + 10 <= bytes.len() {
         let ext_bools = read_le_u16(bytes, pos)? as usize;
         let ext_nums = read_le_u16(bytes, pos + 2)? as usize;
@@ -389,6 +391,28 @@ fn terminfo_search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Apply modern terminal extensions (styled undercurl, Tc hint) without disturbing legacy profiles.
+fn enhance_modern_entry(term_name: &str, entry: &mut TerminfoEntry) {
+    if is_modern_terminal(term_name) {
+        entry
+            .strs
+            .entry("Smulx".into())
+            .or_insert_with(|| "\x1b[4:%p1%dm".into());
+        entry.bools.entry("Su".into()).or_insert(true);
+        if term_name.contains("direct")
+            || term_name.contains("kitty")
+            || term_name.contains("ghostty")
+            || term_name.contains("wezterm")
+            || matches!(
+                env::var("COLORTERM").as_deref(),
+                Ok("truecolor" | "24bit")
+            )
+        {
+            entry.bools.entry("Tc".into()).or_insert(true);
+        }
+    }
+}
+
 /// Built-in modern terminal profiles used cleanly if no terminfo DB file matches.
 pub fn builtin_entry(term_name: &str) -> TerminfoEntry {
     let mut bools = HashMap::new();
@@ -469,9 +493,14 @@ pub fn builtin_entry(term_name: &str) -> TerminfoEntry {
     strs.insert("cnorm".into(), "\x1b[?12l\x1b[?25h".into());
     strs.insert("cvvis".into(), "\x1b[?12;25h".into());
     strs.insert("op".into(), "\x1b[39;49m".into());
-    strs.insert("setaf".into(), "\x1b[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m".into());
-    strs.insert("setab".into(), "\x1b[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m".into());
-    strs.insert("Smulx".into(), "\x1b[4:%p1%dm".into());
+    strs.insert(
+        "setaf".into(),
+        "\x1b[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m".into(),
+    );
+    strs.insert(
+        "setab".into(),
+        "\x1b[%?%p1%{8}%<%t4%p1%d%e%p1%{16}%<%t10%p1%{8}%-%d%e48;5;%p1%d%;m".into(),
+    );
     strs.insert("smxx".into(), "\x1b[9m".into());
     strs.insert("kbs".into(), "\x7f".into());
     strs.insert("kcuu1".into(), "\x1bOA".into());
@@ -485,7 +514,9 @@ pub fn builtin_entry(term_name: &str) -> TerminfoEntry {
     strs.insert("kpp".into(), "\x1b[5~".into());
     strs.insert("knp".into(), "\x1b[6~".into());
 
-    TerminfoEntry { bools, nums, strs }
+    let mut entry = TerminfoEntry { bools, nums, strs };
+    enhance_modern_entry(term_name, &mut entry);
+    entry
 }
 
 /// Load a compiled terminfo database entry for `term_name`, falling back cleanly.
@@ -498,7 +529,8 @@ pub fn load_terminfo(term_name: &str) -> TerminfoEntry {
             for sub in [&char_sub, &hex_sub] {
                 let candidate = dir.join(sub).join(term_name);
                 if let Ok(bytes) = fs::read(&candidate) {
-                    if let Some(entry) = parse_terminfo_binary(&bytes) {
+                    if let Some(mut entry) = parse_terminfo_binary(&bytes) {
+                        enhance_modern_entry(term_name, &mut entry);
                         return entry;
                     }
                 }
@@ -822,6 +854,7 @@ mod tests {
         let x256 = load_terminfo("xterm-256color");
         assert_eq!(x256.get_num_cap("Co"), 256);
         assert!(x256.get_str_cap("cup").is_some());
+        assert_eq!(x256.get_str_cap("Smulx"), Some("\x1b[4:%p1%dm"));
 
         let cup = x256.get_str_cap("cup").unwrap();
         assert_eq!(evaluate_tparm(cup, [4, 9, 0, 0]), "\x1b[5;10H");
@@ -830,18 +863,25 @@ mod tests {
         assert_eq!(evaluate_tparm(setaf, [1, 0, 0, 0]), "\x1b[31m");
         assert_eq!(evaluate_tparm(setaf, [196, 0, 0, 0]), "\x1b[38;5;196m");
 
+        let ul_color =
+            "\x1b[58:2::%p1%{65536}%/%d:%p1%{256}%/%{255}%&%d:%p1%{255}%&%dm";
+        assert_eq!(
+            evaluate_tparm(ul_color, [0xff3366, 0, 0, 0]),
+            "\x1b[58:2::255:51:102m"
+        );
+
         // Synthetic legacy 16-bit binary terminfo header (0o432 = 0x011a).
         let mut raw = Vec::new();
         for v in [0x011au16, 4, 1, 1, 1, 2] {
             raw.extend_from_slice(&v.to_le_bytes());
         }
-        raw.extend_from_slice(b"tst\0"); // names (4 bytes)
-        raw.push(1); // bool #0 = am
+        raw.extend_from_slice(b"tst\0");
+        raw.push(1);
         if raw.len() % 2 != 0 {
-            raw.push(0); // alignment
+            raw.push(0);
         }
-        raw.extend_from_slice(&80i16.to_le_bytes()); // num #0 = cols
-        raw.extend_from_slice(&0i16.to_le_bytes()); // str offset #0 -> table[0]
+        raw.extend_from_slice(&80i16.to_le_bytes());
+        raw.extend_from_slice(&0i16.to_le_bytes());
         raw.extend_from_slice(b"!\0");
         let parsed = parse_terminfo_binary(&raw).expect("valid legacy terminfo");
         assert_eq!(parsed.get_flag_cap("bw"), 1);

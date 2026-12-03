@@ -9285,6 +9285,12 @@ pub const FIONREAD: c_ulong = 0x541b;
    `tty_display_info::bits_initted` byte (the dispnew.rs `term_initted` shape).  */
 macro_rules! term_initted { ($tty:expr) => { ((*($tty)).bits_initted & 1) != 0 }; }
 
+#[cfg (feature = "tty_terminfo")]
+unsafe extern "C" {
+  fn femacs_tty_decode_csi_u (ptr: *const u8, len: usize, out_code: *mut u32,
+                             out_mods: *mut u32, out_event_type: *mut u8) -> usize;
+}
+
 /* C 8169-8343: `int tty_read_avail_input (struct terminal *terminal,
    struct input_event *hold_quit);`  */
 #[unsafe(no_mangle)]
@@ -9439,6 +9445,59 @@ pub unsafe extern "C-unwind" fn tty_read_avail_input (terminal: *mut terminal,
   i = 0;
   while i < nread
     {
+      #[cfg (feature = "tty_terminfo")]
+      if cbuf[i as usize] == 0x1b {
+        let mut csi_code: u32 = 0;
+        let mut csi_mods: u32 = 0;
+        let mut csi_ev_type: u8 = 0;
+        let consumed = femacs_tty_decode_csi_u (
+          cbuf.as_ptr ().add (i as usize),
+          (nread - i) as usize,
+          &raw mut csi_code,
+          &raw mut csi_mods,
+          &raw mut csi_ev_type,
+        );
+        if consumed > 0 {
+          if csi_ev_type == 3 {
+            i += consumed as c_int;
+            continue;
+          }
+          let mut buf: input_event = std::mem::zeroed ();
+          EVENT_INIT (&raw mut buf);
+          let (kind, ev_code) = match csi_code {
+            127 => (NON_ASCII_KEYSTROKE_EVENT, (FUNCTION_KEY_OFFSET as c_uint) + 0x08),
+            9 => (NON_ASCII_KEYSTROKE_EVENT, (FUNCTION_KEY_OFFSET as c_uint) + 0x09),
+            13 => (NON_ASCII_KEYSTROKE_EVENT, (FUNCTION_KEY_OFFSET as c_uint) + 0x0d),
+            27 => (NON_ASCII_KEYSTROKE_EVENT, (FUNCTION_KEY_OFFSET as c_uint) + 0x1b),
+            c if c < 0x80 => (ASCII_KEYSTROKE_EVENT, c as c_uint),
+            c => (MULTIBYTE_CHAR_KEYSTROKE_EVENT, c as c_uint),
+          };
+          input_event_bits! (kind, &raw mut buf, kind);
+          let mut mapped: c_uint = 0;
+          if (csi_mods & 1) != 0 { mapped |= shift_modifier as c_uint; }
+          if (csi_mods & 2) != 0 { mapped |= meta_modifier as c_uint; }
+          if (csi_mods & 4) != 0 { mapped |= ctrl_modifier as c_uint; }
+          if (csi_mods & 8) != 0 { mapped |= super_modifier as c_uint; }
+          if (csi_mods & 16) != 0 { mapped |= hyper_modifier as c_uint; }
+          buf.modifiers = mapped;
+          buf.code = ev_code;
+          if !FRAMEP ((*tty).top_frame)
+              || (!FRAME_PARENT_FRAME (XFRAME ((*selected_frame.as_mut_ptr ()))).is_null ()
+                  && (root_frame (XFRAME ((*selected_frame.as_mut_ptr ()))) == XFRAME ((*tty).top_frame)))
+            { buf.frame_or_window = (*selected_frame.as_mut_ptr ()); }
+          else
+            { buf.frame_or_window = (*tty).top_frame; }
+          eassert! (FRAMEP (buf.frame_or_window));
+          buf.arg = Qnil ();
+          kbd_buffer_store_event (&raw mut buf);
+          if input_event_bits! (kind, &raw mut buf) == ASCII_KEYSTROKE_EVENT
+              && buf.code == (*quit_char.as_mut_ptr ()) as c_uint
+            { break; }
+          i += consumed as c_int;
+          continue;
+        }
+      }
+
       let mut buf: input_event = std::mem::zeroed ();
       EVENT_INIT (&raw mut buf);
       input_event_bits! (kind, &raw mut buf, ASCII_KEYSTROKE_EVENT);

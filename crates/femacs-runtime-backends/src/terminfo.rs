@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::sync::{LazyLock, Mutex};
 
-use crate::terminfo_db::{builtin_entry, evaluate_tparm, load_terminfo, TerminfoEntry};
+use femacs_tty::terminfo::{builtin_entry, evaluate_tparm, load_terminfo, TerminfoEntry};
 
 #[repr(transparent)]
 pub struct TerminfoGlobal<T>(UnsafeCell<T>);

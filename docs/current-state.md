@@ -1,6 +1,19 @@
-# 当前状态（2026-11-24）
+# 当前状态（2026-12-04）
 
-**本段为当前实际读数（Phase II Stage `C2/A2-R3` RPC Error 非阻塞回传与真实阻塞 pipe 验收收口，响应 `651f05b5` `[FEMACS-C2-A2-R2-REVIEW]`），取代下方 `C2/A2-R2`、`C2/A2-R1`、`C2 & A2` 及更早历史段落。**
+**本段为当前实际读数（Phase 1–4 统一 Rust 内核 + 各平台原生前端及现代 TTY 现代化改造施工收口，含 `C01–C28` 全部施工项与 `A01–A16, A20` 本机实测读数），取代下方历史 Stage `C2/A2-R3` 及更早段落。**
+
+- **已在本机实测并通过的交付链路（Apple Silicon macOS 宿主 + `build/terminal/port/src/emacs` + `dist/macos/Femacs.app`）**：
+  - **Phase 1（`54f1423d`）**：`crates/femacs-render-abi` 双缓冲 Display List 与有界 SPSC 输入环 + Swift 6 / SwiftUI Liquid Glass / Metal 4 实例化管线 + CoreText 4x 亚像素字形图集，退役旧 8 个 `platform/macos/{ns*,macfont}.swift` 与 `-framework Carbon`（macOS live Metal 4 `p99=8.201ms <= 8.333ms` 120Hz、IME、稳定性全过）。
+  - **Phase 2（`6af1f6d1`）**：`crates/femacs-runtime-backends` 纯 Rust 替换 TLS（`rustls`）、图像解码（`png`/`zune-jpeg`/`image-webp`/`resvg`/`gif`）、色管（`moxcms`）、XML/HTML5（`roxmltree`+`html5ever`）、`zlib-rs` 与静态 `tree-sitter` ABI 15（`otool -L` 仅保留兼容隔离的 `libsqlite3.dylib`，零其余外部 C dylib；ERT/TLS/LCMS/XML/Zlib/Image/Treesit 全过）。
+  - **Phase 3（`f60ccdfa`）**：`RopeText` B-tree `SumTree` + NEON SIMD（100MiB 缓冲中间插入 `p99=5.0us`、SIMD 全文搜索 `11.4ms`）、字节码内联缓存 + unboxed fixnum + Cranelift Tier-1/Tier-2 JIT（100万循环相对字节码 `1.23x`，退役 `libgccjit`）、分代 Nursery + `< 1ms` 写屏障三色增量 GC（minor `p99=202us` / major `p99=406us`）、`No-GIL` 多核后台池，且全量 31 组 `ERT` 文件零意外失败。
+  - **Phase 4（本轮）**：
+    - `crates/femacs-tty` 纯 Rust 现代终端协议引擎 + `terminfo` 解析收拢并接入 `crates/femacs-host` / `crates/lisp-vm/src/ported/src/{term,keyboard}.rs`；经 `tools/test-phase4-tty-acceptance.el` 在真实 POSIX PTY（`-nw`）实测通过 `DEC 2026` 同步帧、`CSI u` 修饰/功能键、24-bit `TrueColor`、波浪 `4:3` undercurl + `58:2` 颜色、Sixel、Kitty APC 与 OSC 52/8（`A16_ALL_PASS`、`dumb` 拒绝退出 1）。
+    - `dist/macos/Femacs.app` 与 `build/terminal/port/src/emacs` 重建并核验 `otool -L` 零 `libncurses` / 零 `libgccjit` / 零 `Carbon` / 零退役 C dylib，保留完整签名可用 macOS 制品（`codesign --verify --deep --strict` 通过）。
+    - 多端原生前端静态与交叉构建验证：`platform/linux/`（Wayland + Vulkan 1.3 + 6 个 GLSL 450 SPIR-V 着色器，覆盖 `x86_64/aarch64-unknown-linux-gnu`）、`platform/windows/`（WinUI 3 + D3D12/DirectComposition + DirectWrite + TSF IME + HLSL SM6，覆盖 `x86_64-pc-windows-msvc/gnu`）、`platform/android/`（Jetpack Compose + Vulkan 1.3 NDK `aarch64-linux-android` + JDK 25 签名 APK 验证通过）。
+    - 全部阶段保护性单测（含 `C28`：`femacs-tty` `6/6`、`femacs-linux` `5/5`、`femacs-win-native` `4/4`、`femacs-android-vulkan` `1/1`、`femacs-render-abi` `5/5`、`femacs-runtime-backends` `12/12`、`femacs-build` `119/119`）与全仓静态/边界检查通过。
+- **物理设备运行时验收边界**：当前 macOS 宿主未连接物理 Linux Wayland 桌面、物理 Windows 11 宿主或物理 Android 真机（`adb devices` 为空）；因此非 macOS 三端已完成静态源码、着色器、交叉编译与签名 APK 验证，对应物理硬件上的 live GUI/IME/120Hz 运行时实测留待接入对应物理环境执行。
+
+## 历史记录（2026-11-24 Stage C2/A2-R3，已被上方 Phase 1–4 现代化改造取代）
 
 - **Phase II Stage `C2/A2-R3`（`[FEMACS-C2-A2-R2-REVIEW]` RPC Error 同步 `stderr` 阻塞去除、阻塞写端恢复与 Scenario D3 实测）已闭合、`dist/lisp` 重建及集成/单测全过、并完成 `CLN293` 清理，待 Codex App `[FEMACS-C2-A2-R3-REVIEW]` 最终核收**：
   - **非阻塞 RPC Error 分支（`crates/http-host/src/lib.rs`）**：

@@ -43,12 +43,15 @@
     "crates/femacs-runtime-backends/src/image_gif.rs",
     "crates/femacs-runtime-backends/src/image_svg.rs",
     "crates/femacs-runtime-backends/src/lcms_math.rs",
-    "crates/femacs-runtime-backends/src/terminfo_db.rs",
     "crates/femacs-runtime-backends/src/tls_crypto.rs",
     "crates/femacs-runtime-backends/src/tls_x509.rs",
     "crates/femacs-runtime-backends/src/treesit.rs",
     "crates/femacs-runtime-backends/src/xml.rs",
+    "crates/femacs-tty/src/protocol.rs",
+    "crates/femacs-tty/src/screen.rs",
+    "crates/femacs-tty/src/terminfo.rs",
     "crates/femacs-x/src/main.rs",
+    "platform/linux/src/text_atlas.rs",
     "crates/http-host/src/lib.rs",
     "crates/http-host/src/main.rs",
     "crates/lisp/build.rs",
@@ -200,6 +203,7 @@
     "femacs-build/src/manuals.rs",
     "femacs-build/src/manuals_tests.rs",
     "femacs-build/src/owned_copy.rs",
+    "femacs-build/src/platform_targets.rs",
     "femacs-build/src/probes.rs",
     "femacs-build/src/probes_tests.rs",
     "femacs-build/src/product_sources.rs",
@@ -284,6 +288,62 @@
       "failure_path": "Null z_streamp or invalid compressed data returns Z_STREAM_ERROR/Z_DATA_ERROR safely",
       "invariant": "Inflate engine lives in Box-owned state pointer at z_stream.state, updated in-place across inflate calls, freed once in inflateEnd",
       "ownership": "Box-owned zlib_rs::Inflate state attached to caller z_streamp.state"
+    },
+    "crates/femacs-tty/src/ffi.rs": {
+      "boundary_class": "pure_rust_c_abi_shim",
+      "caller": "crates/lisp-vm/src/ported/src/term.rs and keyboard.rs (modern TTY capabilities/CSI u/Sixel/APC/OSC)",
+      "failure_path": "Null or empty pointers return 0 or null cleanly without dereferencing",
+      "invariant": "Buffers allocated by femacs_tty_encode_* match Vec::from_raw_parts capacity == len and are freed exactly once via femacs_tty_free_buf",
+      "ownership": "Owned UTF-8/unibyte buffers transferred briefly to term.rs before copying into Lisp strings and releasing"
+    },
+    "platform/android/vulkan/src/jni_bridge.rs": {
+      "boundary_class": "os_platform_ffi_bridge",
+      "caller": "Android JVM FemacsVulkanSurface JNI native hooks",
+      "failure_path": "Null JNI strings/arrays or missing snapshots return 0 cleanly without aborting JVM",
+      "invariant": "All RenderFrameSnapshotView handles retained cleanly via femacs_render_latest_snapshot and balanced with femacs_render_snapshot_release",
+      "ownership": "Mutex-guarded AndroidVulkanSurfaceSpec and ChoreographerStats on NDK runtime"
+    },
+    "platform/android/vulkan/src/vulkan_android.rs": {
+      "boundary_class": "os_platform_ffi_bridge",
+      "caller": "platform/android/vulkan/src/jni_bridge.rs and AndroidVulkanFrontend",
+      "failure_path": "Unavailable libvulkan.so or empty snapshot slices degrade cleanly to Result::Err or zero quad counts",
+      "invariant": "Snapshot quad slice reads remain strictly within arena-backed slice bounds during snapshot retention",
+      "ownership": "Dynamic ash::Entry handle loaded on demand and caller-retained snapshot arena views"
+    },
+    "platform/linux/src/vulkan.rs": {
+      "boundary_class": "os_platform_ffi_bridge",
+      "caller": "platform/linux/src/lib.rs LinuxWaylandVulkanFrontend",
+      "failure_path": "Missing libvulkan.so.1 or malformed SPIR-V bytes return descriptive Err cleanly",
+      "invariant": "Snapshot slice pointers read inside retained frame scope; Vulkan resources wait idle and destroy in reverse order on Drop",
+      "ownership": "ash::Entry/Instance/Device/Semaphore owned by VulkanDeviceContext"
+    },
+    "platform/linux/src/wayland.rs": {
+      "boundary_class": "os_platform_ffi_bridge",
+      "caller": "platform/linux/src/lib.rs LinuxWaylandVulkanFrontend",
+      "failure_path": "Missing XDG_RUNTIME_DIR or socket error returns Err cleanly",
+      "invariant": "Connected Unix domain socket fd marked FD_CLOEXEC atomically after connect",
+      "ownership": "WaylandClientState owns Rust socket/wire buffers and bound object registry map"
+    },
+    "platform/windows/src/d3d12.rs": {
+      "boundary_class": "os_platform_ffi_bridge",
+      "caller": "platform/windows/src/lib.rs WindowsNativeFrontend",
+      "failure_path": "Win32 COM HRESULT errors propagate via windows::core::Result cleanly",
+      "invariant": "RenderFrameSnapshotView quad slice dereferences strictly stay within retained snapshot bounds",
+      "ownership": "COM smart pointers (IDXGIFactory4, ID3D12Device, ID3D12CommandQueue, IDCompositionDevice) owned by LiveD3D12Device"
+    },
+    "platform/windows/src/dwrite_atlas.rs": {
+      "boundary_class": "os_platform_ffi_bridge",
+      "caller": "platform/windows/src/lib.rs WindowsNativeFrontend",
+      "failure_path": "COM initialization failures return windows::core::Result::Err safely",
+      "invariant": "DirectWrite factory initialized through standard DWriteCreateFactory API on Windows",
+      "ownership": "IDWriteFactory5 COM smart pointer plus pure-Rust DirectWriteAtlas shelf table"
+    },
+    "platform/windows/src/tsf_ime.rs": {
+      "boundary_class": "os_platform_ffi_bridge",
+      "caller": "platform/windows/src/lib.rs WindowsNativeFrontend",
+      "failure_path": "Virtual-key state queries handle out-of-range events safely and clamp inline UTF-8 payloads",
+      "invariant": "GetKeyState queried synchronously only on the active GUI thread",
+      "ownership": "WinTsfBridge event vector and UTF-16 composition buffer owned cleanly in Rust"
     },
     "crates/femacs-host/src/bin/temacs.rs": {
       "boundary_class": "process_bootstrap_abi",

@@ -11,7 +11,6 @@ pub mod image_webp;
 pub mod lcms;
 pub mod lcms_math;
 pub mod terminfo;
-pub mod terminfo_db;
 pub mod tls_crypto;
 pub mod tls_ffi;
 pub mod tls_session;

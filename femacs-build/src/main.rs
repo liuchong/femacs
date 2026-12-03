@@ -19,6 +19,7 @@ mod sqlite;
 mod check_units;
 mod macos;
 mod owned_copy;
+mod platform_targets;
 mod standalone;
 mod manuals;
 mod probes;
@@ -106,6 +107,10 @@ fn main() {
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     let code = match cmd {
         "build-macos" => macos::build_macos(),
+        "build-linux" => platform_targets::build_linux(),
+        "build-windows" => platform_targets::build_windows(),
+        "build-android" => platform_targets::build_android(),
+        "bench-native" => platform_targets::bench_native(),
         "build-terminal" => standalone::build_terminal(),
         "build-lisp" => standalone::build_lisp(&args[1..]),
         "link-lisp-inner" => cargo_build::link_lisp_bin_inner(),

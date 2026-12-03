@@ -529,6 +529,73 @@ unsafe fn tty_send_additional_strings (terminal: *mut terminal, sym: Lisp_Object
   }
 }
 
+#[cfg (feature = "tty_terminfo")]
+unsafe extern "C" {
+  fn femacs_tty_capabilities_for_term (term_ptr: *const c_char,
+                                       colorterm_ptr: *const c_char) -> u32;
+  fn femacs_tty_encode_osc52 (sel: u8, data: *const u8, len: usize,
+                              out_len: *mut usize) -> *mut u8;
+  fn femacs_tty_encode_osc8 (url: *const u8, url_len: usize,
+                             text: *const u8, text_len: usize,
+                             id: *const u8, id_len: usize,
+                             out_len: *mut usize) -> *mut u8;
+  fn femacs_tty_encode_sixel (rgba: *const u8, rgba_len: usize,
+                              w: u32, h: u32, out_len: *mut usize) -> *mut u8;
+  fn femacs_tty_encode_apc (rgba: *const u8, rgba_len: usize,
+                            w: u32, h: u32, image_id: u32,
+                            out_len: *mut usize) -> *mut u8;
+  fn femacs_tty_free_buf (ptr: *mut u8, len: usize);
+}
+
+#[cfg (not (feature = "have_android"))]
+const FEMACS_TTY_CAP_DEC2026: u32 = 1 << 0;
+#[cfg (not (feature = "have_android"))]
+const FEMACS_TTY_CAP_CSI_U: u32 = 1 << 1;
+
+#[cfg (not (feature = "have_android"))]
+unsafe fn tty_modern_caps (tty: *mut tty_display_info) -> u32
+{
+  // SAFETY: Caller holds VM lock and supplies valid `tty_display_info` pointer.
+  unsafe {
+  #[cfg (feature = "tty_terminfo")]
+  {
+    if tty.is_null () { return 0; }
+    let tname = if (*tty).r#type.is_null () { c"".as_ptr () } else { (*tty).r#type.cast_const () };
+    let colorterm = getenv (c"COLORTERM".as_ptr ());
+    let mut caps = femacs_tty_capabilities_for_term (tname, colorterm);
+    let no_sync = getenv (c"FEMACS_TTY_NO_SYNC".as_ptr ());
+    if !no_sync.is_null () && *no_sync != 0 {
+      caps &= !FEMACS_TTY_CAP_DEC2026;
+    }
+    let no_csi_u = getenv (c"FEMACS_TTY_NO_CSI_U".as_ptr ());
+    if !no_csi_u.is_null () && *no_csi_u != 0 {
+      caps &= !FEMACS_TTY_CAP_CSI_U;
+    }
+    caps
+  }
+  #[cfg (not (feature = "tty_terminfo"))]
+  {
+    let _ = (tty, FEMACS_TTY_CAP_DEC2026, FEMACS_TTY_CAP_CSI_U);
+    0
+  }
+  }
+}
+
+#[cfg (not (feature = "have_android"))]
+unsafe fn tty_write_raw_bytes (tty: *mut tty_display_info, bytes: &[u8])
+{
+  // SAFETY: Caller supplies live `tty_display_info` with open `output` FILE stream.
+  unsafe {
+  if !(*tty).output.is_null () && !bytes.is_empty () {
+    fwrite (bytes.as_ptr ().cast::<c_void> (), 1, bytes.len (), (*tty).output);
+    clearerr ((*tty).output);
+    if !(*tty).termscript.is_null () {
+      fwrite (bytes.as_ptr ().cast::<c_void> (), 1, bytes.len (), (*tty).termscript);
+    }
+  }
+  }
+}
+
 #[cfg (not (feature = "have_android"))]
 unsafe extern "C-unwind" fn tty_set_terminal_modes (terminal: *mut terminal)
 {
@@ -554,6 +621,9 @@ unsafe extern "C-unwind" fn tty_set_terminal_modes (terminal: *mut terminal)
       OUTPUT_IF! (tty, (*tty).TS_keypad_mode);
       losecursor! (tty);
       tty_send_additional_strings (terminal, Qtty_mode_set_strings ());
+      if (tty_modern_caps (tty) & FEMACS_TTY_CAP_CSI_U) != 0 {
+        tty_write_raw_bytes (tty, b"\x1b[>1u");
+      }
       fflush ((*tty).output);
     }
 
@@ -572,6 +642,9 @@ unsafe extern "C-unwind" fn tty_reset_terminal_modes (terminal: *mut terminal)
   if ! (*tty).output.is_null ()
     {
       tty_send_additional_strings (terminal, Qtty_mode_reset_strings ());
+      if (tty_modern_caps (tty) & FEMACS_TTY_CAP_CSI_U) != 0 {
+        tty_write_raw_bytes (tty, b"\x1b[<u");
+      }
       tty_turn_off_highlight (tty);
       tty_turn_off_insert (tty);
       OUTPUT_IF! (tty, (*tty).TS_end_keypad_mode);
@@ -584,6 +657,20 @@ unsafe extern "C-unwind" fn tty_reset_terminal_modes (terminal: *mut terminal)
       fflush ((*tty).output);
     }
 
+  }
+}
+
+/* Flag the beginning of a synchronized DEC 2026 display update on a tty frame.  */
+
+#[cfg (not (feature = "have_android"))]
+unsafe extern "C-unwind" fn tty_update_begin (f: *mut frame)
+{
+  // SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock.
+  unsafe {
+  let tty: *mut tty_display_info = FRAME_TTY! (f);
+  if ! (*tty).output.is_null () && (tty_modern_caps (tty) & FEMACS_TTY_CAP_DEC2026) != 0 {
+    tty_write_raw_bytes (tty, b"\x1b[?2026h");
+  }
   }
 }
 
@@ -600,6 +687,9 @@ unsafe extern "C-unwind" fn tty_update_end (f: *mut frame)
     { tty_show_cursor (tty); }
   tty_turn_off_insert (tty);
   tty_background_highlight (tty);
+  if ! (*tty).output.is_null () && (tty_modern_caps (tty) & FEMACS_TTY_CAP_DEC2026) != 0 {
+    tty_write_raw_bytes (tty, b"\x1b[?2026l");
+  }
   fflush ((*tty).output);
 
   }
@@ -5040,6 +5130,7 @@ unsafe fn set_tty_hooks (terminal: *mut terminal)
   (*terminal).ring_bell_hook = hook! (unsafe extern "C-unwind" fn (*mut c_void), tty_ring_bell);
   (*terminal).reset_terminal_modes_hook = Some (tty_reset_terminal_modes);
   (*terminal).set_terminal_modes_hook = Some (tty_set_terminal_modes);
+  (*terminal).update_begin_hook = hook! (unsafe extern "C-unwind" fn (*mut c_void), tty_update_begin);
   (*terminal).update_end_hook = hook! (unsafe extern "C-unwind" fn (*mut c_void), tty_update_end);
   (*terminal).menu_show_hook = hook! (unsafe extern "C-unwind" fn (*mut c_void, c_int, c_int, c_int, Lisp_Object, *mut *const c_char) -> Lisp_Object, tty_menu_show);
   (*terminal).set_terminal_window_hook = hook! (unsafe extern "C-unwind" fn (*mut c_void, c_int), tty_set_terminal_window);
@@ -5883,6 +5974,220 @@ DEFUN! ("tty-display-pixel-height", Ftty_display_pixel_height,
   return make_fixnum (height as EMACS_INT);
 });
 
+#[cfg (not (feature = "have_android"))]
+unsafe fn tty_active_display_info (terminal: Lisp_Object) -> *mut tty_display_info
+{
+  // SAFETY: VM thread owns terminal list; `decode_tty_terminal` validates handle.
+  unsafe {
+  let t: *mut terminal = decode_tty_terminal (terminal);
+  if t.is_null () { std::ptr::null_mut () } else { (*t).display_info.tty.cast::<tty_display_info> () }
+  }
+}
+
+DEFUN! ("femacs-tty-capabilities", Ffemacs_tty_capabilities,
+       Sfemacs_tty_capabilities, 0, 1, 0,
+       doc: "Return modern TTY capability plist for TERMINAL.",
+       (terminal: Lisp_Object),
+       {
+  #[cfg (not (feature = "have_android"))]
+  {
+    let tty = tty_active_display_info (terminal);
+    if tty.is_null () {
+      return Qnil ();
+    }
+    let caps = tty_modern_caps (tty);
+    let colors = (*tty).TN_max_colors as EMACS_INT;
+    let flag = |bit: u32| -> Lisp_Object { if (caps & bit) != 0 { Qt () } else { Qnil () } };
+    let mut plist = Qnil ();
+    let pairs: [(&[u8], Lisp_Object); 9] = [
+      (b":colors\0", make_fixnum (colors)),
+      (b":osc8\0", flag (1 << 7)),
+      (b":osc52\0", flag (1 << 6)),
+      (b":apc\0", flag (1 << 5)),
+      (b":sixel\0", flag (1 << 4)),
+      (b":undercurl\0", flag (1 << 3)),
+      (b":truecolor\0", if (caps & (1 << 2)) != 0 || colors >= 16777216 { Qt () } else { Qnil () }),
+      (b":csi-u\0", flag (1 << 1)),
+      (b":dec2026\0", flag (1 << 0)),
+    ];
+    for (k, v) in pairs {
+      plist = Fcons (v, plist);
+      plist = Fcons (intern_c_string (k.as_ptr ().cast::<c_char> ()), plist);
+    }
+    return plist;
+  }
+  #[cfg (feature = "have_android")]
+  {
+    let _ = terminal;
+    return Qnil ();
+  }
+});
+
+DEFUN! ("femacs-tty-osc52-set", Ffemacs_tty_osc52_set,
+       Sfemacs_tty_osc52_set, 1, 2, 0,
+       doc: "Encode TEXT as an OSC 52 sequence for SELECTION and emit on active TTY if any.",
+       (text: Lisp_Object, selection: Lisp_Object),
+       {
+  CHECK_STRING (text);
+  #[cfg (all (feature = "tty_terminfo", not (feature = "have_android")))]
+  {
+    let sel = if STRINGP (selection) && SBYTES (selection) > 0 {
+      *SDATA (selection)
+    } else {
+      b'c'
+    };
+    let mut out_len: usize = 0;
+    let ptr = femacs_tty_encode_osc52 (sel, SDATA (text), SBYTES (text) as usize, &raw mut out_len);
+    if ptr.is_null () || out_len == 0 {
+      return make_unibyte_string (c"".as_ptr (), 0);
+    }
+    let slice = std::slice::from_raw_parts (ptr, out_len);
+    let tty = tty_active_display_info (Qnil ());
+    if !tty.is_null () && !(*tty).output.is_null () {
+      tty_write_raw_bytes (tty, slice);
+      fflush ((*tty).output);
+    }
+    let res = make_unibyte_string (ptr.cast::<c_char> (), out_len as ptrdiff_t);
+    femacs_tty_free_buf (ptr, out_len);
+    return res;
+  }
+  #[cfg (not (all (feature = "tty_terminfo", not (feature = "have_android"))))]
+  {
+    let _ = selection;
+    return Qnil ();
+  }
+});
+
+DEFUN! ("femacs-tty-osc8-hyperlink", Ffemacs_tty_osc8_hyperlink,
+       Sfemacs_tty_osc8_hyperlink, 2, 3, 0,
+       doc: "Encode URL and TEXT as an OSC 8 hyperlink escape sequence.",
+       (url: Lisp_Object, text: Lisp_Object, id: Lisp_Object),
+       {
+  CHECK_STRING (url);
+  CHECK_STRING (text);
+  #[cfg (feature = "tty_terminfo")]
+  {
+    let (id_ptr, id_len) = if STRINGP (id) {
+      (SDATA (id).cast_const (), SBYTES (id) as usize)
+    } else {
+      (std::ptr::null (), 0usize)
+    };
+    let mut out_len: usize = 0;
+    let ptr = femacs_tty_encode_osc8 (
+      SDATA (url),
+      SBYTES (url) as usize,
+      SDATA (text),
+      SBYTES (text) as usize,
+      id_ptr,
+      id_len,
+      &raw mut out_len,
+    );
+    if ptr.is_null () || out_len == 0 {
+      return make_unibyte_string (c"".as_ptr (), 0);
+    }
+    let res = make_string (ptr.cast::<c_char> (), out_len as ptrdiff_t);
+    femacs_tty_free_buf (ptr, out_len);
+    return res;
+  }
+  #[cfg (not (feature = "tty_terminfo"))]
+  {
+    let _ = id;
+    return Qnil ();
+  }
+});
+
+DEFUN! ("femacs-tty-encode-sixel", Ffemacs_tty_encode_sixel,
+       Sfemacs_tty_encode_sixel, 3, 3, 0,
+       doc: "Encode WIDTH x HEIGHT RGBA-BYTES into a DCS Sixel payload string.",
+       (width: Lisp_Object, height: Lisp_Object, rgba_bytes: Lisp_Object),
+       {
+  CHECK_FIXNUM (width);
+  CHECK_FIXNUM (height);
+  CHECK_STRING (rgba_bytes);
+  #[cfg (feature = "tty_terminfo")]
+  {
+    let w = XFIXNUM (width).max (0) as u32;
+    let h = XFIXNUM (height).max (0) as u32;
+    let mut out_len: usize = 0;
+    let ptr = femacs_tty_encode_sixel (
+      SDATA (rgba_bytes),
+      SBYTES (rgba_bytes) as usize,
+      w,
+      h,
+      &raw mut out_len,
+    );
+    if ptr.is_null () || out_len == 0 {
+      return Qnil ();
+    }
+    let res = make_unibyte_string (ptr.cast::<c_char> (), out_len as ptrdiff_t);
+    femacs_tty_free_buf (ptr, out_len);
+    return res;
+  }
+  #[cfg (not (feature = "tty_terminfo"))]
+  {
+    return Qnil ();
+  }
+});
+
+DEFUN! ("femacs-tty-encode-apc", Ffemacs_tty_encode_apc,
+       Sfemacs_tty_encode_apc, 3, 4, 0,
+       doc: "Encode WIDTH x HEIGHT RGBA-BYTES into a Kitty APC graphics sequence.",
+       (width: Lisp_Object, height: Lisp_Object, rgba_bytes: Lisp_Object, image_id: Lisp_Object),
+       {
+  CHECK_FIXNUM (width);
+  CHECK_FIXNUM (height);
+  CHECK_STRING (rgba_bytes);
+  #[cfg (feature = "tty_terminfo")]
+  {
+    let w = XFIXNUM (width).max (0) as u32;
+    let h = XFIXNUM (height).max (0) as u32;
+    let iid = if FIXNUMP (image_id) { XFIXNUM (image_id).max (0) as u32 } else { 1u32 };
+    let mut out_len: usize = 0;
+    let ptr = femacs_tty_encode_apc (
+      SDATA (rgba_bytes),
+      SBYTES (rgba_bytes) as usize,
+      w,
+      h,
+      iid,
+      &raw mut out_len,
+    );
+    if ptr.is_null () || out_len == 0 {
+      return Qnil ();
+    }
+    let res = make_unibyte_string (ptr.cast::<c_char> (), out_len as ptrdiff_t);
+    femacs_tty_free_buf (ptr, out_len);
+    return res;
+  }
+  #[cfg (not (feature = "tty_terminfo"))]
+  {
+    let _ = image_id;
+    return Qnil ();
+  }
+});
+
+DEFUN! ("femacs-tty-send-raw", Ffemacs_tty_send_raw,
+       Sfemacs_tty_send_raw, 1, 1, 0,
+       doc: "Write raw terminal control bytes SEQ directly to the active TTY output stream.",
+       (seq: Lisp_Object),
+       {
+  CHECK_STRING (seq);
+  #[cfg (not (feature = "have_android"))]
+  {
+    let tty = tty_active_display_info (Qnil ());
+    if tty.is_null () || (*tty).output.is_null () {
+      return Qnil ();
+    }
+    let bytes = std::slice::from_raw_parts (SDATA (seq), SBYTES (seq) as usize);
+    tty_write_raw_bytes (tty, bytes);
+    fflush ((*tty).output);
+    return Qt ();
+  }
+  #[cfg (feature = "have_android")]
+  {
+    return Qnil ();
+  }
+});
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn syms_of_term ()
 {
@@ -5950,6 +6255,12 @@ pub unsafe extern "C-unwind" fn syms_of_term ()
   defsubr (Stty_frame_restack.as_mut_ptr ());
   defsubr (Stty_display_pixel_width.as_mut_ptr ());
   defsubr (Stty_display_pixel_height.as_mut_ptr ());
+  defsubr (Sfemacs_tty_capabilities.as_mut_ptr ());
+  defsubr (Sfemacs_tty_osc52_set.as_mut_ptr ());
+  defsubr (Sfemacs_tty_osc8_hyperlink.as_mut_ptr ());
+  defsubr (Sfemacs_tty_encode_sixel.as_mut_ptr ());
+  defsubr (Sfemacs_tty_encode_apc.as_mut_ptr ());
+  defsubr (Sfemacs_tty_send_raw.as_mut_ptr ());
 
   (*default_orig_pair.as_mut_ptr ()) = std::ptr::null_mut ();
   (*default_set_foreground.as_mut_ptr ()) = std::ptr::null_mut ();
