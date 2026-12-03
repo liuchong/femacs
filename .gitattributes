@@ -1,0 +1,10 @@
+# Exclude verbatim-copied reference trees, upstream manuals, docs, and maintenance
+# ledgers from GitHub Linguist language statistics so owned Rust code is primary.
+lisp/** linguist-vendored
+leim/** linguist-vendored
+test/** linguist-vendored
+etc/** linguist-vendored
+admin/** linguist-vendored
+maintenance/** linguist-vendored
+doc/** linguist-documentation
+docs/** linguist-documentation
