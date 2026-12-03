@@ -632,10 +632,15 @@ dependencies = [
 name = "femacs-host"
 version = "0.1.0"
 dependencies = [
+ "femacs-render-abi",
  "lisp-vm",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "femacs-render-abi"
+version = "0.1.0"
 
 [[package]]
 name = "femacs-tools"

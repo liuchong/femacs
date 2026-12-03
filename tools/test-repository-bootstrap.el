@@ -66,8 +66,10 @@
     (error "old implementation root remains"))
   (dolist (p '("Cargo.toml"
                "rust-toolchain.toml"
+               "crates/femacs-render-abi/Cargo.toml"
                "crates/lisp-vm/src/ported/src/emacs.rs"
-               "platform/macos/nsterm.swift"
+               "platform/macos/Core/MacTermRuntime.swift"
+               "platform/macos/Metal/Metal4Renderer.swift"
                "femacs-build/src/main.rs"
                "lisp/ldefs-boot.el"
                "admin/unidata/UnicodeData.txt"
@@ -109,7 +111,7 @@
         (let ((stem (file-name-sans-extension (file-name-nondirectory obj))))
           (unless (or (file-exists-p (expand-file-name (concat "crates/lisp-vm/src/ported/src/" stem ".rs") repo))
                       (file-exists-p (expand-file-name (concat "src/" stem ".rs") repo))
-                      (file-exists-p (expand-file-name (concat "platform/macos/" stem ".swift") repo)))
+                      (file-exists-p (expand-file-name (concat "platform/macos/Core/" stem ".swift") repo)))
             (error "missing object source for %s" obj))))))
   (let* ((recipes-raw (fe-boot--read-file-string
                        (expand-file-name "build-support/generator-recipes.json" repo)))

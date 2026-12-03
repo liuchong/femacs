@@ -14,7 +14,7 @@
     "DEFVAR_BOOL" "DEFVAR_KBOARD" "DEFVAR_PER_BUFFER"))
 
 (defconst gen-doc--swift-stems
-  '("nsfns" "nsfont" "nsimage" "nsmenu" "nsselect" "nsterm" "nsxwidget" "macfont"))
+  '("MacFrameFns" "MacImageBridge" "MacMenuBridge" "MacSelectionBridge" "MacTermRuntime" "MacFontDriver"))
 
 (defun gen-doc--die (msg &rest args)
   "Print MSG formatted with ARGS to stderr and exit non-zero."
@@ -471,7 +471,7 @@
 (defun gen-doc--port-source (repo stem)
   "Resolve Rust or Swift carrier source path for STEM under REPO."
   (if (member stem gen-doc--swift-stems)
-      (std-path-join (list repo "platform" "macos" (concat stem ".swift")))
+      (std-path-join (list repo "platform" "macos" "Core" (concat stem ".swift")))
     (let ((found nil))
       (dolist (d '("src" "crates/lisp-vm/src/ported/src" "lib" "lib-src" "lwlib" "oldXMenu"))
         (unless found

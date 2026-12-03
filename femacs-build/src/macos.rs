@@ -78,12 +78,36 @@ pub(super) fn deployment_target() -> Result<String, String> {
     Ok(version.join("."))
 }
 
+pub(super) fn xcode_macos_sdk() -> Result<PathBuf, String> {
+    if let Ok(sdk_env) = std::env::var("SDKROOT") {
+        let p = PathBuf::from(&sdk_env);
+        if p.is_dir() {
+            return Ok(p);
+        }
+    }
+    if let Ok(output) = Command::new("xcode-select").arg("-p").output() {
+        if output.status.success() {
+            let dev = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+            let sdk = dev.join("Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+            if sdk.is_dir() {
+                return Ok(sdk);
+            }
+        }
+    }
+    let fallback = PathBuf::from("/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+    if fallback.is_dir() {
+        return Ok(fallback);
+    }
+    Err("cannot locate Xcode MacOSX.sdk via SDKROOT or xcode-select -p".into())
+}
+
 pub(super) fn link_flags() -> Vec<String> {
     let mut flags = vec!["-Wl,-dead_strip".to_string()];
     for framework in [
         "AppKit",
         "Foundation",
-        "Carbon",
+        "Metal",
+        "SwiftUI",
         "CoreText",
         "CoreGraphics",
         "QuartzCore",
@@ -291,6 +315,7 @@ fn finish_configured(repo: &Path, root: &Path, destination: &Path) -> Result<(),
         },
         None => false,
     };
+    let sdk = xcode_macos_sdk()?;
     let support = repo.join("build-support/macos/cocoa");
     let sources = crate::product_sources::ProductSources::resolve(
         repo,
@@ -306,7 +331,9 @@ fn finish_configured(repo: &Path, root: &Path, destination: &Path) -> Result<(),
         run(
             Command::new("xcrun")
                 .env("MACOSX_DEPLOYMENT_TARGET", &deployment)
-                .args(["swiftc", "-parse-as-library", "-O", "-g"])
+                .args(["swiftc", "-sdk"])
+                .arg(&sdk)
+                .args(["-parse-as-library", "-O", "-g"])
                 .args(if native_comp { &["-D", "HAVE_NATIVE_COMP"][..] } else { &[][..] })
                 .arg("-module-name")
                 .arg(format!("femacs_{name}"))
@@ -317,6 +344,35 @@ fn finish_configured(repo: &Path, root: &Path, destination: &Path) -> Result<(),
             &format!("Swift {name}"),
         )?;
     }
+    let native_sources = [
+        "platform/macos/App/LiquidGlassChrome.swift",
+        "platform/macos/Bridge/FemacsMetalView.swift",
+        "platform/macos/Metal/Metal4Renderer.swift",
+        "platform/macos/Text/CoreTextAtlasEngine.swift",
+    ];
+    let mut native_cmd = Command::new("xcrun");
+    native_cmd
+        .env("MACOSX_DEPLOYMENT_TARGET", &deployment)
+        .args(["swiftc", "-sdk"])
+        .arg(&sdk)
+        .args([
+            "-swift-version",
+            "6",
+            "-parse-as-library",
+            "-whole-module-optimization",
+            "-O",
+            "-g",
+            "-module-name",
+            "femacs_macos_native",
+            "-c",
+        ]);
+    for rel in native_sources {
+        native_cmd.arg(repo.join(rel));
+    }
+    native_cmd
+        .arg("-o")
+        .arg(objects.join("femacs_macos_native.o"));
+    run(&mut native_cmd, "Swift 6 native Metal/LiquidGlass module")?;
     // make -n must be able to enumerate its generated inputs; only the archive member table
     // comes from the existing fixed host build, never its C object code in our link.
     invoke("link complete Cocoa program", &["link-owned"])?;
@@ -372,6 +428,8 @@ fn package_configured(repo: &Path, root: &Path, destination: &Path) -> Result<()
                 "Contents/Resources/libexec/emacsclient",
                 "Contents/Resources/libexec/hexl",
                 "Contents/Resources/libexec/Femacs.pdmp",
+                "Contents/Resources/FemacsShaders.metal",
+                "Contents/Resources/Assets.car",
                 "Contents/Resources/etc/DOC",
                 "Contents/Resources/lisp/loaddefs.el",
                 "Contents/Info.plist",
@@ -475,6 +533,44 @@ fn populate_app(repo: &Path, root: &Path, info: &Path, app: &Path) -> Result<(),
 </dict></plist>
 "#).map_err(|e| e.to_string())?;
     fe_packaging::install_macos_icon(app)?;
+    let shader_src = repo.join("platform/macos/Shaders/FemacsShaders.metal");
+    if !shader_src.is_file() {
+        return Err("missing platform/macos/Shaders/FemacsShaders.metal".into());
+    }
+    crate::owned_copy::copy_file(&shader_src, &resources.join("FemacsShaders.metal"))?;
+    // If an offline Metal toolchain is present locally, precompile .metallib as well;
+    // otherwise Metal4Renderer compiles FemacsShaders.metal via MTL4Compiler at runtime.
+    if let Ok(sdk) = xcode_macos_sdk() {
+        let probe = Command::new("xcrun")
+            .args(["--sdk"])
+            .arg(&sdk)
+            .args(["--find", "metal"])
+            .output();
+        if matches!(probe, Ok(out) if out.status.success()) {
+            let air_path = root.join("FemacsShaders.air");
+            let metallib_path = resources.join("FemacsShaders.metallib");
+            let c_ok = Command::new("xcrun")
+                .args(["--sdk"])
+                .arg(&sdk)
+                .args(["metal", "-c"])
+                .arg(&shader_src)
+                .args(["-o"])
+                .arg(&air_path)
+                .status()
+                .is_ok_and(|s| s.success());
+            if c_ok {
+                let _ = Command::new("xcrun")
+                    .args(["--sdk"])
+                    .arg(&sdk)
+                    .args(["metallib"])
+                    .arg(&air_path)
+                    .args(["-o"])
+                    .arg(&metallib_path)
+                    .status();
+                let _ = fs::remove_file(&air_path);
+            }
+        }
+    }
     run(
         Command::new("codesign")
             .args(["--force", "--sign", "-"])

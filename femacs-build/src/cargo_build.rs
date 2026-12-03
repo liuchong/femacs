@@ -290,7 +290,16 @@ pub(crate) fn collect_host_link_tokens(
             let Some(stem) = tok.strip_suffix(".o") else {
                 continue;
             };
-            if ["macfont", "nsfns", "nsimage", "nsmenu", "nsselect", "nsterm"].contains(&stem) {
+            if [
+                "MacFontDriver",
+                "MacFrameFns",
+                "MacImageBridge",
+                "MacMenuBridge",
+                "MacSelectionBridge",
+                "MacTermRuntime",
+            ]
+            .contains(&stem)
+            {
                 let p = crate::units_dir().join(format!("{stem}.o"));
                 if !p.is_file() {
                     return Err(format!(
@@ -303,6 +312,19 @@ pub(crate) fn collect_host_link_tokens(
                 link_tokens.push(abs);
             }
         }
+        let native_obj = crate::units_dir().join("femacs_macos_native.o");
+        if !native_obj.is_file() {
+            return Err(format!(
+                "missing compiled native Metal/SwiftUI object {}; run Swift step first",
+                native_obj.display()
+            ));
+        }
+        let abs = fs::canonicalize(&native_obj)
+            .unwrap_or(native_obj)
+            .display()
+            .to_string();
+        swift_objs.push(abs.clone());
+        link_tokens.push(abs);
         link_tokens.extend(crate::macos::link_flags());
     }
 

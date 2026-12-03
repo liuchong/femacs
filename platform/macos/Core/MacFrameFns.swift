@@ -15,9 +15,21 @@
 
 import Foundation
 import AppKit
-// C 36-47: the Cocoa build's `IOKit/graphics/IOGraphicsLib.h` and the AppleScript constants
-// (`kAENullEvent`, `typeUTF8Text`, …) come from the SDK's Carbon umbrella (src/nsfns.m 30-47).
-import Carbon
+
+// AppleEvent descriptor FourCharCode OSType constants without Carbon umbrella import.
+fileprivate let kAENullEvent: OSType = 0x6E756C6C
+fileprivate let typeUnicodeText: OSType = 0x75747874
+fileprivate let typeUTF16ExternalRepresentation: OSType = 0x75743136
+fileprivate let typeUTF8Text: OSType = 0x75746638
+fileprivate let typeCString: OSType = 0x63737472
+
+@_silgen_name("femacs_render_set_chrome")
+fileprivate func fe_fns_set_chrome(
+  _ frameId: UInt64,
+  _ titlePtr: UnsafePointer<UInt8>?, _ titleLen: UInt32,
+  _ echoPtr: UnsafePointer<UInt8>?, _ echoLen: UInt32,
+  _ dirty: UInt32, _ alpha: Float, _ darkMode: UInt32, _ tabCount: UInt32
+)
 
 // ==========================================================================
 // Lane ABI: C types.
@@ -1608,6 +1620,17 @@ func ns_set_name(_ f: UnsafeMutableRawPointer?, _ nameIn: Lisp_Object, _ explici
   }
 
   ns_set_name_internal(f, name)
+  if let titleStr = stringWithLispString(name) as String? {
+    let utf8 = Array(titleStr.utf8)
+    let fid = UInt64(UInt(bitPattern: f))
+    let view = FRAME_NS_VIEW(f)
+    let isDark: UInt32 = (view?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua) ? 1 : 0
+    utf8.withUnsafeBufferPointer { buf in
+      fe_fns_set_chrome(fid, buf.baseAddress, UInt32(buf.count), nil, 0,
+                        view?.window?.isDocumentEdited == true ? 1 : 0,
+                        Float(view?.window?.alphaValue ?? 1.0), isDark, 1)
+    }
+  }
 }
 
 /// C 470-522.
@@ -1700,6 +1723,17 @@ func ns_set_title(_ f: UnsafeMutableRawPointer?, _ nameIn: Lisp_Object,
   }
 
   ns_set_name_internal(f, name)
+  if let titleStr = stringWithLispString(name) as String? {
+    let utf8 = Array(titleStr.utf8)
+    let fid = UInt64(UInt(bitPattern: f))
+    let view = FRAME_NS_VIEW(f)
+    let isDark: UInt32 = (view?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua) ? 1 : 0
+    utf8.withUnsafeBufferPointer { buf in
+      fe_fns_set_chrome(fid, buf.baseAddress, UInt32(buf.count), nil, 0,
+                        view?.window?.isDocumentEdited == true ? 1 : 0,
+                        Float(view?.window?.alphaValue ?? 1.0), isDark, 1)
+    }
+  }
 }
 
 /// C 571-597.

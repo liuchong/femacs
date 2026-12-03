@@ -71,12 +71,12 @@
       (error "%s: %s must be imported as a function, not data" source (match-string 1 text)))))
 
 (defun gen-macos-exports--swift-imports (repo)
-  "Scan Swift modules under REPO/platform/macos returning hash-table name -> alist."
+  "Scan Swift modules under REPO/platform/macos/Core returning hash-table name -> alist."
   (let ((imports (make-hash-table :test 'equal))
-        (dir (std-path-join (list repo "platform" "macos")))
+        (dir (std-path-join (list repo "platform" "macos" "Core")))
         (rx "@_silgen_name(\"\\([^\"]+\\)\")[ \t\n]*\\(?:\\(?:fileprivate\\|private\\|public\\|internal\\)[ \t]+\\)?func[ \t]+\\([A-Za-z0-9_]+\\)[ \t]*(")
         (case-fold-search nil))
-    (dolist (stem '("macfont" "nsfns" "nsimage" "nsmenu" "nsselect" "nsterm"))
+    (dolist (stem '("MacFontDriver" "MacFrameFns" "MacImageBridge" "MacMenuBridge" "MacSelectionBridge" "MacTermRuntime"))
       (let* ((p (std-path-join (list dir (concat stem ".swift")))))
         (when (file-regular-p p)
           (let ((text (std-fs-read-string p))

@@ -77,11 +77,11 @@ json.o
 fontset.o
 fringe.o
 image.o
-nsterm.o
-nsfns.o
-nsmenu.o
-nsselect.o
-nsimage.o
-macfont.o
+MacTermRuntime.o
+MacFrameFns.o
+MacMenuBridge.o
+MacSelectionBridge.o
+MacImageBridge.o
+MacFontDriver.o
 terminfo.o
 kqueue.o

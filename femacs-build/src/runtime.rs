@@ -724,7 +724,16 @@ pub(crate) fn record_link_inputs(repo: &Path, objects: &[String], members: &[Str
             let relative = input.strip_prefix(root).map_err(|_| "link input escaped selected output")?;
             let key = relative.to_str().ok_or("non-UTF8 link input")?;
             let filename = input.file_name().and_then(|v| v.to_str()).ok_or("missing object filename")?;
-            let is_swift = ["macfont.o", "nsfns.o", "nsimage.o", "nsmenu.o", "nsselect.o", "nsterm.o"].contains(&filename);
+            let is_swift = [
+                "MacFontDriver.o",
+                "MacFrameFns.o",
+                "MacImageBridge.o",
+                "MacMenuBridge.o",
+                "MacSelectionBridge.o",
+                "MacTermRuntime.o",
+                "femacs_macos_native.o",
+            ]
+            .contains(&filename);
             if binding["compiler_leg"] == "checking"
                 && !is_swift
                 && !filename.ends_with(".checking.o")

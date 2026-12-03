@@ -453,3 +453,19 @@ G4 Android historical diagnostic stages: `back`, kernel-wchan-only `threads`, te
 | `tools/version_resources.py` | 历史 Python/Shell 工具与辅助脚本（`878` B，SHA-256 `e3a31fb945724828cfd858f9fb8701d5c4059f336d23e03a80929c300761fabc`） | `tools/version-resources.el`（纯 FEmacs Elisp 实现）；可由 `git show 634fc6df:tools/version_resources.py` 恢复 | 2026-11-29 |
 | `tools/xml-acceptance.py` | 历史 Python/Shell 工具与辅助脚本（`18640` B，SHA-256 `9fbc4216d8e4051793db5c4ef2e8e721d1499c6ef78fbd7df6bf46272664a806`） | 已完结历史移植/静态对照胶水脚本，由 `femacs-build` 与 `tools/*.el` + `tools/testing/*.el` 替代（P-102）；可由 `git show 634fc6df:tools/xml-acceptance.py` 恢复 | 2026-11-29 |
 | `tools/zig-linux-linker.sh` | 历史 Python/Shell 工具与辅助脚本（`730` B，SHA-256 `d4cd7a5e388e88fb9f43c12b5b1b3f370b66acb75225c3e1924b168bccd649ba`） | `tools/zig-linux-linker.el`（纯 FEmacs Elisp 实现）；可由 `git show 634fc6df:tools/zig-linux-linker.sh` 恢复 | 2026-11-29 |
+
+## 十四、Phase 1 macOS 原生 Metal 4 / SwiftUI Liquid Glass 改造退役清单（2026-12-03）
+
+基线 `27b7f8396e9ad5f29dac0e9ad666b6153bd6a13c`；依据仓内设计规格 `docs/design/native-platform-architecture.md` 完成统一 `crates/femacs-render-abi` 双缓冲 Display List 与 Swift 6 + SwiftUI Liquid Glass + Metal 4 + CoreText 字形图集上线并真机验收通过，退役旧版 AppKit/CoreGraphics 屏绘 Swift 源码、`Carbon` 框架链接与逐字形 `IOSurface` 图层：
+
+| 路径 / 链接项 | 原用途 / 退役依据 | 取代者 / 恢复依据 | 日期 |
+| --- | --- | --- | --- |
+| `platform/macos/nsterm.swift` | 旧主终端/视图/CGContext 与 `IOSurface` 逐字形即时重绘桥；已被 Display List 发射与 Metal 4 渲染管线取代 | `platform/macos/Core/MacTermRuntime.swift` + `platform/macos/Bridge/FemacsMetalView.swift` + `platform/macos/Metal/Metal4Renderer.swift` + `crates/femacs-render-abi/`；可由 `git show 27b7f839:platform/macos/nsterm.swift` 恢复 | 2026-12-03 |
+| `platform/macos/macfont.swift` | 旧 CoreText 逐帧 `CGContext` 光栅化字体后端；已被 Display List 字形批次发射与 GPU 纹理图集取代 | `platform/macos/Core/MacFontDriver.swift` + `platform/macos/Text/CoreTextAtlasEngine.swift`；可由 `git show 27b7f839:platform/macos/macfont.swift` 恢复 | 2026-12-03 |
+| `platform/macos/nsfns.swift` | 旧 AppKit 窗口属性与面板桥；已收敛并接线至原生 Chrome 状态通道 | `platform/macos/Core/MacFrameFns.swift` + `platform/macos/App/LiquidGlassChrome.swift`；可由 `git show 27b7f839:platform/macos/nsfns.swift` 恢复 | 2026-12-03 |
+| `platform/macos/nsmenu.swift` | 旧 Cocoa 菜单与工具栏桥接文件名 | `platform/macos/Core/MacMenuBridge.swift`；可由 `git show 27b7f839:platform/macos/nsmenu.swift` 恢复 | 2026-12-03 |
+| `platform/macos/nsselect.swift` | 旧 Cocoa 剪贴板与拖拽桥接文件名 | `platform/macos/Core/MacSelectionBridge.swift`；可由 `git show 27b7f839:platform/macos/nsselect.swift` 恢复 | 2026-12-03 |
+| `platform/macos/nsimage.swift` | 旧 Cocoa 图像对象桥接文件名（与 GPU 纹理上传注册对接） | `platform/macos/Core/MacImageBridge.swift` + `CoreTextAtlasEngine`；可由 `git show 27b7f839:platform/macos/nsimage.swift` 恢复 | 2026-12-03 |
+| `platform/macos/nsfont.swift` | 未使用替代字体后端文件 | `platform/macos/Core/MacFontDriver.swift` + `platform/macos/Text/CoreTextAtlasEngine.swift`；可由 `git show 27b7f839:platform/macos/nsfont.swift` 恢复 | 2026-12-03 |
+| `platform/macos/nsxwidget.swift` | 旧 AppKit `WKWebView` FFI 包装 | `platform/macos/App/LiquidGlassChrome.swift` (`WebSurfaceView`)；可由 `git show 27b7f839:platform/macos/nsxwidget.swift` 恢复 | 2026-12-03 |
+| `-framework Carbon`（`femacs-build/src/macos.rs`） | 旧键码与 Carbon umbrella 导入依赖；`otool -L` 验证已零残留 | AppKit `NSEvent.characters(byApplyingModifiers:)` 与 `Core/MacFrameFns.swift` 显式 OSType 常量；链接 `Metal` + `SwiftUI` | 2026-12-03 |

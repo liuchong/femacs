@@ -6393,7 +6393,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 22669,
+      "bytes": 22699,
       "decision": "retain",
       "family": "generator",
       "path": "tools/gen-doc.el",
@@ -6406,7 +6406,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "1261071a571a5fb804be40bb0bb1f59e6cbaff5d72b8cffc1266784f0ea679c1",
+      "sha256": "2041309ce1f6752374727e4b3cd9cf8c00d12ad34fea1a5845871ec18b9e314c",
       "uncertainty": null
     },
     {
@@ -6432,7 +6432,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 29614,
+      "bytes": 29670,
       "decision": "retain",
       "family": "generator",
       "path": "tools/gen-macos-exports.el",
@@ -6450,11 +6450,11 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "f21908ef597efe9eb53276406e5ff716d3d3b25f9d38ef0be72ca8d840017321",
+      "sha256": "9782bf3337ec4eb29accf0a519411a413c7d0262ab3f1a11c7eb9b82f82e6917",
       "uncertainty": null
     },
     {
-      "bytes": 12380,
+      "bytes": 12444,
       "decision": "retain",
       "family": "generator",
       "path": "tools/gen-macos-runtime.el",
@@ -6472,7 +6472,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "b1c8e7857e4c8c536f24cad10b4d08ce2264c1a8b8eb47d05d4f001e39641dd5",
+      "sha256": "1b13f83b487a89966e232545c5653846a8ab99379daf874f7665e54838d5496c",
       "uncertainty": null
     },
     {
@@ -6757,7 +6757,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 11150,
+      "bytes": 11280,
       "decision": "retain",
       "family": "test",
       "path": "tools/test-repository-bootstrap.el",
@@ -6770,7 +6770,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "fd49347edcfa8f872a5797e0542a26573091cb3de674e87b3ac3b1640e634b05",
+      "sha256": "bdb7cbd636da352cce74de85d4d3d53830d0f2f75ac9558ba09db3f5d68e2eb2",
       "uncertainty": null
     },
     {
@@ -7038,7 +7038,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 158098,
+      "bytes": 158845,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/unsafe-boundary-manifest.json",
@@ -7051,7 +7051,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "ca8167827c35ddaef0785c3e93a134c07c88c3f54a8ae0611504a566ac6bf5bb",
+      "sha256": "4559e0fa4ec3a3f7631de2d7697170ffe5ddac36700fe84687778f6cd03f7ffc",
       "uncertainty": null
     },
     {
@@ -7106,6 +7106,40 @@
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
       "sha256": "9c361850e4e980897222fb4ef6c6eaf664268b6f0f77e0fa9ca50505d029969e",
+      "uncertainty": null
+    },
+    {
+      "bytes": 3371,
+      "decision": "retain",
+      "family": "verification",
+      "path": "tools/fixtures/macos-metal4.el",
+      "readers": [
+        {
+          "anchor": "macos-metal4.el",
+          "kind": "current explicit dispatch/import/documented invocation",
+          "path": "tools/test-macos-metal4-acceptance.el"
+        }
+      ],
+      "reason": "owned pure-Elisp Metal 4 macOS GUI acceptance runner/fixture; explicit reader retained",
+      "replacement": null,
+      "sha256": "f903a54492f0310450637260432ffcbda1d33b0ccc33533957fc34b92b72b8bf",
+      "uncertainty": null
+    },
+    {
+      "bytes": 6168,
+      "decision": "retain",
+      "family": "verification",
+      "path": "tools/test-macos-metal4-acceptance.el",
+      "readers": [
+        {
+          "anchor": "test-macos-metal4-acceptance.el",
+          "kind": "current explicit dispatch/import/documented invocation",
+          "path": "docs/status.md"
+        }
+      ],
+      "reason": "owned pure-Elisp Metal 4 macOS GUI acceptance runner/fixture; explicit reader retained",
+      "replacement": null,
+      "sha256": "d91cb9d07f805e2812c5af9e60838690bf79e135d3ff60c04577c51c1f78d56b",
       "uncertainty": null
     }
   ],

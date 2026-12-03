@@ -4508,16 +4508,78 @@ fileprivate func CG_SET_STROKE_COLOR_WITH_FACE_FOREGROUND(_ context: CGContext?,
 /// context is `NSGraphicsContext.currentContext.CGContext` (not the old `graphicsPort`), the
 /// backing-scale factor is read unconditionally, and `CTFontDrawGlyphs` is called whenever
 /// `color_bitmap_p` says so.
+@_silgen_name("femacs_metal_register_font")
+fileprivate func mf_register_font(_ ctFontPtr: UnsafeRawPointer?) -> UInt64
+@_silgen_name("femacs_render_push_quad")
+fileprivate func mf_push_quad(_ frameId: UInt64, _ quad: UnsafeRawPointer?)
+@_silgen_name("femacs_render_push_glyph_run")
+fileprivate func mf_push_glyph_run(_ frameId: UInt64, _ run: UnsafeRawPointer?,
+                                   _ instances: UnsafeRawPointer?, _ count: UInt32)
+
+fileprivate struct MFQuadPrimitive {
+  var rgba: SIMD4<Float> = SIMD4<Float>(0, 0, 0, 1)
+  var x: Float = 0
+  var y: Float = 0
+  var w: Float = 0
+  var h: Float = 0
+  var clip_x: Float = -1
+  var clip_y: Float = -1
+  var clip_w: Float = 0
+  var clip_h: Float = 0
+  var corner_radius: Float = 0
+  var p0: Float = 0
+  var p1: Float = 0
+  var p2: Float = 0
+  var resource_id: UInt64 = 0
+  var kind: UInt32 = 0
+  var flags: UInt32 = 0
+}
+
+fileprivate struct MFGlyphInstance {
+  var glyph_id: UInt32
+  var flags: UInt32
+  var pos_x: Float
+  var pos_y: Float
+  var advance_x: Float
+  var subpixel_bin: UInt32
+}
+
+fileprivate struct MFGlyphRun {
+  var font_handle: UInt64
+  var font_size_px: Float
+  var scale_factor: Float
+  var rgba: (Float, Float, Float, Float)
+  var clip_x: Float
+  var clip_y: Float
+  var clip_w: Float
+  var clip_h: Float
+  var flags: UInt32
+  var glyph_offset: UInt32
+  var glyph_count: UInt32
+  var pad: UInt32
+}
+
+fileprivate let mfLinearDisplayP3Space: NSColorSpace? =
+  CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3).flatMap { NSColorSpace(cgColorSpace: $0) }
+
+fileprivate func mf_color_to_linear_p3(_ color: NSColor?) -> SIMD4<Float> {
+  guard let color else { return SIMD4<Float>(0, 0, 0, 1) }
+  let c = (mfLinearDisplayP3Space.flatMap { color.usingColorSpace($0) })
+    ?? color.usingColorSpace(.sRGB)
+    ?? color
+  return SIMD4<Float>(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent), Float(c.alphaComponent))
+}
+
+fileprivate func mf_color_from_ulong(_ c: UInt) -> NSColor {
+  colorWithUnsignedLong(unsafeBitCast(NSColor.self, to: UnsafeMutableRawPointer.self), c) ?? NSColor.black
+}
+
 fileprivate func macfont_draw(_ s: UnsafeMutablePointer<glyph_string>?,
                               _ from: Int32, _ to: Int32, _ x: Int32, _ y: Int32,
                               _ with_background: Bool) -> Int32 {
   let f = s!.pointee.f
   let macfont_info =
     UnsafeMutableRawPointer(s!.pointee.font!).assumingMemoryBound(to: macfont_info.self)
-  var background_rect: CGRect
-  var text_position: CGPoint
-  var glyphs: UnsafeMutablePointer<CGGlyph>
-  var positions: UnsafeMutablePointer<CGPoint>
   let font_size = CTFontGetSize(macfont_info.pointee.macfont!)
   let no_antialias_p =
     (NILP(ns_antialias_text())
@@ -4526,123 +4588,97 @@ fileprivate func macfont_draw(_ s: UnsafeMutablePointer<glyph_string>?,
          && font_size <= macfont_antialias_threshold))
   let len = to - from
   let face = s!.pointee.face
-  var context: CGContext?
-
-  block_input()
+  let fid = UInt64(UInt(bitPattern: f))
+  let scale = Float(FRAME_NS_VIEW(f)?.window?.backingScaleFactor ?? 2.0)
 
   if with_background {
-    background_rect = CGRect(x: CGFloat(x),
-                             y: CGFloat(y) - CGFloat(FONT_BASE(s!.pointee.font)),
-                             width: CGFloat(s!.pointee.width),
-                             height: CGFloat(FONT_HEIGHT(s!.pointee.font)))
-  } else {
-    background_rect = CGRect.null
+    let bgColor: NSColor?
+    if s!.pointee.hl == DRAW_CURSOR() {
+      if face != nil
+          && (NS_FACE_BACKGROUND(face) == UInt(unsignedLong(FRAME_CURSOR_COLOR(f)))) {
+        bgColor = mf_color_from_ulong(NS_FACE_FOREGROUND(face))
+      } else {
+        bgColor = FRAME_CURSOR_COLOR(f)
+      }
+    } else {
+      bgColor = mf_color_from_ulong(NS_FACE_BACKGROUND(face))
+    }
+    var q = MFQuadPrimitive()
+    q.kind = 0
+    q.x = Float(x)
+    q.y = Float(y) - Float(FONT_BASE(s!.pointee.font))
+    q.w = Float(s!.pointee.width)
+    q.h = Float(FONT_HEIGHT(s!.pointee.font))
+    q.rgba = mf_color_to_linear_p3(bgColor)
+    withUnsafePointer(to: &q) { mf_push_quad(fid, $0) }
   }
 
-  text_position = CGPoint(x: CGFloat(x), y: CGFloat(-y))
-  glyphs = xmalloc(MemoryLayout<CGGlyph>.size * Int(len))!
-    .assumingMemoryBound(to: CGGlyph.self)
-  positions = xmalloc(MemoryLayout<CGPoint>.size * Int(len))!
-    .assumingMemoryBound(to: CGPoint.self)
-  do {
-    var advance_delta: CGFloat = 0
+  if len > 0, let macfont = macfont_info.pointee.macfont {
+    let fontHandle = mf_register_font(Unmanaged.passUnretained(macfont).toOpaque())
+    let fgColor: NSColor?
+    if s!.pointee.hl == DRAW_CURSOR() {
+      if face != nil
+          && (NS_FACE_BACKGROUND(face) == UInt(unsignedLong(FRAME_CURSOR_COLOR(f)))) {
+        fgColor = mf_color_from_ulong(NS_FACE_BACKGROUND(face))
+      } else {
+        fgColor = FRAME_BACKGROUND_COLOR(f)
+      }
+    } else {
+      fgColor = mf_color_from_ulong(NS_FACE_FOREGROUND(face))
+    }
+
+    var instances: [MFGlyphInstance] = []
+    instances.reserveCapacity(Int(len))
     var total_width: CGFloat = 0
     var i: Int32 = 0
-
     while i < len {
-      glyphs[Int(i)] = CGGlyph(truncatingIfNeeded: s!.pointee.char2b![Int(from + i)])
+      var advance_delta: CGFloat = 0
+      let gid = CGGlyph(truncatingIfNeeded: s!.pointee.char2b![Int(from + i)])
       let width = (padding_p(s!)
                    ? 1
-                   : macfont_glyph_extents(s!.pointee.font, glyphs[Int(i)], nil,
+                   : macfont_glyph_extents(s!.pointee.font, gid, nil,
                                            &advance_delta, no_antialias_p ? 1 : 0))
-
-      positions[Int(i)].x = total_width + advance_delta
-      positions[Int(i)].y = 0
+      let gx = Float(CGFloat(x) + total_width + advance_delta)
+      let gy = Float(y)
+      let bin = UInt32(max(0, Int(floor(gx * scale * 4.0)))) & 3
+      instances.append(MFGlyphInstance(
+        glyph_id: UInt32(gid),
+        flags: 0,
+        pos_x: gx,
+        pos_y: gy,
+        advance_x: Float(width),
+        subpixel_bin: bin
+      ))
       total_width += CGFloat(width)
       i += 1
     }
-  }
 
-  context = NSGraphicsContext.current!.cgContext
-  context!.saveGState()
+    let runFlags: UInt32 = (color_bitmap_p(macfont_info) ? 1 : 0)
+      | (no_antialias_p ? 2 : 0)
+      | (synthetic_italic_p(macfont_info) ? 4 : 0)
+      | ((synthetic_bold_p(macfont_info) && !no_antialias_p) ? 8 : 0)
 
-  if !background_rect.isNull {
-    if s!.pointee.hl == DRAW_CURSOR() {
-      if face != nil
-          && (NS_FACE_BACKGROUND(face) == UInt(unsignedLong(FRAME_CURSOR_COLOR(f)))) {
-        CG_SET_FILL_COLOR_WITH_FACE_FOREGROUND(context, face)
-      } else {
-        CG_SET_FILL_COLOR_WITH_FRAME_CURSOR(context, f)
+    let fgVec = mf_color_to_linear_p3(fgColor)
+    var run = MFGlyphRun(
+      font_handle: fontHandle,
+      font_size_px: Float(font_size),
+      scale_factor: scale,
+      rgba: (fgVec.x, fgVec.y, fgVec.z, fgVec.w),
+      clip_x: -1,
+      clip_y: -1,
+      clip_w: 0,
+      clip_h: 0,
+      flags: runFlags,
+      glyph_offset: 0,
+      glyph_count: UInt32(instances.count),
+      pad: 0
+    )
+    withUnsafePointer(to: &run) { runPtr in
+      instances.withUnsafeBufferPointer { bufPtr in
+        mf_push_glyph_run(fid, runPtr, bufPtr.baseAddress, UInt32(instances.count))
       }
-    } else {
-      CG_SET_FILL_COLOR_WITH_FACE_BACKGROUND(context, face)
-    }
-    context!.fill([background_rect])
-  }
-
-  if macfont_info.pointee.cgfont != nil {
-    var atfm: CGAffineTransform
-
-    context!.scaleBy(x: 1, y: -1)
-    if s!.pointee.hl == DRAW_CURSOR() {
-      if face != nil
-          && (NS_FACE_BACKGROUND(face) == UInt(unsignedLong(FRAME_CURSOR_COLOR(f)))) {
-        CG_SET_FILL_COLOR_WITH_FACE_BACKGROUND(context, face)
-      } else {
-        CG_SET_FILL_COLOR_WITH_FRAME_BACKGROUND(context, f)
-      }
-    } else {
-      CG_SET_FILL_COLOR_WITH_FACE_FOREGROUND(context, face)
-    }
-    if synthetic_italic_p(macfont_info) {
-      atfm = synthetic_italic_atfm
-    } else {
-      atfm = CGAffineTransform.identity
-    }
-    if synthetic_bold_p(macfont_info) && !no_antialias_p {
-      context!.setTextDrawingMode(.fillStroke)
-
-      /* Stroke line width for text drawing is not correctly
-         scaled on Retina display/HiDPI mode when drawn to screen
-         (whereas it is correctly scaled when drawn to bitmaps),
-         and synthetic bold looks thinner on such environments.
-         Apple says there are no plans to address this issue
-         (rdar://11644870) currently.  So we add a workaround.  */
-      context!.setLineWidth(synthetic_bold_factor * font_size
-                            * FRAME_NS_VIEW(f)!.window!.backingScaleFactor)
-      CG_SET_STROKE_COLOR_WITH_FACE_FOREGROUND(context, face)
-    }
-    if no_antialias_p {
-      context!.setShouldAntialias(false)
-    }
-
-    if !NILP(ns_use_thin_smoothing()) {
-      context!.setShouldSmoothFonts(true)
-      CGContextSetFontSmoothingStyle(context!, 16)
-    }
-
-    context!.textMatrix = atfm
-    context!.textPosition = text_position
-
-    if color_bitmap_p(macfont_info) {
-      if len > 0 {
-        CTFontDrawGlyphs(macfont_info.pointee.macfont!, glyphs, positions, Int(len),
-                         context!)
-      }
-    } else {
-      context!.setFont(macfont_info.pointee.cgfont!)
-      context!.setFontSize(font_size)
-      // The SDK's own replacement for `CGContextShowGlyphsAtPositions` takes arrays.
-      context!.showGlyphs(Array(UnsafeBufferPointer(start: glyphs, count: Int(len))),
-                          at: Array(UnsafeBufferPointer(start: positions, count: Int(len))))
     }
   }
-
-  xfree(UnsafeMutableRawPointer(glyphs))
-  xfree(UnsafeMutableRawPointer(positions))
-  context!.restoreGState()
-
-  unblock_input()
 
   return len
 }

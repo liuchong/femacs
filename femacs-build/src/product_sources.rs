@@ -35,7 +35,9 @@ impl ProductSources {
             } else {
                 None
             };
-            let swift = Path::new("platform/macos").join(object).with_extension("swift");
+            let swift = Path::new("platform/macos/Core")
+                .join(object)
+                .with_extension("swift");
             match (rust_path, cocoa && repo.join(&swift).is_file()) {
                 (Some(rust), false) => {
                     insert_source(&mut sources.rust, &rust)?;

@@ -4573,11 +4573,23 @@ unsafe fn update_tool_bar (f: *mut frame)
   }
 }
 
+#[cfg (feature = "have_ns")]
+unsafe extern "C" {
+  fn femacs_render_begin_frame (frame_id: u64, viewport_w_px: u32, viewport_h_px: u32,
+                                scale_factor: f32, edr_headroom: f32, color_space: u32);
+  fn femacs_render_commit_frame (frame_id: u64) -> u64;
+  fn femacs_metal_request_present (frame_id: u64);
+}
+
 unsafe fn update_window_frame (f: *mut frame)
 {
   // SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock.
   unsafe {
   eassert! (FRAME_WINDOW_P (f));
+  #[cfg (feature = "have_ns")]
+  {
+    femacs_render_begin_frame (f as usize as u64, 0, 0, 0.0, 1.0, 2);
+  }
   update_begin (f);
   update_menu_bar (f);
   update_tab_bar (f);
@@ -4586,6 +4598,12 @@ unsafe fn update_window_frame (f: *mut frame)
   update_window_tree (root_window);
   update_end (f);
   set_window_update_flags (root_window, false);
+  #[cfg (feature = "have_ns")]
+  {
+    if femacs_render_commit_frame (f as usize as u64) != 0 {
+      femacs_metal_request_present (f as usize as u64);
+    }
+  }
 
   }
 }

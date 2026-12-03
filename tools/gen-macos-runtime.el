@@ -12,7 +12,7 @@
 (require 'std/path)
 
 (defconst gen-macos-runtime--platforms
-  '("macfont" "nsfns" "nsimage" "nsmenu" "nsselect" "nsterm"))
+  '("MacFontDriver" "MacFrameFns" "MacImageBridge" "MacMenuBridge" "MacSelectionBridge" "MacTermRuntime"))
 
 (defun gen-macos-runtime--die (msg &rest args)
   "Print MSG formatted with ARGS to stderr and exit non-zero."
@@ -43,7 +43,7 @@
         (case-fold-search nil)
         (rx "\\(?:fileprivate var\\|@_silgen_name(\"femacs_fwd_[^\"]+\") var\\)[ \t\n]+O_FWD_\\([A-Za-z0-9_]+\\)[ \t\n]*:[ \t\n]*Lisp_Fwd"))
     (dolist (name gen-macos-runtime--platforms)
-      (let* ((text (std-fs-read-string (std-path-join (list repo "platform" "macos" (concat name ".swift")))))
+      (let* ((text (std-fs-read-string (std-path-join (list repo "platform" "macos" "Core" (concat name ".swift")))))
              (pos 0))
         (while (string-match rx text pos)
           (puthash (match-string 1 text) name forwards)
@@ -156,7 +156,7 @@
           (push "#[unsafe(no_mangle)]" code)
           (push "pub static context_menu_value: VmGlobal<isize> = VmGlobal::new(0);" code)
 
-          (let* ((nsfns (std-fs-read-string (std-path-join (list abs-repo "platform" "macos" "nsfns.swift"))))
+          (let* ((nsfns (std-fs-read-string (std-path-join (list abs-repo "platform" "macos" "Core" "MacFrameFns.swift"))))
                  (start-tok "let ns_frame_parm_handlers: [frame_parm_handler?] = [")
                  (s-idx (+ (string-match (regexp-quote start-tok) nsfns) (length start-tok)))
                  (e-idx (string-match "\n]" nsfns s-idx))

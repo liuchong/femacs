@@ -85,13 +85,148 @@
 import Foundation
 import AppKit
 import ApplicationServices
-// C 70-80: the `NS_IMPL_COCOA` arm's own includes - `#include <Carbon/Carbon.h>` (C 72-73) is
-// what `ns_get_shifted_character` needs (TIS/UCKeyTranslate), and C 74-79's comment about
-// ApplicationServices' UniversalAccess pair is the text round 5's UAZoom block already records.
-import Carbon
-// C 11131-11396's `EmacsLayer` is the one place this unit needs IOSurface (C 11128-11396); the
-// reference gets it through Carbon/ApplicationServices' umbrella, Swift needs the module named.
-import IOSurface
+
+// Metal 4 + CoreText GPU render bridge C-ABI imports
+@_silgen_name("femacs_metal_attach_view")
+fileprivate func fe_metal_attach_view(_ frameId: UInt64, _ viewPtr: UnsafeMutableRawPointer?)
+@_silgen_name("femacs_metal_detach_view")
+fileprivate func fe_metal_detach_view(_ frameId: UInt64)
+@_silgen_name("femacs_metal_update_backing_size")
+fileprivate func fe_metal_update_backing_size(_ frameId: UInt64)
+@_silgen_name("femacs_metal_set_live_resize")
+fileprivate func fe_metal_set_live_resize(_ frameId: UInt64, _ active: Bool)
+@_silgen_name("femacs_metal_request_present")
+fileprivate func fe_metal_request_present(_ frameId: UInt64)
+@_silgen_name("femacs_metal_register_image")
+fileprivate func fe_metal_register_image(_ nsImagePtr: UnsafeRawPointer?) -> UInt64
+@_silgen_name("femacs_metal_register_fringe")
+fileprivate func fe_metal_register_fringe(
+  _ which: Int32, _ bits: UnsafePointer<UInt16>?, _ height: Int32, _ width: Int32
+)
+
+@_silgen_name("femacs_render_begin_frame")
+fileprivate func fe_render_begin_frame(
+  _ frameId: UInt64, _ viewportWPx: UInt32, _ viewportHPx: UInt32,
+  _ scaleFactor: Float, _ edrHeadroom: Float, _ colorSpace: UInt32
+)
+@_silgen_name("femacs_render_clear_frame")
+fileprivate func fe_render_clear_frame(
+  _ frameId: UInt64, _ r: Float, _ g: Float, _ b: Float, _ a: Float
+)
+@_silgen_name("femacs_render_clear_area")
+fileprivate func fe_render_clear_area(
+  _ frameId: UInt64, _ x: Float, _ y: Float, _ w: Float, _ h: Float,
+  _ clipX: Float, _ clipY: Float, _ clipW: Float, _ clipH: Float,
+  _ r: Float, _ g: Float, _ b: Float, _ a: Float
+)
+@_silgen_name("femacs_render_scroll_area")
+fileprivate func fe_render_scroll_area(
+  _ frameId: UInt64, _ srcX: Float, _ srcY: Float, _ w: Float, _ h: Float,
+  _ dstX: Float, _ dstY: Float
+)
+@_silgen_name("femacs_render_push_quad")
+fileprivate func fe_render_push_quad(_ frameId: UInt64, _ quad: UnsafeRawPointer?)
+@_silgen_name("femacs_render_set_chrome")
+fileprivate func fe_render_set_chrome(
+  _ frameId: UInt64, _ titlePtr: UnsafePointer<UInt8>?, _ titleLen: UInt32,
+  _ echoPtr: UnsafePointer<UInt8>?, _ echoLen: UInt32,
+  _ dirty: UInt32, _ alpha: Float, _ darkMode: UInt32, _ tabCount: UInt32
+)
+@_silgen_name("femacs_render_set_ime_cursor_rect")
+fileprivate func fe_render_set_ime_cursor_rect(
+  _ frameId: UInt64, _ x: Float, _ y: Float, _ w: Float, _ h: Float, _ valid: UInt32
+)
+@_silgen_name("femacs_render_ime_cursor_rect")
+fileprivate func fe_render_ime_cursor_rect(_ frameId: UInt64, _ outRect: UnsafeMutableRawPointer?) -> Bool
+@_silgen_name("femacs_render_commit_frame")
+fileprivate func fe_render_commit_frame(_ frameId: UInt64) -> UInt64
+
+fileprivate struct FeQuadPrimitive {
+  var rgba: SIMD4<Float> = SIMD4<Float>(0, 0, 0, 1)
+  var x: Float = 0
+  var y: Float = 0
+  var w: Float = 0
+  var h: Float = 0
+  var clip_x: Float = -1
+  var clip_y: Float = -1
+  var clip_w: Float = 0
+  var clip_h: Float = 0
+  var corner_radius: Float = 0
+  var p0: Float = 0
+  var p1: Float = 0
+  var p2: Float = 0
+  var resource_id: UInt64 = 0
+  var kind: UInt32 = 0
+  var flags: UInt32 = 0
+}
+
+fileprivate struct FeImeCandidateRect {
+  var x: Float = 0
+  var y: Float = 0
+  var w: Float = 0
+  var h: Float = 0
+  var valid: UInt32 = 0
+  var _pad: UInt32 = 0
+}
+
+fileprivate var feClipRects: [NSRect] = []
+fileprivate var feActiveColor: NSColor? = nil
+
+fileprivate let feLinearDisplayP3Space: NSColorSpace? =
+  CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3).flatMap { NSColorSpace(cgColorSpace: $0) }
+
+fileprivate func feFrameId(_ f: UnsafeMutableRawPointer?) -> UInt64 {
+  UInt64(UInt(bitPattern: f))
+}
+
+fileprivate func feColorRGBA(_ color: NSColor?) -> SIMD4<Float> {
+  guard let color else { return SIMD4<Float>(0, 0, 0, 1) }
+  let c = (feLinearDisplayP3Space.flatMap { color.usingColorSpace($0) })
+    ?? color.usingColorSpace(.sRGB)
+    ?? color
+  return SIMD4<Float>(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent), Float(c.alphaComponent))
+}
+
+fileprivate func feEmitQuad(
+  _ f: UnsafeMutableRawPointer?,
+  kind: UInt32,
+  rect: NSRect,
+  color: NSColor?,
+  cornerRadius: Float = 0,
+  p0: Float = 0,
+  p1: Float = 0,
+  resourceId: UInt64 = 0
+) {
+  let fid = feFrameId(f)
+  let rgba = feColorRGBA(color ?? feActiveColor)
+  let emit = { (clip: NSRect?) in
+    var q = FeQuadPrimitive()
+    q.kind = kind
+    q.x = Float(rect.origin.x)
+    q.y = Float(rect.origin.y)
+    q.w = Float(max(0, rect.size.width))
+    q.h = Float(max(0, rect.size.height))
+    if let clip {
+      q.clip_x = Float(clip.origin.x)
+      q.clip_y = Float(clip.origin.y)
+      q.clip_w = Float(max(0, clip.size.width))
+      q.clip_h = Float(max(0, clip.size.height))
+    }
+    q.rgba = rgba
+    q.corner_radius = cornerRadius
+    q.p0 = p0
+    q.p1 = p1
+    q.resource_id = resourceId
+    withUnsafePointer(to: &q) { fe_render_push_quad(fid, $0) }
+  }
+  if feClipRects.isEmpty {
+    emit(nil)
+  } else {
+    for c in feClipRects {
+      emit(c)
+    }
+  }
+}
 
 // ==========================================================================
 // Lane ABI: C types.
@@ -1273,10 +1408,14 @@ fileprivate func ns_update_begin(_ f: UnsafeMutableRawPointer?) {
   ns_update_auto_hide_menu_bar()
 
   ns_updating_frame = f
-  // C's `[view lockFocus]` is itself deprecated since macOS 10.14 (AppKit prefers a subclassed
-  // `-drawRect:`), and the port keeps the call: `swiftc -c` reports the deprecation, which is
-  // recorded in the ledger's Evidence rather than silenced.
-  view?.lockFocus()
+  if let view {
+    let scale = Float(view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+    let headroom = Float(view.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1.0)
+    let wPx = UInt32(max(1, Int((view.bounds.width * CGFloat(scale)).rounded())))
+    let hPx = UInt32(max(1, Int((view.bounds.height * CGFloat(scale)).rounded())))
+    fe_render_begin_frame(feFrameId(f), wPx, hPx, scale, headroom, 2)
+  }
+  feClipRects.removeAll(keepingCapacity: true)
 }
 
 /* --------------------------------------------------------------------------
@@ -1422,12 +1561,24 @@ func mouse_highlight_set_mouse_face_defer(_ f: UnsafeMutableRawPointer?, _ v: In
 fileprivate func ns_update_end(_ f: UnsafeMutableRawPointer?) {
   let view = FRAME_NS_VIEW(f)
 
-  /*   if (f == MOUSE_HL_INFO (f)->mouse_face_mouse_frame) */
   mouse_highlight_set_mouse_face_defer(f, 0)
 
   block_input()
 
-  view?.unlockFocus()
+  feClipRects.removeAll(keepingCapacity: true)
+  let fid = feFrameId(f)
+  if let view {
+    let titleUtf8 = Array((view.window?.title ?? "").utf8)
+    let isDark: UInt32 = (view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua) ? 1 : 0
+    titleUtf8.withUnsafeBufferPointer { tbuf in
+      fe_render_set_chrome(fid, tbuf.baseAddress, UInt32(tbuf.count), nil, 0,
+                           view.window?.isDocumentEdited == true ? 1 : 0,
+                           Float(view.window?.alphaValue ?? 1.0), isDark, 1)
+    }
+  }
+  if fe_render_commit_frame(fid) != 0 {
+    fe_metal_request_present(fid)
+  }
 
   ns_UAZoomChangeFocus(view, false)
 
@@ -1435,43 +1586,24 @@ fileprivate func ns_update_end(_ f: UnsafeMutableRawPointer?) {
   ns_updating_frame = nil
 }
 
-/// C 1236-1273: `static void ns_focus (struct frame *f, NSRect *r, int n)` - "Internal: Focus on
-/// given frame."  (C's own explanation of why the accumulate-rectangle behaviour is GNUstep's
-/// is kept above the function.)  `r` is C's `NSRect *`, called with a real rect or NULL, so it
-/// is optional here; the `#ifdef NS_IMPL_COCOA` clipping arm is the live one and the
-/// `GSRectClipList` else-arm is the GNUstep dead text.
 fileprivate func ns_focus(_ f: UnsafeMutableRawPointer?, _ r: UnsafePointer<NSRect>?,
                           _ n: Int32) {
-  if f != ns_updating_frame {
-    let view = FRAME_NS_VIEW(f)
-    view?.lockFocus()
-  }
-
-  /* clipping */
-  if r != nil {
-    let ctx = NSGraphicsContext.current
-    ctx?.saveGraphicsState()
-
-    if n == 2 {
-      NSRectClipList(r, 2)
-    } else {
-      NSRectClip(r!.pointee)
+  _ = f
+  feClipRects.removeAll(keepingCapacity: true)
+  if let r, n > 0 {
+    feClipRects.append(r[0])
+    if n >= 2 {
+      feClipRects.append(r[1])
     }
     gsaved = true
   }
 }
 
-/// C 1282-1310: `static void ns_unfocus (struct frame *f)` - "Internal: Remove focus on given
-/// frame".  The `flushWindow` arm is the same dead GNUstep/pre-10.14 guard as `ns_update_end`'s.
 fileprivate func ns_unfocus(_ f: UnsafeMutableRawPointer?) {
+  _ = f
   if gsaved {
-    NSGraphicsContext.current?.restoreGraphicsState()
+    feClipRects.removeAll(keepingCapacity: true)
     gsaved = false
-  }
-
-  if f != ns_updating_frame {
-    let view = FRAME_NS_VIEW(f)
-    view?.unlockFocus()
   }
 }
 
@@ -1964,6 +2096,7 @@ func ns_free_frame_resources(_ f: UnsafeMutableRawPointer?) {
   }
 
   ns_output_set_miniimage(f, nil)
+  fe_metal_detach_view(feFrameId(f))
 
   view?.window?.close()
   view?.removeFromSuperview()
@@ -3210,87 +3343,41 @@ fileprivate var dead_key_state: UInt32 = 0
 /// and `[event modifierFlags]`'s `NSUInteger` truncates to C's `UInt32 flags` exactly as the
 /// round-1 `EV_*` accessors do.
 fileprivate func ns_get_shifted_character(_ event: NSEvent) -> UInt16 {
-  /* UCKeyTranslate may return up to 255 characters.  If the buffer
-     isn't large enough then it produces an error.  What kind of
-     keyboard inputs 255 characters in a single keypress?  */
-  var buf = [UniChar](repeating: 0, count: 255)
-  let max_string_length = 255
-  var actual_string_length = 0
-  var result: OSStatus = 0
-
-  // C 2713-2715: `CFDataRef layout_ref = (CFDataRef) TISGetInputSourceProperty
-  // (TISCopyCurrentKeyboardLayoutInputSource (), kTISPropertyUnicodeKeyLayoutData);` then
-  // `UCKeyboardLayout *layout = (UCKeyboardLayout *) CFDataGetBytePtr (layout_ref);`.
-  // `TISCopyCurrentKeyboardLayoutInputSource` follows the Create rule, so Swift takes the +1
-  // (`takeRetainedValue`, and ARC releases it at the end) where C simply leaks it.
-  let layout_ref = TISGetInputSourceProperty(
-    TISCopyCurrentKeyboardLayoutInputSource()!.takeRetainedValue(),
-    kTISPropertyUnicodeKeyLayoutData)
-  // ...and the property hands back a **+0** `CFTypeRef` (`CFDataRef layout_ref = (CFDataRef)
-  // TISGetInputSourceProperty (…)`), so the port borrows it instead of taking a reference it does
-  // not own - `Unmanaged.fromOpaque(…).takeUnretainedValue()`, the reading `macfont.swift` 1541
-  // uses for the same CFTypeRef-to-Swift-CF conversion.
-  let layout_data = Unmanaged<CFData>.fromOpaque(layout_ref!).takeUnretainedValue()
-  let layout = UnsafeRawPointer(CFDataGetBytePtr(layout_data)!)
-    .assumingMemoryBound(to: UCKeyboardLayout.self)
-
-  // C 2717-2718: `UInt32 flags = [event modifierFlags];` and
-  // `UInt32 modifiers = (flags & NSEventModifierFlagShift) ? shiftKey : 0;` - the four Carbon key
-  // masks are `UInt32(…)` conversions of the anonymous-enum constants, as C's implicit
-  // enum-to-`UInt32` arithmetic does (the file's `EV_MODIFIERS2` reads the `UInt32` masks the same
-  // way).
-  let flags = UInt32(truncatingIfNeeded: event.modifierFlags.rawValue)
-  var modifiers: UInt32 = (flags & UInt32(truncatingIfNeeded: NSEvent.ModifierFlags.shift.rawValue)) != 0
-    ? UInt32(shiftKey)
-    : 0
-
-  // C 2720: `NSTRACE ("ns_get_shifted_character");` - empty, as above.
-
-  if (flags & UInt32(truncatingIfNeeded: NSRightAlternateKeyMask))
+  let rawFlags = UInt32(truncatingIfNeeded: event.modifierFlags.rawValue)
+  var targetMods: NSEvent.ModifierFlags = []
+  if (rawFlags & UInt32(truncatingIfNeeded: NSEvent.ModifierFlags.shift.rawValue)) != 0 {
+    targetMods.insert(.shift)
+  }
+  if (rawFlags & UInt32(truncatingIfNeeded: NSRightAlternateKeyMask))
        == UInt32(truncatingIfNeeded: NSRightAlternateKeyMask)
        && nil_or_none(mod_of_kind(right_mod(ns_alternate_modifier, ns_right_alternate_modifier),
                                   QCordinary())) {
-    modifiers |= UInt32(rightOptionKey)
+    targetMods.insert(.option)
   }
-
-  if (flags & UInt32(truncatingIfNeeded: NSLeftAlternateKeyMask))
+  if (rawFlags & UInt32(truncatingIfNeeded: NSLeftAlternateKeyMask))
        == UInt32(truncatingIfNeeded: NSLeftAlternateKeyMask)
        && nil_or_none(mod_of_kind(ns_alternate_modifier, QCordinary())) {
-    modifiers |= UInt32(optionKey)
+    targetMods.insert(.option)
   }
-
-  if (flags & UInt32(truncatingIfNeeded: NSRightCommandKeyMask))
+  if (rawFlags & UInt32(truncatingIfNeeded: NSRightCommandKeyMask))
        == UInt32(truncatingIfNeeded: NSRightCommandKeyMask)
        && nil_or_none(mod_of_kind(right_mod(ns_command_modifier, ns_right_command_modifier),
                                   QCordinary())) {
-    /* Carbon doesn't differentiate between left and right command
-       keys.  */
-    modifiers |= UInt32(cmdKey)
+    targetMods.insert(.command)
   }
-
-  if (flags & UInt32(truncatingIfNeeded: NSLeftCommandKeyMask))
+  if (rawFlags & UInt32(truncatingIfNeeded: NSLeftCommandKeyMask))
        == UInt32(truncatingIfNeeded: NSLeftCommandKeyMask)
        && nil_or_none(mod_of_kind(ns_command_modifier, QCordinary())) {
-    modifiers |= UInt32(cmdKey)
+    targetMods.insert(.command)
   }
 
-  result = UCKeyTranslate(layout, event.keyCode, UInt16(kUCKeyActionDown),
-                          (modifiers >> 8) & 0xFF, UInt32(LMGetKbdType()),
-                          OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead_key_state,
-                          max_string_length, &actual_string_length, &buf)
-
-  if result != 0 {
-    // C 2751-2752: `NSLog (@"Failed to translate character '%@' with modifiers %x",
-    // [event characters], modifiers);` - `%@` bridges the Swift `String`.
-    NSLog("Failed to translate character '%@' with modifiers %x", event.characters ?? "", modifiers)
-    return 0
+  let str = event.characters(byApplyingModifiers: targetMods)
+    ?? event.charactersIgnoringModifiers
+    ?? event.characters
+    ?? ""
+  if let first = str.utf16.first {
+    return first
   }
-
-  /* FIXME: What do we do if more than one code unit is returned?  */
-  if actual_string_length > 0 {
-    return buf[0]
-  }
-
   return 0
 }
 
@@ -3375,10 +3462,6 @@ func FRAME_BOTTOM_MARGIN_HEIGHT(_ f: UnsafeMutableRawPointer?) -> Int32
 /// `_gui_clear_cursor`, measured): the owed-entry class of status 3.255 ③, like
 /// `remember_mouse_glyph`.
 @_silgen_name("gui_clear_cursor") func gui_clear_cursor(_ w: UnsafeMutableRawPointer?)
-/// C: `void NSRectFill (NSRect)` (AppKit's NSGraphics.h) - Swift marks the `NSRect*` family
-/// unavailable, so it is reached by name, the reading the `NSRectClip`/`NSRectClipList` pair above
-/// already records.
-@_silgen_name("NSRectFill") func NSRectFill(_ rect: NSRect)
 /// C 2909: `[view copyRect:srcRect to:dest];` - `EmacsView -copyRect:to:`, **this file's own
 /// class** (C 9340), so the call site takes the round-5 ruling's deferred shape with the first
 /// selector segment as the entry name (the `beginDrag` reading, `docs/ports/nsselect.swift` 220-223).
@@ -3390,37 +3473,33 @@ func FRAME_BOTTOM_MARGIN_HEIGHT(_ f: UnsafeMutableRawPointer?) -> Int32
 @_cdecl("ns_clear_frame")
 func ns_clear_frame(_ f: UnsafeMutableRawPointer?) {
   let view = FRAME_NS_VIEW(f)
-  var r = NSRect.zero
 
-  // C 2798: `NSTRACE_WHEN (NSTRACE_GROUP_UPDATES, "ns_clear_frame");` - empty at
-  // `NSTRACE_ENABLED` 0, so neither its group nor its format string is evaluated.
-
-  /* comes on initial frame because we have
-     after-make-frame-functions = select-frame */
   if FRAME_DEFAULT_FACE(f) == nil {
     return
   }
 
-  // C 2805: `mark_window_cursors_off (XWINDOW (FRAME_ROOT_WINDOW (f)));`
   mark_window_cursors_off(XWINDOW(FRAME_ROOT_WINDOW(f)))
 
-  // C 2807: `r = [view bounds];`
-  r = view?.bounds ?? .zero
+  let r = view?.bounds ?? .zero
+  let scale = Float(view?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+  let headroom = Float(view?.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1.0)
+  let fid = feFrameId(f)
+  let bg = feColorRGBA(NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(FACE_FROM_ID(f, DEFAULT_FACE_ID()))))
 
   block_input()
-  ns_focus(f, &r, 1)
-  // C 2811-2812: `[[NSColor colorWithUnsignedLong:NS_FACE_BACKGROUND (FACE_FROM_ID (f,
-  // DEFAULT_FACE_ID))] set];` - the category's `+colorWithUnsignedLong:` above.
-  NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(FACE_FROM_ID(f, DEFAULT_FACE_ID()))).set()
-  NSRectFill(r)
-  ns_unfocus(f)
-
+  fe_render_begin_frame(fid,
+                        UInt32(max(1, Int((r.width * CGFloat(scale)).rounded()))),
+                        UInt32(max(1, Int((r.height * CGFloat(scale)).rounded()))),
+                        scale, headroom, 2)
+  fe_render_clear_frame(fid, bg.x, bg.y, bg.z, bg.w)
+  if f != ns_updating_frame {
+    if fe_render_commit_frame(fid) != 0 {
+      fe_metal_request_present(fid)
+    }
+  }
   unblock_input()
 }
 
-/// C 2823-2846: `static void ns_clear_frame_area (struct frame *f, int x, int y, int width,
-/// int height)` - "External (RIF):  Clear section of frame".  C's `static`, so it lands as a
-/// `fileprivate func`.
 fileprivate func ns_clear_frame_area(_ f: UnsafeMutableRawPointer?, _ x: Int32, _ y: Int32,
                                      _ width: Int32, _ height: Int32) {
   var r = NSMakeRect(CGFloat(x), CGFloat(y), CGFloat(width), CGFloat(height))
@@ -3431,17 +3510,14 @@ fileprivate func ns_clear_frame_area(_ f: UnsafeMutableRawPointer?, _ x: Int32, 
     return
   }
 
-  // C 2836: `NSTRACE_WHEN (NSTRACE_GROUP_UPDATES, "ns_clear_frame_area");` - empty, as above.
-
-  // C 2838: `r = NSIntersectionRect (r, [view frame]);`
   r = NSIntersectionRect(r, view!.frame)
-  ns_focus(f, &r, 1)
-  NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(face)).set()
-
-  NSRectFill(r)
-
-  ns_unfocus(f)
-  return
+  let bg = feColorRGBA(NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(face)))
+  fe_render_clear_area(feFrameId(f),
+                       Float(r.origin.x), Float(r.origin.y),
+                       Float(r.size.width), Float(r.size.height),
+                       Float(r.origin.x), Float(r.origin.y),
+                       Float(r.size.width), Float(r.size.height),
+                       bg.x, bg.y, bg.z, bg.w)
 }
 
 /// C 2849-2916: `static void ns_scroll_run (struct window *w, struct run *run)` - "External
@@ -3547,13 +3623,13 @@ fileprivate func ns_clear_under_internal_border(_ f: UnsafeMutableRawPointer?) {
     }
 
     ns_focus(f, nil, 1)
-    NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(face)).set()
-    NSRectFill(NSMakeRect(0, CGFloat(margin), CGFloat(width), CGFloat(border)))
-    NSRectFill(NSMakeRect(0, 0, CGFloat(border), CGFloat(height)))
-    NSRectFill(NSMakeRect(0, CGFloat(margin), CGFloat(width), CGFloat(border)))
-    NSRectFill(NSMakeRect(CGFloat(width - border), 0, CGFloat(border), CGFloat(height)))
-    NSRectFill(NSMakeRect(0, CGFloat(height - bottom_margin - border),
-                          CGFloat(width), CGFloat(border)))
+    let bgColor = NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(face))
+    feEmitQuad(f, kind: 0, rect: NSMakeRect(0, CGFloat(margin), CGFloat(width), CGFloat(border)), color: bgColor)
+    feEmitQuad(f, kind: 0, rect: NSMakeRect(0, 0, CGFloat(border), CGFloat(height)), color: bgColor)
+    feEmitQuad(f, kind: 0, rect: NSMakeRect(0, CGFloat(margin), CGFloat(width), CGFloat(border)), color: bgColor)
+    feEmitQuad(f, kind: 0, rect: NSMakeRect(CGFloat(width - border), 0, CGFloat(border), CGFloat(height)), color: bgColor)
+    feEmitQuad(f, kind: 0, rect: NSMakeRect(0, CGFloat(height - bottom_margin - border),
+                                            CGFloat(width), CGFloat(border)), color: bgColor)
     ns_unfocus(f)
   }
 }
@@ -3690,10 +3766,10 @@ fileprivate func ns_after_update_window_line(_ w: UnsafeMutableRawPointer?,
           var r = NSMakeRect(0, CGFloat(y), CGFloat(FRAME_PIXEL_WIDTH(f)), CGFloat(height))
           ns_focus(f, &r, 1)
 
-          NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(face)).set()
-          NSRectFill(NSMakeRect(0, CGFloat(y), CGFloat(width), CGFloat(height)))
-          NSRectFill(NSMakeRect(CGFloat(FRAME_PIXEL_WIDTH(f) - width),
-                                CGFloat(y), CGFloat(width), CGFloat(height)))
+          let bg = NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(face))
+          feEmitQuad(f, kind: 0, rect: NSMakeRect(0, CGFloat(y), CGFloat(width), CGFloat(height)), color: bg)
+          feEmitQuad(f, kind: 0, rect: NSMakeRect(CGFloat(FRAME_PIXEL_WIDTH(f) - width),
+                                                  CGFloat(y), CGFloat(width), CGFloat(height)), color: bg)
 
           ns_unfocus(f)
         } else {
@@ -3838,116 +3914,20 @@ func gui_define_fringe_bitmap(_ f: UnsafeMutableRawPointer?, _ n: Int32)
 /// 1684/2978 gives), so the `points`/`cur` pointer walk keeps its shape over the temporary
 /// buffer; the C `char` state variables hold the ASCII letters `'n'`/`'e'`/`'s'`/`'w'` and are
 /// `CChar` here.
+fileprivate var feRegisteredFringes = Set<Int32>()
+
 fileprivate func ns_define_fringe_bitmap(_ which: Int32, _ bits: UnsafePointer<UInt16>?, _ h: Int32,
                                          _ w: Int32) {
-  let p = NSBezierPath()
-
-  if fringe_bmp == nil {
-    fringe_bmp = NSMutableDictionary(capacity: 25)
+  if h > 0 && w > 0 && bits != nil {
+    fe_metal_register_fringe(which, bits, h, w)
+    feRegisteredFringes.insert(which)
   }
-
-  withUnsafeTemporaryAllocation(of: UInt8.self, capacity: Int((h + 1) * (w + 1) * 4)) { points in
-    var cur = points.baseAddress!
-
-    /* Find all the outgoing edges in a clockwise path.  That is, we only
-       want to list the edges leaving a point, not the ones entering a
-       point, so we don't double count them.  */
-    for y in 0..<(h + 1) {
-      for x in 0..<(w + 1) {
-        var nw: Int32 = 0, ne: Int32 = 0, se: Int32 = 0, sw: Int32 = 0
-        if x != 0 && y != 0 {
-          nw = Int32(bits![Int(y - 1)]) & (1 << (w - x))
-        }
-
-        if x != 0 && y < h {
-          sw = Int32(bits![Int(y)]) & (1 << (w - x))
-        }
-
-        if x < w && y < h {
-          se = Int32(bits![Int(y)]) & (1 << (w - x - 1))
-        }
-
-        if x < w && y != 0 {
-          ne = Int32(bits![Int(y - 1)]) & (1 << (w - x - 1))
-        }
-
-        cur[0] = (nw == 0 && ne != 0) ? 1 : 0 /* North.  */
-        cur[1] = (ne == 0 && se != 0) ? 1 : 0 /* East.  */
-        cur[2] = (se == 0 && sw != 0) ? 1 : 0 /* South.  */
-        cur[3] = (sw == 0 && nw != 0) ? 1 : 0 /* West.  */
-        cur += 4
-      }
-    }
-
-    /* Find all the points with edges and trace them out.  */
-    var v: Int32 = 0
-    var last: CChar = 0
-    while v < (h + 1) * (w + 1) * 4 {
-      var this: CChar = 0
-      let x = (v / 4) % (w + 1)
-      let y = (v / 4) / (w + 1)
-
-      if points[Int(v + 3)] != 0 {
-        /* West.  */
-        points[Int(v + 3)] = 0
-        v = v - 4
-        this = CChar(UInt8(ascii: "w"))
-      } else if points[Int(v + 1)] != 0 {
-        /* East.  */
-        points[Int(v + 1)] = 0
-        v = v + 4
-        this = CChar(UInt8(ascii: "e"))
-      } else if points[Int(v + 2)] != 0 {
-        /* South.  */
-        points[Int(v + 2)] = 0
-        v = ((y + 1) * (w + 1) + x) * 4
-        this = CChar(UInt8(ascii: "s"))
-      } else if points[Int(v)] != 0 {
-        /* North.  */
-        points[Int(v)] = 0
-        v = ((y - 1) * (w + 1) + x) * 4
-        this = CChar(UInt8(ascii: "n"))
-      } else {
-        /* No edge.  */
-        v = v + 4
-
-        if last != 0 {
-          /* If we reach here we were tracing a shape but have run
-             out of edges, so we must be back to the start (or
-             something's gone wrong).  */
-          p.close()
-          last = 0
-        }
-      }
-
-      if this != 0 {
-        /* If we've found an edge we now need to either move to that
-           point (if it's the start of a shape) or draw a line from
-           the last corner to this point, but only if it's a
-           corner.  */
-        if last == 0 {
-          p.move(to: NSMakePoint(CGFloat(x), CGFloat(y)))
-        } else if last != this {
-          p.line(to: NSMakePoint(CGFloat(x), CGFloat(y)))
-        }
-        last = this
-      }
-    }
-  }
-
-  fringe_bmp!.setObject(p, forKey: NSNumber(value: which))
 }
 
-/// C 3198-3202: `static void ns_destroy_fringe_bitmap (int which)`.
 fileprivate func ns_destroy_fringe_bitmap(_ which: Int32) {
-  fringe_bmp?.removeObject(forKey: NSNumber(value: which))
+  feRegisteredFringes.remove(which)
 }
 
-/// C 3205-3291: `static void ns_draw_fringe_bitmap (struct window *w, struct glyph_row *row,
-/// struct draw_fringe_bitmap_params *p)` - "External (RIF); fringe-related".  The record's
-/// members are the entries above; C's `bmp = [bmp copy]` … `[bmp release]` pair is ARC's own
-/// copy here (no release call - the reading rounds 3/6 record for `[x release]`), and the
-/// `NSTRACE_*` family is empty (`NSTRACE_ENABLED` 0), so C's arguments to it are not evaluated.
 fileprivate func ns_draw_fringe_bitmap(_ w: UnsafeMutableRawPointer?, _ row: UnsafeMutableRawPointer?,
                                        _ p: UnsafeMutableRawPointer?) {
   let f = XFRAME(WINDOW_FRAME(w))
@@ -3955,10 +3935,6 @@ fileprivate func ns_draw_fringe_bitmap(_ w: UnsafeMutableRawPointer?, _ row: Uns
   var bmpRect = NSZeroRect
   let rowRect = ns_row_rect(w, row, ANY_AREA())
 
-  // C 3233-3235: `NSTRACE_WHEN (NSTRACE_GROUP_FRINGE, "ns_draw_fringe_bitmap");` and
-  // `NSTRACE_MSG ("which:%d cursor:%d …", p->which, p->cursor_p, …);` - empty, as above.
-
-  /* Work out the rectangle we will need to clear.  */
   bmpRect = NSMakeRect(CGFloat(draw_fringe_bitmap_params_x(p)),
                        CGFloat(draw_fringe_bitmap_params_y(p)),
                        CGFloat(draw_fringe_bitmap_params_wd(p)),
@@ -3972,42 +3948,20 @@ fileprivate func ns_draw_fringe_bitmap(_ w: UnsafeMutableRawPointer?, _ row: Uns
                                      CGFloat(draw_fringe_bitmap_params_ny(p))))
   }
 
-  /* Handle partially visible rows.  */
   bmpRect = NSIntersectionRect(bmpRect, rowRect)
-
-  /* Clip to the bitmap's area.  */
   ns_focus(f, &bmpRect, 1)
 
-  /* Clear screen unless overlay.  */
   if !draw_fringe_bitmap_params_overlay_p(p) && !NSIsEmptyRect(bmpRect) {
-    // C 3252: `NSTRACE_RECT ("clearRect", bmpRect);` - empty, as above.
-
-    NSColor.colorWithUnsignedLong(face_background(face)).set()
-    NSRectFill(bmpRect)
+    feEmitQuad(f, kind: 0, rect: bmpRect, color: NSColor.colorWithUnsignedLong(face_background(face)))
   }
 
-  var bmp = fringe_bmp?.object(forKey: NSNumber(value: draw_fringe_bitmap_params_which(p)))
-    as? NSBezierPath
-
-  if bmp == nil
-       && draw_fringe_bitmap_params_which(p) < max_used_fringe_bitmap {
-    gui_define_fringe_bitmap(f, draw_fringe_bitmap_params_which(p))
-    bmp = fringe_bmp?.object(forKey: NSNumber(value: draw_fringe_bitmap_params_which(p)))
-      as? NSBezierPath
+  let which = draw_fringe_bitmap_params_which(p)
+  if !feRegisteredFringes.contains(which) && which < max_used_fringe_bitmap {
+    gui_define_fringe_bitmap(f, which)
   }
 
-  if bmp != nil {
-    let transform = NSAffineTransform()
-    var bm_color: NSColor? = nil
-
-    /* Because the image is defined at (0, 0) we need to take a copy
-       and then transform that copy to the new origin.  */
-    bmp = bmp!.copy() as? NSBezierPath
-    transform.translateX(by: CGFloat(draw_fringe_bitmap_params_x(p)),
-                         yBy: CGFloat(draw_fringe_bitmap_params_y(p)
-                                      - draw_fringe_bitmap_params_dh(p)))
-    bmp!.transform(using: transform as AffineTransform)
-
+  if feRegisteredFringes.contains(which) {
+    let bm_color: NSColor?
     if !draw_fringe_bitmap_params_cursor_p(p) {
       bm_color = NSColor.colorWithUnsignedLong(face_foreground(face))
     } else if draw_fringe_bitmap_params_overlay_p(p) {
@@ -4016,8 +3970,12 @@ fileprivate func ns_draw_fringe_bitmap(_ w: UnsafeMutableRawPointer?, _ row: Uns
       bm_color = ns_output_cursor_color(f)
     }
 
-    bm_color?.set()
-    bmp!.fill()
+    let drawRect = NSMakeRect(CGFloat(draw_fringe_bitmap_params_x(p)),
+                              CGFloat(draw_fringe_bitmap_params_y(p) - draw_fringe_bitmap_params_dh(p)),
+                              CGFloat(draw_fringe_bitmap_params_wd(p)),
+                              CGFloat(draw_fringe_bitmap_params_h(p)))
+    feEmitQuad(f, kind: 8, rect: drawRect, color: bm_color,
+               resourceId: UInt64(UInt32(bitPattern: which)))
   }
   ns_unfocus(f)
 }
@@ -4206,65 +4164,44 @@ fileprivate func ns_draw_window_cursor(_ w: UnsafeMutableRawPointer?,
   // integration, the global round 5 landed as `ns_UAZoom_cursor_rect_new`.
   if active_p {
     ns_UAZoom_cursor_rect_new = r
+    fe_render_set_ime_cursor_rect(feFrameId(f),
+                                  Float(r.origin.x), Float(r.origin.y),
+                                  Float(r.size.width), Float(r.size.height), 1)
   }
 
-  ns_focus(f, nil, 0)
-
-  let ctx = NSGraphicsContext.current
-  ctx?.saveGraphicsState()
-  // C 3392-3396: the `NS_IMPL_GNUSTEP` arm (`GSRectClipList (ctx, &r, 1)`) is dead; the live arm
-  // is `NSRectClip (r)` - this unit's existing entry.
-  NSRectClip(r)
-
-  FRAME_CURSOR_COLOR(f)?.set()
+  ns_focus(f, &r, 1)
+  let cursorCol = FRAME_CURSOR_COLOR(f)
 
   switch cursor_type {
   case DEFAULT_CURSOR(), NO_CURSOR():
     break
   case FILLED_BOX_CURSOR():
-    /* The call to draw_phys_cursor_glyph can end up undoing the
-       ns_focus, so unfocus here and regain focus later.  */
-    ctx?.restoreGraphicsState()
     ns_unfocus(f)
     draw_phys_cursor_glyph(w, glyph_row, DRAW_CURSOR())
     ns_focus(f, &r, 1)
   case HOLLOW_BOX_CURSOR():
-    /* This works like it does in PostScript, not X Windows.  */
-    NSBezierPath.stroke(NSInsetRect(r, 0.5, 0.5))
-    ctx?.restoreGraphicsState()
+    feEmitQuad(f, kind: 2, rect: r, color: cursorCol, p0: 1.0)
   case HBAR_CURSOR(), BAR_CURSOR():
-    NSRectFill(r)
-    ctx?.restoreGraphicsState()
+    feEmitQuad(f, kind: 3, rect: r, color: cursorCol)
   default:
-    // C's switch covers every `enum text_cursor_kinds`; Swift needs the arm for an `Int32` value.
     break
   }
 
   ns_unfocus(f)
 }
 
-/// C 3429-3449: `static void ns_draw_vertical_window_border (struct window *w, int x, int y0,
-/// int y1)` - "External (RIF): Draw a vertical line."
 fileprivate func ns_draw_vertical_window_border(_ w: UnsafeMutableRawPointer?, _ x: Int32,
                                                 _ y0: Int32, _ y1: Int32) {
   let f = XFRAME(WINDOW_FRAME(w))
   var r = NSMakeRect(CGFloat(x), CGFloat(y0), 1, CGFloat(y1 - y0))
-
-  // C 3439: `NSTRACE ("ns_draw_vertical_window_border");` - empty, as above.
-
   let face = FACE_FROM_ID_OR_NULL(f, VERTICAL_BORDER_FACE_ID())
+  let col = (face != nil) ? NSColor.colorWithUnsignedLong(face_foreground(face)) : FRAME_FOREGROUND_COLOR(f)
 
   ns_focus(f, &r, 1)
-  if face != nil {
-    NSColor.colorWithUnsignedLong(face_foreground(face)).set()
-  }
-
-  NSRectFill(r)
+  feEmitQuad(f, kind: 2, rect: r, color: col)
   ns_unfocus(f)
 }
 
-/// C 3452-3508: `static void ns_draw_window_divider (struct window *w, int x0, int x1, int y0,
-/// int y1)` - "External (RIF): Draw a window divider."
 fileprivate func ns_draw_window_divider(_ w: UnsafeMutableRawPointer?, _ x0: Int32, _ x1: Int32,
                                         _ y0: Int32, _ y1: Int32) {
   let f = XFRAME(WINDOW_FRAME(w))
@@ -4280,35 +4217,24 @@ fileprivate func ns_draw_window_divider(_ w: UnsafeMutableRawPointer?, _ x0: Int
                     : FRAME_FOREGROUND_PIXEL(f))
   var divider = NSMakeRect(CGFloat(x0), CGFloat(y0), CGFloat(x1 - x0), CGFloat(y1 - y0))
 
-  // C 3473: `NSTRACE ("ns_draw_window_divider");` - empty, as above.
-
   ns_focus(f, &divider, 1)
 
   if (y1 - y0 > x1 - x0) && (x1 - x0 >= 3) {
-    /* A vertical divider, at least three pixels wide: Draw first and
-       last pixels differently.  */
-    NSColor.colorWithUnsignedLong(color_first).set()
-    NSRectFill(NSMakeRect(CGFloat(x0), CGFloat(y0), 1, CGFloat(y1 - y0)))
-    NSColor.colorWithUnsignedLong(color).set()
-    NSRectFill(NSMakeRect(CGFloat(x0 + 1), CGFloat(y0), CGFloat(x1 - x0 - 2),
-                          CGFloat(y1 - y0)))
-    NSColor.colorWithUnsignedLong(color_last).set()
-    NSRectFill(NSMakeRect(CGFloat(x1 - 1), CGFloat(y0), 1, CGFloat(y1 - y0)))
+    feEmitQuad(f, kind: 9, rect: NSMakeRect(CGFloat(x0), CGFloat(y0), 1, CGFloat(y1 - y0)),
+               color: NSColor.colorWithUnsignedLong(color_first))
+    feEmitQuad(f, kind: 9, rect: NSMakeRect(CGFloat(x0 + 1), CGFloat(y0), CGFloat(x1 - x0 - 2), CGFloat(y1 - y0)),
+               color: NSColor.colorWithUnsignedLong(color))
+    feEmitQuad(f, kind: 9, rect: NSMakeRect(CGFloat(x1 - 1), CGFloat(y0), 1, CGFloat(y1 - y0)),
+               color: NSColor.colorWithUnsignedLong(color_last))
   } else if (x1 - x0 > y1 - y0) && (y1 - y0 >= 3) {
-    /* A horizontal divider, at least three pixels high: Draw first and
-       last pixels differently.  */
-    NSColor.colorWithUnsignedLong(color_first).set()
-    NSRectFill(NSMakeRect(CGFloat(x0), CGFloat(y0), CGFloat(x1 - x0), 1))
-    NSColor.colorWithUnsignedLong(color).set()
-    NSRectFill(NSMakeRect(CGFloat(x0), CGFloat(y0 + 1), CGFloat(x1 - x0),
-                          CGFloat(y1 - y0 - 2)))
-    NSColor.colorWithUnsignedLong(color_last).set()
-    NSRectFill(NSMakeRect(CGFloat(x0), CGFloat(y1 - 1), CGFloat(x1 - x0), 1))
+    feEmitQuad(f, kind: 9, rect: NSMakeRect(CGFloat(x0), CGFloat(y0), CGFloat(x1 - x0), 1),
+               color: NSColor.colorWithUnsignedLong(color_first))
+    feEmitQuad(f, kind: 9, rect: NSMakeRect(CGFloat(x0), CGFloat(y0 + 1), CGFloat(x1 - x0), CGFloat(y1 - y0 - 2)),
+               color: NSColor.colorWithUnsignedLong(color))
+    feEmitQuad(f, kind: 9, rect: NSMakeRect(CGFloat(x0), CGFloat(y1 - 1), CGFloat(x1 - x0), 1),
+               color: NSColor.colorWithUnsignedLong(color_last))
   } else {
-    /* In any other case do not draw the first and last pixels
-       differently.  */
-    NSColor.colorWithUnsignedLong(color).set()
-    NSRectFill(divider)
+    feEmitQuad(f, kind: 9, rect: divider, color: NSColor.colorWithUnsignedLong(color))
   }
 
   ns_unfocus(f)
@@ -4399,66 +4325,27 @@ func glyph_string_set_underline_position(_ s: UnsafeMutableRawPointer?, _ v: Int
 /// rename), and `[[NSGraphicsContext currentContext] saveGraphicsState]` is
 /// `NSGraphicsContext.current?.saveGraphicsState()` (the optional receiver C relies on).
 fileprivate func ns_draw_underwave(_ s: UnsafeMutableRawPointer?, _ width: CGFloat,
-                                   _ x: CGFloat) {
-  let wave_height: Int32 = 3, wave_length: Int32 = 2
-  var y: Int32 = 0, dx: Int32 = 0, dy: Int32 = 0, odd: Int32 = 0, xmax: Int32 = 0
-  var a = NSPoint(), b = NSPoint()
-  var waveClip = NSRect.zero
-
-  dx = wave_length
-  dy = wave_height - 1
-  y = glyph_string_ybase(s) - wave_height + 3
-  xmax = Int32(x + width)
-
-  /* Find and set clipping rectangle */
-  waveClip = NSMakeRect(x, CGFloat(y), width, CGFloat(wave_height))
-  NSGraphicsContext.current?.saveGraphicsState()
-  NSRectClip(waveClip)
-
-  /* Draw the waves */
-  a.x = x - CGFloat(Int32(x) % dx) + 0.5
-  b.x = a.x + CGFloat(dx)
-  odd = Int32(a.x / CGFloat(dx)) % 2
-  a.y = CGFloat(y) + 0.5
-  b.y = a.y
-
-  if odd != 0 {
-    a.y += CGFloat(dy)
-  } else {
-    b.y += CGFloat(dy)
-  }
-
-  while a.x <= CGFloat(xmax) {
-    NSBezierPath.strokeLine(from: a, to: b)
-    a.x = b.x
-    a.y = b.y
-    b.x += CGFloat(dx)
-    b.y = CGFloat(y) + 0.5 + CGFloat(odd * dy)
-    odd = odd == 0 ? 1 : 0
-  }
-
-  /* Restore previous clipping rectangle(s) */
-  NSGraphicsContext.current?.restoreGraphicsState()
+                                   _ x: CGFloat, _ color: NSColor? = nil) {
+  let wave_height: Int32 = 3
+  let y = glyph_string_ybase(s) - wave_height + 3
+  let waveRect = NSMakeRect(x, CGFloat(y), width, CGFloat(wave_height))
+  feEmitQuad(glyph_string_f(s), kind: 5, rect: waveRect, color: color, p0: 4.0, p1: 1.0)
 }
 
-/// C 3598-3613: `static void ns_draw_dash (struct glyph_string *s, int width, int segment, int
-/// offset, int thickness)` - "Draw a dashed underline of thickness THICKNESS and width WIDTH
-/// onto the focused frame at a vertical offset of OFFSET from the position of the glyph string
-/// S, with each segment SEGMENT pixels in length."  C's `alloc`/`init`/`release`
-/// `NSBezierPath` is Swift's `NSBezierPath()` (ARC owns the local, so the `[path release]` is
-/// dropped), the `CGFloat pattern[2]` is a local array, and `y_center` keeps C's
-/// `s->ybase + offset + thickness / 2.0` grouping (the last term is the division C writes).
 fileprivate func ns_draw_dash(_ s: UnsafeMutableRawPointer?, _ width: Int32, _ segment: Int32,
-                              _ offset: Int32, _ thickness: Int32) {
-  let y_center = CGFloat(glyph_string_ybase(s) + offset) + CGFloat(thickness) / 2.0
-  let path = NSBezierPath()
-  let pattern: [CGFloat] = [CGFloat(segment), CGFloat(segment)]
-
-  path.setLineDash(pattern, count: 2, phase: CGFloat(glyph_string_x(s)))
-  path.lineWidth = CGFloat(thickness)
-  path.move(to: NSMakePoint(CGFloat(glyph_string_x(s)), y_center))
-  path.line(to: NSMakePoint(CGFloat(glyph_string_x(s) + width), y_center))
-  path.stroke()
+                              _ offset: Int32, _ thickness: Int32, _ color: NSColor? = nil) {
+  let f = glyph_string_f(s)
+  let xStart = glyph_string_x(s)
+  let xEnd = xStart + width
+  let yTop = CGFloat(glyph_string_ybase(s) + offset)
+  let h = CGFloat(max(1, thickness))
+  let seg = max(1, segment)
+  var pos = xStart
+  while pos < xEnd {
+    let w = min(seg, xEnd - pos)
+    feEmitQuad(f, kind: 4, rect: NSMakeRect(CGFloat(pos), yTop, CGFloat(w), h), color: color)
+    pos += seg * 2
+  }
 }
 
 /// C: `struct glyph`'s `short ascent, descent;` (src/dispextern.h 506, the two reads at
@@ -4513,27 +4400,25 @@ func font_underline_position(_ font: UnsafeMutableRawPointer?) -> Int32
 /// the port keeps the two named cases falling through into the `default` - the same statement,
 /// and the two enumerators stay entries.
 fileprivate func ns_fill_underline(_ s: UnsafeMutableRawPointer?, _ style: Int32,
-                                   _ position: Int32, _ thickness: Int32) {
+                                   _ position: Int32, _ thickness: Int32,
+                                   _ color: NSColor? = nil) {
   var segment: Int32 = 0
   var rect = NSRect.zero
 
   segment = thickness * 3
 
   switch style {
-  /* FACE_UNDERLINE_DOUBLE_LINE is treated identically to SINGLE, as
-     the second line will be filled by another invocation of this
-     function.  */
   case FACE_UNDERLINE_SINGLE(), FACE_UNDERLINE_DOUBLE_LINE():
     rect = NSMakeRect(CGFloat(glyph_string_x(s)), CGFloat(glyph_string_ybase(s) + position),
                       CGFloat(glyph_string_width(s)), CGFloat(thickness))
-    NSRectFill(rect)
+    feEmitQuad(glyph_string_f(s), kind: 4, rect: rect, color: color)
 
   case FACE_UNDERLINE_DOTS():
     segment = thickness
     fallthrough
 
   case FACE_UNDERLINE_DASHES():
-    ns_draw_dash(s, glyph_string_width(s), segment, position, thickness)
+    ns_draw_dash(s, glyph_string_width(s), segment, position, thickness, color)
 
   case FACE_NO_UNDERLINE(), FACE_UNDERLINE_WAVE():
     fallthrough
@@ -4591,25 +4476,20 @@ fileprivate func ns_draw_text_decoration(_ s: UnsafeMutableRawPointer?,
     return
   }
 
-  if glyph_string_hl(s) == DRAW_CURSOR() {
-    FRAME_BACKGROUND_COLOR(glyph_string_f(s))?.set()
-  } else {
-    defaultCol?.set()
-  }
+  let f = glyph_string_f(s)
+  let baseCol: NSColor? = (glyph_string_hl(s) == DRAW_CURSOR()) ? FRAME_BACKGROUND_COLOR(f) : defaultCol
 
   /* Do underline.  */
   if face_underline(face) != 0 {
     if face_underline(glyph_string_face(s)) == FACE_UNDERLINE_WAVE() {
-      if !face_underline_defaulted_p(face) {
-        NSColor.colorWithUnsignedLong(face_underline_color(face)).set()
-      }
-
-      ns_draw_underwave(s, width, x)
+      let waveCol = !face_underline_defaulted_p(face)
+        ? NSColor.colorWithUnsignedLong(face_underline_color(face))
+        : baseCol
+      ns_draw_underwave(s, width, x, waveCol)
     } else if face_underline(face) >= FACE_UNDERLINE_SINGLE() {
       var thickness: UInt = 0
       var position: UInt = 0
 
-      /* If the prev was underlined, match its appearance.  */
       if glyph_string_prev(s) != nil
            && (face_underline(glyph_string_face(glyph_string_prev(s))) != FACE_UNDERLINE_WAVE()
                && face_underline(glyph_string_face(glyph_string_prev(s)))
@@ -4647,11 +4527,9 @@ fileprivate func ns_draw_text_decoration(_ s: UnsafeMutableRawPointer?,
                                         glyph_string_w(s))
         use_underline_position_properties = !(NILP(val) || EQ(val, Qunbound()))
 
-        /* Use underline thickness of font, defaulting to 1.  */
         thickness = (font != nil && font_underline_thickness(font) > 0)
           ? UInt(truncatingIfNeeded: font_underline_thickness(font)) : 1
 
-        /* Determine the offset of underlining from the baseline.  */
         if underline_at_descent_line {
           position = (descent - thickness
                       - UInt(truncatingIfNeeded:
@@ -4669,7 +4547,6 @@ fileprivate func ns_draw_text_decoration(_ s: UnsafeMutableRawPointer?,
           position = max(position, minimum_offset)
         }
 
-        /* Ensure underlining is not cropped.  */
         if descent <= position {
           position = descent - 1
           thickness = 1
@@ -4681,64 +4558,42 @@ fileprivate func ns_draw_text_decoration(_ s: UnsafeMutableRawPointer?,
       glyph_string_set_underline_thickness(s, Int32(truncatingIfNeeded: thickness))
       glyph_string_set_underline_position(s, Int32(truncatingIfNeeded: position))
 
-      if !face_underline_defaulted_p(face) {
-        NSColor.colorWithUnsignedLong(face_underline_color(face)).set()
-      }
+      let ulCol = !face_underline_defaulted_p(face)
+        ? NSColor.colorWithUnsignedLong(face_underline_color(face))
+        : baseCol
 
       ns_fill_underline(s, face_underline(glyph_string_face(s)),
                         Int32(truncatingIfNeeded: position),
-                        Int32(truncatingIfNeeded: thickness))
-
-      /* Place a second underline above the first if this was
-         requested in the face specification.  */
+                        Int32(truncatingIfNeeded: thickness), ulCol)
 
       if face_underline(glyph_string_face(s)) == FACE_UNDERLINE_DOUBLE_LINE() {
-        /* Compute the position of the second underline.  */
         position = position - thickness - 1
         ns_fill_underline(s, face_underline(glyph_string_face(s)),
                           Int32(truncatingIfNeeded: position),
-                          Int32(truncatingIfNeeded: thickness))
+                          Int32(truncatingIfNeeded: thickness), ulCol)
       }
     }
   }
-  /* Do overline.  We follow other terms in using a thickness of 1
-     and ignoring overline_margin.  */
   if face_overline_p(face) {
-    var r = NSRect.zero
-    r = NSMakeRect(x, CGFloat(glyph_string_y(s)), width, 1)
-
-    if !face_overline_color_defaulted_p(face) {
-      NSColor.colorWithUnsignedLong(face_overline_color(face)).set()
-    }
-
-    NSRectFill(r)
+    let r = NSMakeRect(x, CGFloat(glyph_string_y(s)), width, 1)
+    let olCol = !face_overline_color_defaulted_p(face)
+      ? NSColor.colorWithUnsignedLong(face_overline_color(face))
+      : baseCol
+    feEmitQuad(f, kind: 4, rect: r, color: olCol)
   }
 
-  /* Do strike-through.  We follow other terms for thickness and
-     vertical position.  */
   if face_strike_through_p(face) {
-    var r = NSRect.zero
-    /* Y-coordinate and height of the glyph string's first glyph.
-       We cannot use s->y and s->height because those could be
-       larger if there are taller display elements (e.g., characters
-       displayed with a larger font) in the same glyph row.  */
     let glyph_y = glyph_string_ybase(s) - Int32(glyph_ascent(glyph_string_first_glyph(s)))
     let glyph_height = (Int32(glyph_ascent(glyph_string_first_glyph(s)))
                         + Int32(glyph_descent(glyph_string_first_glyph(s))))
-    /* Strike-through width and offset from the glyph string's
-       top edge.  */
     let h: UInt = 1
-    var dy: UInt = 0
-
-    dy = UInt(truncatingIfNeeded:
-                lrint(Double((UInt(truncatingIfNeeded: glyph_height) - h) / 2)))
-    r = NSMakeRect(x, CGFloat(glyph_y) + CGFloat(dy), width, 1)
-
-    if !face_strike_through_color_defaulted_p(face) {
-      NSColor.colorWithUnsignedLong(face_strike_through_color(face)).set()
-    }
-
-    NSRectFill(r)
+    let dy = UInt(truncatingIfNeeded:
+                    lrint(Double((UInt(truncatingIfNeeded: glyph_height) - h) / 2)))
+    let r = NSMakeRect(x, CGFloat(glyph_y) + CGFloat(dy), width, 1)
+    let stCol = !face_strike_through_color_defaulted_p(face)
+      ? NSColor.colorWithUnsignedLong(face_strike_through_color(face))
+      : baseCol
+    feEmitQuad(f, kind: 6, rect: r, color: stCol)
   }
 }
 
@@ -4756,15 +4611,16 @@ fileprivate func ns_draw_text_decoration(_ s: UnsafeMutableRawPointer?,
 /// C's by-value copy, which `var s = r` is; `[col set]` reads through the optional receiver C
 /// relies on (`col?.set ()`), as `ns_draw_text_decoration`'s `defaultCol` does.
 fileprivate func ns_draw_box(_ r: NSRect, _ hthickness: CGFloat, _ vthickness: CGFloat,
-                             _ col: NSColor?, _ left_p: Bool, _ right_p: Bool) {
+                             _ col: NSColor?, _ left_p: Bool, _ right_p: Bool,
+                             _ f: UnsafeMutableRawPointer? = nil) {
+  let targetFrame = f ?? ns_updating_frame ?? SELECTED_FRAME()
   var s = r
-  col?.set()
 
   /* top, bottom */
   s.size.height = hthickness
-  NSRectFill(s)
+  feEmitQuad(targetFrame, kind: 2, rect: s, color: col)
   s.origin.y += r.size.height - hthickness
-  NSRectFill(s)
+  feEmitQuad(targetFrame, kind: 2, rect: s, color: col)
 
   s.size.height = r.size.height
   s.origin.y = r.origin.y
@@ -4772,11 +4628,11 @@ fileprivate func ns_draw_box(_ r: NSRect, _ hthickness: CGFloat, _ vthickness: C
   /* left, right (optional) */
   s.size.width = vthickness
   if left_p {
-    NSRectFill(s)
+    feEmitQuad(targetFrame, kind: 2, rect: s, color: col)
   }
   if right_p {
     s.origin.x += r.size.width - vthickness
-    NSRectFill(s)
+    feEmitQuad(targetFrame, kind: 2, rect: s, color: col)
   }
 }
 
@@ -4892,127 +4748,54 @@ fileprivate func ns_draw_relief(_ outer: NSRect, _ hthickness: Int32, _ vthickne
                                 _ raised_p: Bool, _ top_p: Bool, _ bottom_p: Bool,
                                 _ left_p: Bool, _ right_p: Bool,
                                 _ s: UnsafeMutableRawPointer?) {
-  var inner = NSRect.zero
-  var p: NSBezierPath? = nil
-
-  // C 3884: `NSTRACE ("ns_draw_relief");` - empty at `NSTRACE_ENABLED` 0, like the rest.
-
-  /* set up colors */
+  let f = glyph_string_f(s)
   ns_setup_relief_colors(s)
 
-  /* Calculate the inner rectangle.  */
-  inner = outer
-
-  if left_p {
-    inner.origin.x += CGFloat(vthickness)
-    inner.size.width -= CGFloat(vthickness)
-  }
-
-  if right_p {
-    inner.size.width -= CGFloat(vthickness)
-  }
+  let lightCol = raised_p ? ns_output_light_relief_color(f) : ns_output_dark_relief_color(f)
+  let darkCol = raised_p ? ns_output_dark_relief_color(f) : ns_output_light_relief_color(f)
+  let vt = CGFloat(max(0, vthickness))
+  let ht = CGFloat(max(0, hthickness))
 
   if top_p {
-    inner.origin.y += CGFloat(hthickness)
-    inner.size.height -= CGFloat(hthickness)
+    feEmitQuad(f, kind: 10, rect: NSMakeRect(outer.minX, outer.minY, outer.width, ht), color: lightCol)
   }
-
+  if left_p {
+    feEmitQuad(f, kind: 10, rect: NSMakeRect(outer.minX, outer.minY, vt, outer.height), color: lightCol)
+  }
   if bottom_p {
-    inner.size.height -= CGFloat(hthickness)
+    feEmitQuad(f, kind: 10, rect: NSMakeRect(outer.minX, outer.maxY - ht, outer.width, ht), color: darkCol)
+  }
+  if right_p {
+    feEmitQuad(f, kind: 10, rect: NSMakeRect(outer.maxX - vt, outer.minY, vt, outer.height), color: darkCol)
   }
 
-  // C 3910: `struct ns_output *di = FRAME_OUTPUT_DATA (s->f);` - the entries below take the frame
-  // C's macro starts from.
-
-  (raised_p ? ns_output_light_relief_color(glyph_string_f(s))
-            : ns_output_dark_relief_color(glyph_string_f(s)))?.set()
-
-  if top_p || left_p {
-    p = NSBezierPath()
-
-    p!.move(to: NSMakePoint(NSMinX(outer), NSMinY(outer)))
-    if top_p {
-      p!.line(to: NSMakePoint(NSMaxX(outer), NSMinY(outer)))
-      p!.line(to: NSMakePoint(NSMaxX(inner), NSMinY(inner)))
-    }
-    p!.line(to: NSMakePoint(NSMinX(inner), NSMinY(inner)))
-    if left_p {
-      p!.line(to: NSMakePoint(NSMinX(inner), NSMaxY(inner)))
-      p!.line(to: NSMakePoint(NSMinX(outer), NSMaxY(outer)))
-    }
-    p!.close()
-    p!.fill()
-  }
-
-  (raised_p ? ns_output_dark_relief_color(glyph_string_f(s))
-            : ns_output_light_relief_color(glyph_string_f(s)))?.set()
-
-  if bottom_p || right_p {
-    p = NSBezierPath()
-
-    p!.move(to: NSMakePoint(NSMaxX(outer), NSMaxY(outer)))
-    if right_p {
-      p!.line(to: NSMakePoint(NSMaxX(outer), NSMinY(outer)))
-      p!.line(to: NSMakePoint(NSMaxX(inner), NSMinY(inner)))
-    }
-    p!.line(to: NSMakePoint(NSMaxX(inner), NSMaxY(inner)))
-    if bottom_p {
-      p!.line(to: NSMakePoint(NSMinX(inner), NSMaxY(inner)))
-      p!.line(to: NSMakePoint(NSMinX(outer), NSMaxY(outer)))
-    }
-    p!.close()
-    p!.fill()
-  }
-
-  /* If one of h/vthickness are more than 1, draw the outermost line
-     on the respective sides in the black relief color.  */
-
-  if p != nil {
-    p!.removeAllPoints()
-  } else {
-    p = NSBezierPath()
-  }
-
+  let borderCol = ns_output_dark_relief_color(f)
   if hthickness > 1 && top_p {
-    p!.move(to: NSMakePoint(NSMinX(outer), NSMinY(outer) + 0.5))
-    p!.line(to: NSMakePoint(NSMaxX(outer), NSMinY(outer) + 0.5))
+    feEmitQuad(f, kind: 10, rect: NSMakeRect(outer.minX, outer.minY, outer.width, 1), color: borderCol)
   }
-
   if hthickness > 1 && bottom_p {
-    p!.move(to: NSMakePoint(NSMinX(outer), NSMaxY(outer) - 0.5))
-    p!.line(to: NSMakePoint(NSMaxX(outer), NSMaxY(outer) - 0.5))
+    feEmitQuad(f, kind: 10, rect: NSMakeRect(outer.minX, outer.maxY - 1, outer.width, 1), color: borderCol)
   }
-
   if vthickness > 1 && left_p {
-    p!.move(to: NSMakePoint(NSMinX(outer) + 0.5, NSMinY(outer) + 0.5))
-    p!.line(to: NSMakePoint(NSMinX(outer) + 0.5, NSMaxY(outer) - 0.5))
+    feEmitQuad(f, kind: 10, rect: NSMakeRect(outer.minX, outer.minY, 1, outer.height), color: borderCol)
   }
-
-  if vthickness > 1 && left_p {
-    p!.move(to: NSMakePoint(NSMinX(outer) + 0.5, NSMinY(outer) + 0.5))
-    p!.line(to: NSMakePoint(NSMinX(outer) + 0.5, NSMaxY(outer) - 0.5))
+  if vthickness > 1 && right_p {
+    feEmitQuad(f, kind: 10, rect: NSMakeRect(outer.maxX - 1, outer.minY, 1, outer.height), color: borderCol)
   }
-
-  ns_output_dark_relief_color(glyph_string_f(s))?.set()
-  p!.stroke()
 
   if vthickness > 1 && hthickness > 1 {
-    FRAME_BACKGROUND_COLOR(glyph_string_f(s))?.set()
-
+    let cornerCol = FRAME_BACKGROUND_COLOR(f)
     if left_p && top_p {
-      NSBezierPath.fill(NSMakeRect(NSMinX(outer), NSMinY(outer), 1, 1))
+      feEmitQuad(f, kind: 0, rect: NSMakeRect(outer.minX, outer.minY, 1, 1), color: cornerCol)
     }
-
     if right_p && top_p {
-      NSBezierPath.fill(NSMakeRect(NSMaxX(outer) - 1, NSMinY(outer), 1, 1))
+      feEmitQuad(f, kind: 0, rect: NSMakeRect(outer.maxX - 1, outer.minY, 1, 1), color: cornerCol)
     }
-
     if right_p && bottom_p {
-      NSBezierPath.fill(NSMakeRect(NSMaxX(outer) - 1, NSMaxY(outer) - 1, 1, 1))
+      feEmitQuad(f, kind: 0, rect: NSMakeRect(outer.maxX - 1, outer.maxY - 1, 1, 1), color: cornerCol)
     }
-
     if left_p && bottom_p {
-      NSBezierPath.fill(NSMakeRect(NSMinX(outer), NSMaxY(outer) - 1, 1, 1))
+      feEmitQuad(f, kind: 0, rect: NSMakeRect(outer.minX, outer.maxY - 1, 1, 1), color: cornerCol)
     }
   }
 }
@@ -5239,71 +5022,39 @@ func EmacsImage_stippleMask(_ img: AnyObject?) -> CGImage?
 fileprivate func ns_maybe_dumpglyphs_background(_ s: UnsafeMutableRawPointer?,
                                                _ force_p: Bool) {
   let face = glyph_string_face(s)
-  var r = NSRect.zero
-
-  // C 4101: `NSTRACE ("ns_maybe_dumpglyphs_background");` - empty at `NSTRACE_ENABLED` 0.
+  let f = glyph_string_f(s)
 
   if !glyph_string_background_filled_p(s) {
     let box_line_width = max(face_box_horizontal_line_width(face), 0)
 
     if glyph_string_stippled_p(s) {
-      /* On cocoa emacs the stipple is stored as a mask CGImage.
-         First we want to clear the background with the bg color.  */
-      NSColor.colorWithUnsignedLong(face_background(face)).set()
-      r = NSMakeRect(CGFloat(glyph_string_x(s)), CGFloat(glyph_string_y(s) + box_line_width),
-                     CGFloat(glyph_string_background_width(s)),
-                     CGFloat(glyph_string_height(s) - 2 * box_line_width))
-      NSRectFill(r)
+      let r = NSMakeRect(CGFloat(glyph_string_x(s)), CGFloat(glyph_string_y(s) + box_line_width),
+                         CGFloat(glyph_string_background_width(s)),
+                         CGFloat(glyph_string_height(s) - 2 * box_line_width))
+      feEmitQuad(f, kind: 0, rect: r, color: NSColor.colorWithUnsignedLong(face_background(face)))
       glyph_string_set_background_filled_p(s, true)
-      let mask = EmacsImage_stippleMask(
-        ns_display_info_bitmaps_img(FRAME_DISPLAY_INFO(glyph_string_f(s)),
-                                    face_stipple(face) - 1))
-
-      /* This part could possibly be improved, the author is
-         unfamiliar with NS/CoreGraphics and isn't sure if it's
-         possible to do this with NSImage */
-      let ctx = NSGraphicsContext.current
-      ctx?.saveGraphicsState()
-      /* Checkpoint the graphics state and then focus in on the area
-         we're going to fill */
-      let context = ctx?.cgContext
-      CGContextClipToRect(context, r)
-      CGContextScaleCTM(context, 1, -1)
-
-      /* Stamp the foreground color using the stipple mask */
-      NSColor.colorWithUnsignedLong(face_foreground(face)).set()
-      let imageSize = CGRect(x: 0, y: 0, width: CGFloat(CGImageGetWidth(mask)),
-                             height: CGFloat(CGImageGetHeight(mask)))
-      CGContextDrawTiledImage(context, imageSize, mask)
-
-      NSGraphicsContext.current?.restoreGraphicsState()
-
     } else if FONT_HEIGHT(glyph_string_font(s)) < glyph_string_height(s) - 2 * box_line_width
-                /* When xdisp.c ignores FONT_HEIGHT, we cannot trust font
-                   dimensions, since the actual glyphs might be much
-                   smaller.  So in that case we always clear the
-                   rectangle with background color.  */
                 || FONT_TOO_HIGH(glyph_string_font(s))
                 || glyph_string_font_not_found_p(s)
                 || glyph_string_extends_to_end_of_line_p(s)
                 || force_p {
+      let bgCol: NSColor?
       if glyph_string_hl(s) != DRAW_CURSOR() {
-        let bg: NSColor? = NS_FACE_BACKGROUND(face) != 0
+        bgCol = NS_FACE_BACKGROUND(face) != 0
           ? NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(face))
-          : FRAME_BACKGROUND_COLOR(glyph_string_f(s))
-        bg?.set()
+          : FRAME_BACKGROUND_COLOR(f)
       } else if face != nil
                   && (NS_FACE_BACKGROUND(face)
-                      == (FRAME_CURSOR_COLOR(glyph_string_f(s))?.unsignedLong() ?? 0)) {
-        NSColor.colorWithUnsignedLong(NS_FACE_FOREGROUND(face)).set()
+                      == (FRAME_CURSOR_COLOR(f)?.unsignedLong() ?? 0)) {
+        bgCol = NSColor.colorWithUnsignedLong(NS_FACE_FOREGROUND(face))
       } else {
-        FRAME_CURSOR_COLOR(glyph_string_f(s))?.set()
+        bgCol = FRAME_CURSOR_COLOR(f)
       }
 
-      r = NSMakeRect(CGFloat(glyph_string_x(s)), CGFloat(glyph_string_y(s) + box_line_width),
-                     CGFloat(glyph_string_background_width(s)),
-                     CGFloat(glyph_string_height(s) - 2 * box_line_width))
-      NSRectFill(r)
+      let r = NSMakeRect(CGFloat(glyph_string_x(s)), CGFloat(glyph_string_y(s) + box_line_width),
+                         CGFloat(glyph_string_background_width(s)),
+                         CGFloat(glyph_string_height(s) - 2 * box_line_width))
+      feEmitQuad(f, kind: (glyph_string_hl(s) == DRAW_CURSOR()) ? 3 : 0, rect: r, color: bgCol)
       glyph_string_set_background_filled_p(s, true)
     }
   }
@@ -5637,6 +5388,8 @@ fileprivate func ns_draw_image_relief(_ s: UnsafeMutableRawPointer?) {
 ///   `Bool` round 18 established, and its `int thickness` arguments convert as
 ///   `CGFloat`.
 fileprivate func ns_dumpglyphs_image(_ s: UnsafeMutableRawPointer?, _ r: NSRect) {
+  _ = r
+  let f = glyph_string_f(s)
   let img = image_pixmap(glyph_string_img(s))
   let box_line_vwidth = max(face_box_horizontal_line_width(glyph_string_face(s)), 0)
   var x = glyph_string_x(s)
@@ -5647,8 +5400,6 @@ fileprivate func ns_dumpglyphs_image(_ s: UnsafeMutableRawPointer?, _ r: NSRect)
   let face = glyph_string_face(s)
   var tdCol: NSColor? = nil
 
-  // C 4280: `NSTRACE ("ns_dumpglyphs_image");` - empty at `NSTRACE_ENABLED` 0, like the rest.
-
   if face_box(face) != FACE_NO_BOX()
        && glyph_left_box_line_p(glyph_string_first_glyph(s))
        && glyph_string_slice_x(s) == 0 {
@@ -5658,17 +5409,11 @@ fileprivate func ns_dumpglyphs_image(_ s: UnsafeMutableRawPointer?, _ r: NSRect)
   bg_x = x
   bg_y = glyph_string_slice_y(s) == 0 ? glyph_string_y(s) : glyph_string_y(s) + box_line_vwidth
   bg_height = glyph_string_height(s)
-  /* other terms have this, but was causing problems w/tabbar mode */
-  /* - 2 * box_line_vwidth; */
 
   if glyph_string_slice_x(s) == 0 { x += image_hmargin(glyph_string_img(s)) }
   if glyph_string_slice_y(s) == 0 { y += image_vmargin(glyph_string_img(s)) }
 
-  /* Draw BG: if we need larger area than image itself cleared, do that,
-     otherwise, since we composite the image under NS (instead of mucking
-     with its background color), we must clear just the image area.  */
-
-  NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(face)).set()
+  let bgCol = NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(face))
 
   if bg_height > glyph_string_slice_height(s)
        || image_hmargin(glyph_string_img(s)) != 0
@@ -5684,85 +5429,35 @@ fileprivate func ns_dumpglyphs_image(_ s: UnsafeMutableRawPointer?, _ r: NSRect)
                     CGFloat(glyph_string_slice_height(s)))
   }
 
-  NSRectFill(br)
+  feEmitQuad(f, kind: 0, rect: br, color: bgCol)
 
-  /* Draw the image... do we need to draw placeholder if img == nil?  */
-  if img != nil {
-    /* The idea here is that the clipped area is set in the normal
-       view coordinate system, then we transform the coordinate
-       system so that when we draw the image it is rotated, resized
-       or whatever as required.  This is kind of backwards, but
-       there's no way to apply the transform to the image without
-       creating a whole new bitmap.  */
+  if let img {
     let dr = NSMakeRect(CGFloat(x), CGFloat(y), CGFloat(glyph_string_slice_width(s)),
                         CGFloat(glyph_string_slice_height(s)))
-    let ir = NSMakeRect(0, 0, EmacsImage_size(img).width, EmacsImage_size(img).height)
-
-    let setOrigin = NSAffineTransform()
-
-    NSGraphicsContext.current?.saveGraphicsState()
-
-    /* Because of the transforms it's difficult to work out what
-       portion of the original, untransformed, image will be drawn,
-       so the clipping area will ensure we draw only the correct
-       bit.  */
-    NSRectClip(dr)
-
-    setOrigin.translateX(by: CGFloat(x - glyph_string_slice_x(s)),
-                         yBy: CGFloat(y - glyph_string_slice_y(s)))
-    setOrigin.concat()
-
-    let doTransform = NSAffineTransform()
-
-    /* ImageMagick images don't have transforms.  */
-    if let transform = EmacsImage_transform(img) {
-      doTransform.append(transform as AffineTransform)
-    }
-
-    doTransform.concat()
-
-    /* Smoothing is the default, so if we don't want smoothing we
-       have to turn it off.  */
-    if !EmacsImage_smoothing(img) {
-      NSGraphicsContext.current?.imageInterpolation = .none
-    }
-
-    EmacsImage_drawInRect(img, ir, ir, NSCompositingOperation.sourceOver, 1.0, true, nil)
-
-    /* Apparently image interpolation is not reset with
-       restoreGraphicsState, so we have to manually reset it.  */
-    if !EmacsImage_smoothing(img) {
-      NSGraphicsContext.current?.imageInterpolation = .default
-    }
-
-    NSGraphicsContext.current?.restoreGraphicsState()
+    let imgPtr = Unmanaged.passUnretained(img as AnyObject).toOpaque()
+    let rid = fe_metal_register_image(imgPtr)
+    feEmitQuad(f, kind: 7, rect: dr, color: nil, resourceId: rid)
   }
 
   if glyph_string_hl(s) == DRAW_CURSOR() {
-    FRAME_CURSOR_COLOR(glyph_string_f(s))?.set()
     tdCol = NSColor.colorWithUnsignedLong(NS_FACE_BACKGROUND(face))
   } else {
     tdCol = NSColor.colorWithUnsignedLong(NS_FACE_FOREGROUND(face))
   }
 
-  /* Draw underline, overline, strike-through.  */
   ns_draw_text_decoration(s, face, tdCol, br.size.width, br.origin.x)
 
-  /* If we must draw a relief around the image, do it.  */
   if image_relief(glyph_string_img(s)) != 0
        || glyph_string_hl(s) == DRAW_IMAGE_RAISED()
        || glyph_string_hl(s) == DRAW_IMAGE_SUNKEN() {
     ns_draw_image_relief(s)
   }
 
-  /* If there is no mask, the background won't be seen, so draw a
-     rectangle on the image for the cursor.  Do this for all images,
-     getting transparency right is not reliable.  */
   if glyph_string_hl(s) == DRAW_CURSOR() {
     var thickness = abs(image_relief(glyph_string_img(s)))
     if thickness == 0 { thickness = 1 }
     ns_draw_box(br, CGFloat(thickness), CGFloat(thickness),
-                FRAME_CURSOR_COLOR(glyph_string_f(s)), true, true)
+                FRAME_CURSOR_COLOR(f), true, true, f)
   }
 }
 
@@ -5882,14 +5577,13 @@ fileprivate func ns_draw_stretch_glyph_string(_ s: UnsafeMutableRawPointer?) {
       x -= width
     }
 
-    if glyph_string_hl(s) == DRAW_CURSOR() {
-      FRAME_CURSOR_COLOR(glyph_string_f(s))?.set()
-    } else {
-      NSColor.colorWithUnsignedLong(face_foreground(glyph_string_face(s))).set()
-    }
-
-    NSRectFill(NSMakeRect(CGFloat(x), CGFloat(glyph_string_y(s)), CGFloat(width),
-                          CGFloat(glyph_string_height(s))))
+    let cursorFill: NSColor? = (glyph_string_hl(s) == DRAW_CURSOR())
+      ? FRAME_CURSOR_COLOR(glyph_string_f(s))
+      : NSColor.colorWithUnsignedLong(face_foreground(glyph_string_face(s)))
+    feEmitQuad(glyph_string_f(s), kind: 3,
+               rect: NSMakeRect(CGFloat(x), CGFloat(glyph_string_y(s)), CGFloat(width),
+                                CGFloat(glyph_string_height(s))),
+               color: cursorFill)
 
     /* Clear rest using the GC of the original non-cursor face.  */
     if width < background_width {
@@ -5903,6 +5597,7 @@ fileprivate func ns_draw_stretch_glyph_string(_ s: UnsafeMutableRawPointer?) {
         x = glyph_string_x(s)
       }
 
+      let restColor: NSColor
       if glyph_row_mouse_face_p(glyph_string_row(s))
            && cursor_in_mouse_face_p(glyph_string_w(s)) {
         face = FACE_FROM_ID_OR_NULL(glyph_string_f(s),
@@ -5914,19 +5609,19 @@ fileprivate func ns_draw_stretch_glyph_string(_ s: UnsafeMutableRawPointer?) {
         }
         prepare_face_for_display(glyph_string_f(s), face)
 
-        NSColor.colorWithUnsignedLong(face_background(face)).set()
+        restColor = NSColor.colorWithUnsignedLong(face_background(face))
       } else {
-        NSColor.colorWithUnsignedLong(face_background(glyph_string_face(s))).set()
+        restColor = NSColor.colorWithUnsignedLong(face_background(glyph_string_face(s)))
       }
-      NSRectFill(NSMakeRect(CGFloat(x), CGFloat(y), CGFloat(w), CGFloat(h)))
+      feEmitQuad(glyph_string_f(s), kind: 0,
+                 rect: NSMakeRect(CGFloat(x), CGFloat(y), CGFloat(w), CGFloat(h)),
+                 color: restColor)
     }
   } else if !glyph_string_background_filled_p(s) {
     var background_width = glyph_string_background_width(s)
     var x = glyph_string_x(s)
     let text_left_x = window_box_left(glyph_string_w(s), TEXT_AREA())
 
-    /* Don't draw into left fringe or scrollbar area except for
-       header line and mode line.  */
     if glyph_string_area(s) == TEXT_AREA()
          && x < text_left_x && !glyph_row_mode_line_p(glyph_string_row(s)) {
       background_width -= text_left_x - x
@@ -5938,47 +5633,13 @@ fileprivate func ns_draw_stretch_glyph_string(_ s: UnsafeMutableRawPointer?) {
     }
 
     if background_width > 0 {
-      let dpyinfo = FRAME_DISPLAY_INFO(glyph_string_f(s))
-      if glyph_string_hl(s) == DRAW_CURSOR() {
-        FRAME_CURSOR_COLOR(glyph_string_f(s))?.set()
-      } else if glyph_string_stippled_p(s) {
-        /* On cocoa emacs the stipple is stored as a mask CGImage.
-           First we want to clear the background with the bg color.  */
-        NSColor.colorWithUnsignedLong(face_background(glyph_string_face(s))).set()
-        NSRectFill(NSMakeRect(CGFloat(x), CGFloat(glyph_string_y(s)),
-                              CGFloat(background_width), CGFloat(glyph_string_height(s))))
-
-        /* This part could possibly be improved, the author is unfamiliar with
-           NS/CoreGraphics and isn't sure if it's possible to do this with NSImage.  */
-        let mask = EmacsImage_stippleMask(
-          ns_display_info_bitmaps_img(dpyinfo, face_stipple(glyph_string_face(s)) - 1))
-        let bounds = CGRect(x: CGFloat(glyph_string_x(s)), y: CGFloat(glyph_string_y(s)),
-                            width: CGFloat(glyph_string_background_width(s)),
-                            height: CGFloat(glyph_string_height(s)))
-
-        /* Checkpoint the graphics state and then focus in on the
-           area we're going to fill.  */
-        let ctx = NSGraphicsContext.current
-        ctx?.saveGraphicsState()
-        let context = ctx?.cgContext
-        CGContextClipToRect(context, bounds)
-        CGContextScaleCTM(context, 1, -1)
-
-        /* Stamp the foreground color using the stipple mask.  */
-        NSColor.colorWithUnsignedLong(face_foreground(glyph_string_face(s))).set()
-        let imageSize = CGRect(x: 0, y: 0, width: CGFloat(CGImageGetWidth(mask)),
-                               height: CGFloat(CGImageGetHeight(mask)))
-        CGContextDrawTiledImage(context, imageSize, mask)
-
-        NSGraphicsContext.current?.restoreGraphicsState()
-        // C 4523: the `#else` arm's `[[dpyinfo->bitmaps[…].img stippleMask] set];` is the
-        // GNUstep text behind `#ifdef NS_IMPL_COCOA` - recorded, not transcribed.
-      } else {
-        NSColor.colorWithUnsignedLong(face_background(glyph_string_face(s))).set()
-      }
-
-      NSRectFill(NSMakeRect(CGFloat(x), CGFloat(glyph_string_y(s)),
-                            CGFloat(background_width), CGFloat(glyph_string_height(s))))
+      let stretchCol: NSColor? = (glyph_string_hl(s) == DRAW_CURSOR())
+        ? FRAME_CURSOR_COLOR(glyph_string_f(s))
+        : NSColor.colorWithUnsignedLong(face_background(glyph_string_face(s)))
+      feEmitQuad(glyph_string_f(s), kind: (glyph_string_hl(s) == DRAW_CURSOR()) ? 3 : 0,
+                 rect: NSMakeRect(CGFloat(x), CGFloat(glyph_string_y(s)),
+                                  CGFloat(background_width), CGFloat(glyph_string_height(s))),
+                 color: stretchCol)
     }
   }
 
@@ -6659,17 +6320,15 @@ fileprivate func ns_draw_glyph_string(_ s: UnsafeMutableRawPointer?) {
                            CGFloat(glyph_string_width(s)), CGFloat(glyph_string_height(s)))
         var rc = NSRect.zero
         get_glyph_string_clip_rect(s, &rc)
-        NSGraphicsContext.current?.saveGraphicsState()
-        NSRectClip(r)
-        if n != 0 {
-          NSRectClip(rc)
-        }
+        let savedClips = feClipRects
+        let effectiveClip = (n != 0) ? r.intersection(rc) : r
+        feClipRects = effectiveClip.isNull ? [] : [effectiveClip]
         if glyph_type(glyph_string_first_glyph(prev)) == CHAR_GLYPH() {
           ns_draw_glyph_string_foreground(prev)
         } else {
           ns_draw_composite_glyph_string_foreground(prev)
         }
-        NSGraphicsContext.current?.restoreGraphicsState()
+        feClipRects = savedClips
         glyph_string_set_hl(prev, save)
       }
       prev = glyph_string_prev(prev)
@@ -6694,15 +6353,15 @@ fileprivate func ns_draw_glyph_string(_ s: UnsafeMutableRawPointer?) {
                            CGFloat(glyph_string_width(s)), CGFloat(glyph_string_height(s)))
         var rc = NSRect.zero
         get_glyph_string_clip_rect(s, &rc)
-        NSGraphicsContext.current?.saveGraphicsState()
-        NSRectClip(r)
-        NSRectClip(rc)
+        let savedClips = feClipRects
+        let effectiveClip = r.intersection(rc)
+        feClipRects = effectiveClip.isNull ? [] : [effectiveClip]
         if glyph_type(glyph_string_first_glyph(next)) == CHAR_GLYPH() {
           ns_draw_glyph_string_foreground(next)
         } else {
           ns_draw_composite_glyph_string_foreground(next)
         }
-        NSGraphicsContext.current?.restoreGraphicsState()
+        feClipRects = savedClips
         glyph_string_set_hl(next, save)
         glyph_string_set_clip_head(next, glyph_string_next(s))
       }
@@ -7614,10 +7273,8 @@ class EmacsWindow: NSWindow {
 
     let view = FRAME_NS_VIEW(f)                               // C 9886
 
-    /* If the view's layer isn't an EmacsLayer then we can't create the
-       toolbar yet.  */
-    if !(view?.layer is EmacsLayer) {                         // C 9891
-      return                                                  // C 9892
+    if view == nil {
+      return
     }
 
     // C 9897's `[NSString stringWithFormat:@"%p", f]`: `%p` with a Swift pointer is spelled through
@@ -8885,161 +8542,82 @@ class EmacsView: NSView, NSTextInputClient, NSWindowDelegate {
   /// `FRAME_DOUBLE_BUFFERED` the `ns_output_double_buffered` member read and `[l setDelegate:]`
   /// the layer's own property.
   @objc override func makeBackingLayer() -> CALayer {
-    let l = EmacsLayer(doubleBuffered: ns_output_double_buffered(emacsframe))   // C 9292-9293
-
-    /* C 9295: `[l setDelegate:(id)self];` - `CALayer`'s `delegate` is typed
-       `(any CALayerDelegate)?` in Swift and this class declares no protocol list (the class
-       box's named deferral), so the message is sent as C sends it (the `setDelegate:` reading
-       of C 9808).  */
-    _ = l.perform(#selector(setter: CALayer.delegate), with: self)   // C 9295
-
-    return l                                                    // C 9297
+    CALayer()
   }
 
-  /// C 9301-9311: `- (void)lockFocus` - one of the two deprecated `NSView` methods this class
-  /// overrides (which is why the unit's warning baseline names `lockFocus()`), and C 9305's
-  /// `getContext` is `EmacsLayer`'s own method.
   @objc override func lockFocus() {
-    // C 9303: `NSTRACE ("[EmacsView lockFocus]");` - empty.
-
-    let context = (self.layer as? EmacsLayer)?.getContext()      // C 9305
-
-    NSGraphicsContext.current = NSGraphicsContext(cgContext: context!,
-                                                  flipped: true)  // C 9307-9310
+    // Metal 4 CAMetalLayer renders asynchronously via FemacsMetalSurfaceHost.
   }
 
-  /// C 9314-9320: `- (void)unlockFocus`.
   @objc override func unlockFocus() {
-    // C 9316: `NSTRACE ("[EmacsView unlockFocus]");` - empty.
-
-    NSGraphicsContext.current = nil                              // C 9318
-    self.needsDisplay = true                                     // C 9319
+    if let emacsframe {
+      fe_metal_request_present(feFrameId(emacsframe))
+    }
   }
 
-  /// C 9323-9336: `- (void)windowDidChangeBackingProperties: (NSNotification *)notification` -
-  /// "Update the drawing buffer when the backing properties change."  C's `[notification object]`
-  /// is the notification's own object (an `NSWindow` in AppKit's contract), its `backingScaleFactor`
-  /// and `colorSpace` the window's properties, and C 9334/9335's two calls are `ns_clear_frame`
-  /// (this unit's own) and the `expose_frame` entry.
   @objc func windowDidChangeBackingProperties(_ notification: Notification) {
-    // C 9326: `NSTRACE ("EmacsView windowDidChangeBackingProperties:]");` - empty.
-
-    let frame = self.frame                                       // C 9328
-    let layer = self.layer as? EmacsLayer                        // C 9329
-
-    layer?.contentsScale = (notification.object as? NSWindow)?.backingScaleFactor ?? 0   // C 9331
-    layer?.setColorSpace(
-      (notification.object as? NSWindow)?.colorSpace?.cgColorSpace)     // C 9332
-
-    ns_clear_frame(emacsframe)                                   // C 9334
+    _ = notification
+    let frame = self.frame
+    fe_metal_update_backing_size(feFrameId(emacsframe))
+    ns_clear_frame(emacsframe)
     expose_frame(emacsframe, 0, 0,
-                 Int32(frame.width), Int32(frame.height))        // C 9335
+                 Int32(frame.width), Int32(frame.height))
   }
 
-  /// C 9340-9396: `- (void)copyRect:(NSRect)srcRect to:(NSPoint)dest`.  C mutates both parameters,
-  /// so the port shadows them; C 9359's `NS_IMPL_COCOA && MIN_REQUIRED >= 101400` arm is this
-  /// target's, whose `CGContextFlush`/`CGBitmapContextGet*` are the SDK's own renames
-  /// (`CGContext.flush ()` and the context's `data`/`bytesPerRow`/`bitsPerPixel` properties - the
-  /// C 11224 reading); `NSIntersectsRect` is the rect's `intersects`; and C 9387-9395's `#else` arm
-  /// (`hide_bell` + `ns_focus`/`scrollRect`/`ns_unfocus`) is **dead** on this target - `hide_bell`
-  /// being one of the six names the coverage gate still counts as unported (round 49's record).
-  /// This is the method round 8's deferred entry waited for.
   @objc func copyRect(_ srcRect: NSRect, to dest: NSPoint) {
-    var srcRect = srcRect                                       // C 9352-9353 mutate it
-    var dest = dest                                             // C 9351 mutates it
+    var srcRect = srcRect
+    var dest = dest
 
-    // C 9342-9344: the three `NSTRACE*` calls - empty at `NSTRACE_ENABLED` 0.
-
-    /* C 9346-9347: "If the destination is off the top of the pixel buffer, fix the source and
-       destination to copy only to y = 0."  */
-    if dest.y < 0 {                                             // C 9348
-      let d = dest.y                                            // C 9350
-      dest.y = 0                                                // C 9351
-      srcRect.origin.y -= d                                     // C 9352
-      srcRect.size.height += d                                  // C 9353
+    if dest.y < 0 {
+      let d = dest.y
+      dest.y = 0
+      srcRect.origin.y -= d
+      srcRect.size.height += d
     }
 
-    let dstRect = NSRect(x: dest.x, y: dest.y,                  // C 9356-9357
-                         width: srcRect.width, height: srcRect.height)
-
-    let context = (self.layer as? EmacsLayer)!.getContext()!    // C 9360
-    context.flush()                                             // C 9361 (`CGContextFlush`)
-
-    let scale = self.window!.backingScaleFactor                  // C 9363
-    let bpp = context.bitsPerPixel / 8                           // C 9364
-    let pixels = context.data!                                   // C 9365
-    let rowSize = context.bytesPerRow                            // C 9366
-    let srcRowSize = Int(srcRect.width * scale) * bpp            // C 9367
-    let srcPixels = pixels
-      + Int((srcRect.minY * scale) * CGFloat(rowSize)
-            + srcRect.minX * scale * CGFloat(bpp))               // C 9368-9370
-    let dstPixels = pixels
-      + Int((dest.y * scale) * CGFloat(rowSize)
-            + dest.x * scale * CGFloat(bpp))                     // C 9371-9373
-
-    if srcRect.intersects(dstRect)
-         && srcRect.minY < dstRect.minY {                        // C 9375-9376
-      var y = Int(srcRect.height * scale) - 1                    // C 9377
-      while y >= 0 {
-        memmove(dstPixels + y * rowSize, srcPixels + y * rowSize, srcRowSize)   // C 9378-9380
-        y -= 1
-      }
-    } else {
-      var y = 0                                                  // C 9382
-      while y < Int(srcRect.height * scale) {
-        memmove(dstPixels + y * rowSize, srcPixels + y * rowSize, srcRowSize)   // C 9383-9385
-        y += 1
-      }
+    if srcRect.width > 0 && srcRect.height > 0 {
+      fe_render_scroll_area(feFrameId(emacsframe),
+                            Float(srcRect.origin.x), Float(srcRect.origin.y),
+                            Float(srcRect.width), Float(srcRect.height),
+                            Float(dest.x), Float(dest.y))
     }
-    /* C 9387-9395: the dead `#else` arm (see the note above).  */
   }
 
   /// Guard against calling redisplay while waiting_for_input is set (bug#81619).
   private func ns_safe_redisplay() {
-    let owfi = waiting_for_input_get()                          // C 9419
-    waiting_for_input_set(false)                                // C 9420
-    block_input()                                               // C 9421
+    let owfi = waiting_for_input_get()
+    waiting_for_input_set(false)
+    block_input()
 
-    redisplay()                                                 // C 9423
+    redisplay()
 
-    unblock_input()                                             // C 9425
-    waiting_for_input_set(owfi)                                 // C 9426
+    unblock_input()
+    waiting_for_input_set(owfi)
   }
 
-  /// C 9399-9428: `- (void)layoutSublayersOfLayer: (CALayer *)layer` - the
-  /// `NS_IMPL_COCOA && MIN_REQUIRED >= 101400` arm (this target's), with C 9400-9409's comment
-  /// kept.  It is not an `override` in Swift: `CALayerDelegate`'s method is only reached through
-  /// the dynamic `setDelegate:` C 9295 sends, and this class declares no protocol list yet.
-  /// `redisplaying_p`, `FRAME_GARBAGED_P`, `waiting_for_input` and `redisplay` are this round's
-  /// entries.
   @objc func layoutSublayers(of layer: CALayer) {
+    _ = layer
     if !redisplaying_p() && frame_garbaged_p(emacsframe)
-       && (self.window?.inLiveResize ?? false) {               // C 9412
-      ns_safe_redisplay()                                       // C 9423
+       && (self.window?.inLiveResize ?? false) {
+      ns_safe_redisplay()
     }
   }
 
-  /// C 9431-9446: `- (void)drawRect: (NSRect)rect`.  C 9436's
-  /// `!emacsframe || !emacsframe->output_data.ns` guard reads as the two tests (the
-  /// `frame_output_data_ns` member entry), the four `NSMin*`/`NSWidth`/`NSHeight` are the rect's
-  /// accessors with C's implicit `int` conversions written out, and C 9442's call is this unit's
-  /// own `ns_clear_frame_area`.
   @objc override func draw(_ rect: NSRect) {
-    // C 9433-9434: the `NSTRACE` call - empty.
-
-    if emacsframe == nil || frame_output_data_ns(emacsframe) == nil {   // C 9436
-      return                                                    // C 9437
+    if emacsframe == nil || frame_output_data_ns(emacsframe) == nil {
+      return
     }
 
-    let x = Int32(rect.minX)                                    // C 9439
+    let x = Int32(rect.minX)
     let y = Int32(rect.minY)
-    let width = Int32(rect.width)                               // C 9440
+    let width = Int32(rect.width)
     let height = Int32(rect.height)
 
-    ns_clear_frame_area(emacsframe, x, y, width, height)        // C 9442
-    block_input()                                               // C 9443
-    expose_frame(emacsframe, x, y, width, height)               // C 9444
-    unblock_input()                                             // C 9445
+    ns_clear_frame_area(emacsframe, x, y, width, height)
+    block_input()
+    expose_frame(emacsframe, x, y, width, height)
+    unblock_input()
+    fe_metal_request_present(feFrameId(emacsframe))
   }
 
   /// C 9452-9465: `-(NSDragOperation) draggingEntered: (id <NSDraggingInfo>) sender`.  C's
@@ -9991,12 +9569,22 @@ class EmacsView: NSView, NSTextInputClient, NSWindowDelegate {
     return frameSize                                           // C 8352
   }
 
+  @objc override func viewWillStartLiveResize() {
+    super.viewWillStartLiveResize()
+    if let emacsframe {
+      fe_metal_set_live_resize(feFrameId(emacsframe), true)
+    }
+  }
+
   /// C 8356-8370: `- (void)viewDidEndLiveResize`, the whole `NS_IMPL_COCOA` arm.
   @objc override func viewDidEndLiveResize() {
     // C 8359: `NSTRACE ("[EmacsView viewDidEndLiveResize]");` - empty.
 
     super.viewDidEndLiveResize()                               // C 8361
     ns_input_trace("viewDidEndLiveResize", view: self)
+    if let emacsframe {
+      fe_metal_set_live_resize(feFrameId(emacsframe), false)
+    }
     if old_title != nil {                                      // C 8362
       /* C 8364: `[[self window] setTitle: [NSString stringWithUTF8String: old_title]];`  */
       self.window!.title = (NSString(utf8String: old_title!) as String?) ?? ""
@@ -10032,6 +9620,7 @@ class EmacsView: NSView, NSTextInputClient, NSWindowDelegate {
        contentView).  We need to do this as sometimes the view's frame isn't resized correctly,
        or can end up with the wrong origin."  */
     self.frame = frame                                          // C 8395
+    fe_metal_update_backing_size(feFrameId(emacsframe))
     change_frame_size(emacsframe, width, height, false, true, false)   // C 8396
 
     SET_FRAME_GARBAGED(emacsframe)                              // C 8398
@@ -10105,9 +9694,7 @@ class EmacsView: NSView, NSTextInputClient, NSWindowDelegate {
 
     owningWindow = EmacsWindow_initWithEmacsFrame_impl(f) as? NSWindow // C 8615
 
-    /* C 8617-8618: "Now the NSWindow has been created, we can finish up configuring the layer."  */
-    (self.layer as? EmacsLayer)?.setColorSpace(self.window?.colorSpace?.cgColorSpace)  // C 8619-8620
-    (self.layer as? EmacsLayer)?.contentsScale = self.window!.backingScaleFactor       // C 8621-8622
+    fe_metal_attach_view(feFrameId(f), Unmanaged.passUnretained(self).toOpaque())
 
     if ns_drag_types != nil {                                 // C 8627
       /* C 8628: C passes the `NSArray *ns_drag_types`; Swift's `registerForDraggedTypes` takes
@@ -10687,32 +10274,38 @@ class EmacsView: NSView, NSTextInputClient, NSWindowDelegate {
   @objc(firstRectForCharacterRange:)
   func firstRectForCharacterRange(_ theRange: NSRange) -> NSRect {
     ns_input_trace("firstRect", "location=\(theRange.location) length=\(theRange.length)", view: self)
-    var rect: NSRect = .zero                          // C 7653
-    var pt: NSPoint = .zero                           // C 7654
-    let win: UnsafeMutableRawPointer?                 // C 7655
+    var cached = FeImeCandidateRect()
+    if let emacsframe, fe_render_ime_cursor_rect(feFrameId(emacsframe), &cached), cached.valid != 0 {
+      var rect = NSRect(x: CGFloat(cached.x), y: CGFloat(cached.y + cached.h),
+                        width: max(CGFloat(theRange.length) * CGFloat(FRAME_COLUMN_WIDTH(emacsframe)), CGFloat(cached.w)),
+                        height: max(CGFloat(cached.h), CGFloat(FRAME_LINE_HEIGHT(emacsframe))))
+      rect.origin = self.convert(rect.origin, to: nil)
+      return self.window?.convertToScreen(rect) ?? .zero
+    }
 
-    // C 7657: `NSTRACE ("[EmacsView firstRectForCharacterRange:]");` - empty.
-    // C 7659-7660: `if (NS_KEYLOG) NSLog (@"firstRectForCharRange request");` - `NS_KEYLOG` is 0.
+    var rect: NSRect = .zero
+    var pt: NSPoint = .zero
+    let win: UnsafeMutableRawPointer?
 
-    if WINDOWP(echo_area_window) && ns_in_echo_area() {   // C 7662
-      win = XWINDOW(echo_area_window)                     // C 7663
+    if WINDOWP(echo_area_window) && ns_in_echo_area() {
+      win = XWINDOW(echo_area_window)
     } else {
-      win = XWINDOW(frame_selected_window(emacsframe))    // C 7665
+      win = XWINDOW(frame_selected_window(emacsframe))
     }
 
     rect.size.width = CGFloat(theRange.length)
-                      * CGFloat(FRAME_COLUMN_WIDTH(emacsframe))                          // C 7667
-    rect.size.height = CGFloat(FRAME_LINE_HEIGHT(emacsframe))                            // C 7668
-    pt.x = CGFloat(WINDOW_TEXT_TO_FRAME_PIXEL_X(win, Int32(window_phys_cursor_x(win))))  // C 7669
+                      * CGFloat(FRAME_COLUMN_WIDTH(emacsframe))
+    rect.size.height = CGFloat(FRAME_LINE_HEIGHT(emacsframe))
+    pt.x = CGFloat(WINDOW_TEXT_TO_FRAME_PIXEL_X(win, Int32(window_phys_cursor_x(win))))
     pt.y = CGFloat(WINDOW_TO_FRAME_PIXEL_Y(win, Int32(window_phys_cursor_y(win))
-                                             + FRAME_LINE_HEIGHT(emacsframe)))           // C 7670-7671
+                                             + FRAME_LINE_HEIGHT(emacsframe)))
 
-    pt = self.convert(pt, to: nil)                    // C 7673
+    pt = self.convert(pt, to: nil)
 
-    rect.origin = pt                                  // C 7680
-    rect = self.window?.convertToScreen(rect) ?? .zero   // C 7681
+    rect.origin = pt
+    rect = self.window?.convertToScreen(rect) ?? .zero
 
-    return rect                                       // C 7695
+    return rect
   }
 
   /// C 7733-7755: `- (NSRange)selectedRange` (`<NSTextInputClient>`'s required method).  Readings:
@@ -11551,6 +11144,10 @@ func FRAME_TERMINAL(_ f: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?
 /// `ns_read_socket_1` call whose value C discards.  The record's own initializer is round 3's
 /// (`input_event` at C 5121, the same nine members), and the third argument is C's `YES`.
 fileprivate func ns_flush_display(_ f: UnsafeMutableRawPointer?) {
+  let fid = feFrameId(f)
+  if fe_render_commit_frame(fid) != 0 {
+    fe_metal_request_present(fid)
+  }
   var ie = input_event(bits: 0, code: 0, modifiers: 0, x: nil, y: nil, timestamp: 0,
                        frame_or_window: nil, arg: nil, device: nil)      // C 5788
   EVENT_INIT(&ie)                                                        // C 5790
@@ -14242,299 +13839,7 @@ func syms_of_nsterm() {
 }
 
 // ==========================================================================
-// Round 61: `EmacsLayer` (C 11128-11396) - the screen-buffer class
-// ==========================================================================
-
-/// C: `@interface EmacsLayer : CALayer` (src/nsterm.h 752-759) - the five ivars, in C's order, with
-/// C's own names and types.  The class's four methods the header declares (753-760) and the six it
-/// does not (`releaseSurfaces`, `checkDimensions`, `releaseContext`, `display`, `copyContentsTo:`,
-/// all class-internal in the `.m`) are the ten below.
-///
-/// Three SDK readings this class needs, each measured (`the temporary directory` probes, removed after the readings):
-///  * C 11177's `CGColorSpaceCreateWithName (kCGColorSpaceGenericRGB)`: the SDK marks that constant
-///    `nonswift` (CoreGraphics.apinotes 1122-1124), and both spellings of it are unavailable to
-///    Swift.  Measured with a C probe: its value is the string `kCGColorSpaceGenericRGB` and
-///    `CGColorSpaceCreateWithName` of that string returns the **same** object as the constant
-///    (`a=0x1011de230 b=0x1011de230`), so the name - not a different colour space - is what is
-///    handed to Swift's `CGColorSpace (name:)` replacement.
-///  * C 11302-11303's `kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host`: the first is
-///    `CGImageAlphaInfo.premultipliedFirst`; the second is the soft-deprecated alias of
-///    `kCGImageByteOrder32Host` (`CGImage.h` 87), which `CGImage.h` 49-52 defines as the
-///    little-endian member on a little-endian host - this target - so the Swift spelling is that
-///    member's (`CGBitmapInfo.byteOrder32Little`).
-///  * C 11376/11389's `kIOSurfaceLockReadOnly` is the SDK's own `CF_OPTIONS` member, which Swift
-///    imports without the `k` prefix (`.readOnly`); C 11288/11335's plain `0` is the empty option
-///    set's raw value, and C 11296's `CGBitmapContextCreate` plus C 11314-11315's two CTM calls are
-///    the SDK's own Swift renames (`CGContext (data:…)`, `translateBy (x:y:)`, `scaleBy (x:y:)`,
-///    each measured as "has been replaced by").
-///  * C 11309/11206/11213's `CFRelease` and C 11332's `CGContextRelease`: dropped, because Swift
-///    owns what C releases by hand (the `docs/ports/macfont.md` 348 reading), and C 11331's
-///    `CGContextFlush` is the SDK's own rename `CGContext.flush ()`.  `'BGRA'` (C 11279) is a
-///    multi-character literal: measured `0x42475241`.
-final class EmacsLayer: CALayer {
-  /// C 754: `NSMutableArray *cache;`
-  var cache: NSMutableArray? = nil
-  /// C 755: `CGColorSpaceRef colorSpace;`
-  var colorSpace: CGColorSpace? = nil
-  /// C 756: `IOSurfaceRef currentSurface;`
-  var currentSurface: IOSurfaceRef? = nil
-  /// C 757: `CGContextRef context;`
-  var context: CGContext? = nil
-  /// C 758: `bool doubleBuffered;`
-  var doubleBuffered: Bool = false
-
-  /// C 11152-11167: `- (id) initWithDoubleBuffered: (bool)db`.  C's `self = [super init]` with its
-  /// `if (self) … else return nil` is Swift's non-failable initializer (the `EmacsMenu` reading: the
-  /// nil branch is `[super init]`'s failure, which Swift's own `super.init ()` does not have), C
-  /// 11161's `[[NSMutableArray arrayWithCapacity:] retain]` is ARC's strong reference, and
-  /// C 11154's `NSTRACE` is the empty macro.
-  init(doubleBuffered db: Bool) {
-    super.init()                                          // C 11156
-    setColorSpace(nil)                                    // C 11159
-    setDoubleBuffered(db)                                 // C 11160
-    cache = NSMutableArray(capacity: db ? 2 : 1)          // C 11161
-  }
-
-  /// C's `- (id) initWithCoder: (NSCoder *)coder`, inherited as-is: the port's initializer above is
-  /// a designated initializer, so Swift wants this one spelled out rather than synthesised (the
-  /// `EmacsMenu` reading of the same pair).
-  required init?(coder: NSCoder) {
-    super.init(coder: coder)
-  }
-
-  /// C 11170-11178: `- (void) setColorSpace: (CGColorSpaceRef)cs`.
-  func setColorSpace(_ cs: CGColorSpace?) {
-    /* We don't need to clear the cache because the new colorspace will
-       be used next time we create a new context.  */
-    if cs != nil {
-      colorSpace = cs                                     // C 11175
-    } else {
-      // C 11177: `CGColorSpaceCreateWithName (kCGColorSpaceGenericRGB)` - the reading above.
-      colorSpace = CGColorSpace(name: "kCGColorSpaceGenericRGB" as CFString)
-    }
-  }
-
-  /// C 11181-11187: `- (void) setDoubleBuffered: (bool)db`.
-  func setDoubleBuffered(_ db: Bool) {
-    if doubleBuffered != db { releaseSurfaces() }         // C 11183-11184
-
-    doubleBuffered = db                                   // C 11186
-  }
-
-  /// C 11190-11196: `- (void) dealloc` - Swift's `deinit` (a class cannot name `dealloc`; the
-  /// `EmacsScroller` reading).  C 11193's `[cache release]` is the strong reference's release and
-  /// C 11195's `[super dealloc]` is implicit here.
-  deinit {
-    releaseSurfaces()                                     // C 11192
-  }
-
-  /// C 11199-11217: `- (void) releaseSurfaces`.
-  func releaseSurfaces() {
-    contents = nil                                        // C 11201 (C's `[self setContents:nil]`)
-    releaseContext()                                      // C 11202
-
-    if currentSurface != nil {                            // C 11204
-      // C 11206: `CFRelease (currentSurface);` - dropped, the reading above.
-      currentSurface = nil                                // C 11207
-    }
-
-    if let c = cache {                                    // C 11210
-      for case let surface as IOSurfaceRef in c {         // C 11212-11213
-        // C 11213: `CFRelease ((IOSurfaceRef)object);` - dropped, the reading above; the array's
-        // own release below is what frees them (C 11215).
-        _ = surface
-      }
-
-      c.removeAllObjects()                                // C 11215
-    }
-  }
-
-  /// C 11220-11231: `- (BOOL) checkDimensions` - "Check whether the current bounds match the
-  /// IOSurfaces we are using.  If they do return YES, otherwise NO."  C's two `int` conversions of
-  /// a `CGFloat` expression are written out (Swift has no implicit narrowing).
-  func checkDimensions() -> Bool {
-    let width = Int(NSWidth(bounds) * contentsScale)      // C 11224
-    let height = Int(NSHeight(bounds) * contentsScale)    // C 11225
-    var s: IOSurfaceRef? = currentSurface                 // C 11226
-    if s == nil {                                         // C 11227 (C's nil-receiver send is NULL)
-      // C 11227's cast is unconditional, and Swift makes a *conditional* downcast to a CF type an
-      // error ("will always succeed"), so the nil test is written out and the cast is `as!`.
-      let first = cache?.firstObject
-      if first != nil { s = (first as! IOSurfaceRef) }
-    }
-
-    return s == nil || (IOSurfaceGetWidth(s!) == width    // C 11229
-                          && IOSurfaceGetHeight(s!) == height)   // C 11230
-  }
-
-  /// C 11234-11319: `- (CGContextRef) getContext` - "Return a CGContextRef that can be used for
-  /// drawing to the screen."  C 11239-11240's `NSTRACE_WHEN`/`NSTRACE_MSG` are the empty macros.
-  func getContext() -> CGContext? {
-    let scale = contentsScale                             // C 11237
-
-    if !checkDimensions() {                               // C 11242
-      releaseSurfaces()                                   // C 11243
-    }
-
-    if context == nil {                                   // C 11245
-      var surface: IOSurfaceRef? = nil                    // C 11247
-      let width = Int(NSWidth(bounds) * scale)            // C 11248
-      let height = Int(NSHeight(bounds) * scale)          // C 11249
-
-      if let c = cache {                                  // C 11251
-        for case let object as IOSurfaceRef in c {        // C 11251-11259
-          if !IOSurfaceIsInUse(object) {                  // C 11253
-            surface = object                              // C 11255
-            c.remove(object)                              // C 11256 (the SDK's rename of `removeObject:`)
-            break                                         // C 11257
-          }
-        }
-      }
-
-      if surface == nil && (cache?.count ?? 0) >= (doubleBuffered ? 2 : 1) {   // C 11261
-        /* Just grab the first one off the cache.  This may result
-           in tearing effects.  The alternative is to wait for one
-           of the surfaces to become free.  */
-        let first = cache?.firstObject                    // C 11266
-        if first != nil { surface = (first as! IOSurfaceRef) }
-        cache?.remove(surface!)                           // C 11267 (C's `removeObject:(id)surface`)
-      } else if surface == nil {                          // C 11269
-        let bytesPerRow = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow,
-                                                 width * 4)   // C 11271-11272
-
-        // C 11274-11279: the five properties C's dictionary literal carries, in C's order;
-        // C 11279's `'BGRA'` is the measured `0x42475241` (the reading above).
-        surface = IOSurfaceCreate(
-          [kIOSurfaceWidth: NSNumber(value: width),
-           kIOSurfaceHeight: NSNumber(value: height),
-           kIOSurfaceBytesPerRow: NSNumber(value: bytesPerRow),
-           kIOSurfaceBytesPerElement: NSNumber(value: 4),
-           kIOSurfacePixelFormat: NSNumber(value: UInt32(0x42475241))] as CFDictionary)
-      }
-
-      if surface == nil {                                 // C 11282
-        // C 11284's `%@` is `[self delegate]`'s description, and Foundation prints `(null)` for a
-        // nil one (measured with a C probe), which is the text the fallback below reproduces.
-        NSLog("Failed to create IOSurface for frame %@",
-              delegate.map { String(describing: $0) } ?? "(null)")   // C 11284
-        return nil                                        // C 11285
-      }
-
-      let lockStatus = IOSurfaceLock(surface!, IOSurfaceLockOptions(rawValue: 0), nil)   // C 11288
-      if lockStatus != kIOReturnSuccess {                 // C 11289
-        NSLog("Failed to lock surface: %x", UInt32(lockStatus))   // C 11290
-      }
-
-      copyContentsTo(surface!)                            // C 11292
-
-      currentSurface = surface                            // C 11294
-
-      // C 11296-11303: `CGBitmapContextCreate` is the SDK's own Swift rename
-      // `CGContext (data:width:height:bitsPerComponent:bytesPerRow:space:bitmapInfo:)`
-      // (measured: "has been replaced by"), with C's seven arguments in C's order.
-      context = CGContext(data: IOSurfaceGetBaseAddress(currentSurface!),
-                          width: IOSurfaceGetWidth(currentSurface!),
-                          height: IOSurfaceGetHeight(currentSurface!),
-                          bitsPerComponent: 8,
-                          bytesPerRow: IOSurfaceGetBytesPerRow(currentSurface!),
-                          space: colorSpace!,
-                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-                            | CGBitmapInfo.byteOrder32Little.rawValue)
-
-      if context == nil {                                 // C 11305
-        NSLog("Failed to create context for frame %@",
-              delegate.map { String(describing: $0) } ?? "(null)")   // C 11307
-        _ = IOSurfaceUnlock(currentSurface!, IOSurfaceLockOptions(rawValue: 0), nil)   // C 11308
-        // C 11309: `CFRelease (currentSurface);` - dropped, the reading above.
-        currentSurface = nil                              // C 11310
-        return nil                                        // C 11311
-      }
-
-      // C 11314-11315: `CGContextTranslateCTM`/`CGContextScaleCTM` are the SDK's own Swift
-      // renames `translateBy (x:y:)`/`scaleBy (x:y:)` (measured: "has been replaced by").
-      context!.translateBy(x: 0, y: CGFloat(IOSurfaceGetHeight(surface!)))   // C 11314
-      context!.scaleBy(x: scale, y: -scale)               // C 11315
-    }
-
-    return context                                        // C 11318
-  }
-
-  /// C 11322-11338: `- (void) releaseContext` - "Releases the CGGraphicsContext and unlocks the
-  /// associated IOSurface, so it will be sent to VRAM."
-  func releaseContext() {
-    if context == nil {                                   // C 11328
-      return                                              // C 11329
-    }
-
-    context!.flush()                                      // C 11331 (the SDK's rename of CGContextFlush)
-    // C 11332: `CGContextRelease (context);` - dropped, the reading above.
-    context = nil                                         // C 11333
-
-    let lockStatus = IOSurfaceUnlock(currentSurface!, IOSurfaceLockOptions(rawValue: 0), nil)   // C 11335
-    if lockStatus != kIOReturnSuccess {                   // C 11336
-      NSLog("Failed to unlock surface: %x", UInt32(lockStatus))   // C 11337
-    }
-  }
-
-  /// C 11341-11358: `- (void) display` - the `CALayer` method of that name, so it is an override
-  /// here (C's `[self setContents:…]` pair is the `contents` property).
-  override func display() {
-    if context != nil && context != NSGraphicsContext.current?.cgContext {   // C 11345
-      releaseContext()                                    // C 11347
-
-      /* This forces the layer to see the surface as updated even if
-         we replace it with itself.  */
-      contents = nil                                      // C 11351
-      contents = currentSurface                           // C 11352
-
-      /* Put currentSurface back on the end of the cache.  */
-      cache?.add(currentSurface as Any)                   // C 11355
-      currentSurface = nil                                // C 11356
-    }
-  }
-
-  /// C 11361-11392: `- (void) copyContentsTo: (IOSurfaceRef) destination` - "Copy the contents of
-  /// lastSurface to DESTINATION.  This is required every time we want to use an IOSurface as its
-  /// contents are probably blanks (if it's new), or stale."
-  func copyContentsTo(_ destination: IOSurfaceRef) {
-    // C 11367's cast is unconditional (and Swift refuses a conditional downcast to a CF type), so
-    // the nil test is written out and the cast is `as!` - C 11373's `!source` is the nil test.
-    var source: IOSurfaceRef? = nil
-    if contents != nil { source = (contents as! IOSurfaceRef) }
-    let numBytes = IOSurfaceGetAllocSize(destination)     // C 11369
-
-    if source == nil || source == destination {           // C 11373
-      return                                              // C 11374
-    }
-
-    var lockStatus = IOSurfaceLock(source!,
-                                   .readOnly,
-                                   nil)                   // C 11376
-    if lockStatus != kIOReturnSuccess {                   // C 11377
-      NSLog("Failed to lock source surface: %x", UInt32(lockStatus))   // C 11378-11379
-    }
-
-    let sourceData = IOSurfaceGetBaseAddress(source!)     // C 11381
-    let destinationData = IOSurfaceGetBaseAddress(destination)   // C 11382
-
-    /* Since every IOSurface should have the exact same settings, a
-       memcpy seems like the fastest way to copy the data from one to
-       the other.  */
-    memcpy(destinationData, sourceData, numBytes)         // C 11387
-
-    lockStatus = IOSurfaceUnlock(source!,
-                                 .readOnly,
-                                 nil)                     // C 11389
-    if lockStatus != kIOReturnSuccess {                   // C 11390
-      NSLog("Failed to unlock source surface: %x", UInt32(lockStatus))   // C 11391
-    }
-  }
-}
-
-// C 11394: `#undef CACHE_MAX_SIZE` - a macro the tree never defines (a grep over `src/` finds only
-// this `#undef`), so the site carries no statement; recorded, like the other empty-macro sites.
-// C 11396: `@end` closes the class.
-
+// Round 61 retired: screen rendering uses Metal 4 CAMetalLayer via FemacsMetalView.
 // ==========================================================================
 // Round 62: the drag-and-drop family's entries, and the cross-unit `beginDrag` provider
 // ==========================================================================
@@ -15433,7 +14738,8 @@ func restackWindow_definition(_ window: AnyObject?, _ window2: NSWindow?, _ abov
 /// `setDoubleBuffered (FRAME_NS_VIEW (f)?.layer, FRAME_DOUBLE_BUFFERED (f))`.
 @_cdecl("setDoubleBuffered")
 func setDoubleBuffered_definition(_ layer: CALayer?, _ flag: Bool) {
-  (layer as? EmacsLayer)?.setDoubleBuffered(flag)
+  _ = layer
+  _ = flag
 }
 
 // Direct display-info access is distinct from the frame-based view above.
