@@ -669,36 +669,6 @@ pub(super) fn capture_backend(
     Ok(identity)
 }
 
-// Reuse the same actual dependency/license capture for the TLS library. The
-// native compiler capture above keeps its original inputs and policy.
-pub(super) fn capture_library_runtime(
-    header: &Path, library: &Path, deployment_target: &str,
-) -> Result<BackendIdentity, String> {
-    if deployment_target.trim().is_empty() { return Err("empty deployment target".into()); }
-    let header = canonical_file(header)?;
-    let library = canonical_file(library)?;
-    let mut state = CaptureState {
-        visited: BTreeMap::new(), destinations: BTreeSet::new(),
-        dependencies: Vec::new(), resources: Vec::new(),
-        license_choice: BTreeMap::new(), license_destinations: BTreeSet::new(),
-    };
-    visit_library(&library, &mut state)?;
-    state.dependencies.sort_by(|a, b| a.logical_id.cmp(&b.logical_id));
-    state.resources.sort_by(|a, b| a.destination.cmp(&b.destination));
-    validate_dependencies(&state.dependencies)?;
-    validate_resources(&state.resources, &state.dependencies)?;
-    let mut identity = BackendIdentity {
-        schema: 1, version: None, header_sha256: sha256_file(&header)?,
-        library_sha256: sha256_file(&library)?, target: TARGET.into(),
-        deployment_target: deployment_target.into(), driver: BackendDriver::Embedded,
-        tools: capture_tools()?, resources: state.resources, dependencies: state.dependencies,
-        abi_id: String::new(), cache_key: String::new(),
-    };
-    identity.abi_id = backend_digest(&identity, "abi")?;
-    identity.cache_key = backend_digest(&identity, "cache")?;
-    Ok(identity)
-}
-
 fn verify_file(path: &Path, expected: &str) -> Result<(), String> {
     let actual = sha256_file(path)?;
     if actual != expected {
@@ -779,12 +749,6 @@ pub(super) fn stage_backend(
     identity: &mut BackendIdentity,
 ) -> Result<(), String> {
     stage_library_bundle(repo, out, identity, true)
-}
-
-pub(super) fn stage_tls_backend(
-    repo: &Path, out: &Path, identity: &mut BackendIdentity,
-) -> Result<(), String> {
-    stage_library_bundle(repo, out, identity, false)
 }
 
 fn stage_library_bundle(

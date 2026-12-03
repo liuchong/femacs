@@ -4921,7 +4921,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 8725,
+      "bytes": 8677,
       "decision": "retain",
       "family": "comparison-gate",
       "path": "tools/check-crate-boundaries.el",
@@ -4939,7 +4939,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "e3a17ded41e5f80916b76cc4df74bfaa42ec8aeb37c606eae39eec8be140c953",
+      "sha256": "10dc51e80596639f5048d79852415c4274953461f1e131b8130e31f17201500d",
       "uncertainty": null
     },
     {
@@ -6818,7 +6818,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 14840,
+      "bytes": 14665,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/fe-test-dsl.el",
@@ -6836,7 +6836,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "504f18923fd7cf0e51b9a8fea367f0652f865e293b283bcc66d91066fa39c647",
+      "sha256": "93bb0aa27c681611ecea6e1e74e45a4816005fb31baa79bab2ed708a3bec807f",
       "uncertainty": null
     },
     {
@@ -7038,7 +7038,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 158845,
+      "bytes": 163949,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/unsafe-boundary-manifest.json",
@@ -7051,7 +7051,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "4559e0fa4ec3a3f7631de2d7697170ffe5ddac36700fe84687778f6cd03f7ffc",
+      "sha256": "550bed3835eb3efe41ad10dc62c0e663f7c1fff2d53bc62c7c6637504c3a77c3",
       "uncertainty": null
     },
     {

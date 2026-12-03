@@ -469,3 +469,15 @@ G4 Android historical diagnostic stages: `back`, kernel-wchan-only `threads`, te
 | `platform/macos/nsfont.swift` | 未使用替代字体后端文件 | `platform/macos/Core/MacFontDriver.swift` + `platform/macos/Text/CoreTextAtlasEngine.swift`；可由 `git show 27b7f839:platform/macos/nsfont.swift` 恢复 | 2026-12-03 |
 | `platform/macos/nsxwidget.swift` | 旧 AppKit `WKWebView` FFI 包装 | `platform/macos/App/LiquidGlassChrome.swift` (`WebSurfaceView`)；可由 `git show 27b7f839:platform/macos/nsxwidget.swift` 恢复 | 2026-12-03 |
 | `-framework Carbon`（`femacs-build/src/macos.rs`） | 旧键码与 Carbon umbrella 导入依赖；`otool -L` 验证已零残留 | AppKit `NSEvent.characters(byApplyingModifiers:)` 与 `Core/MacFrameFns.swift` 显式 OSType 常量；链接 `Metal` + `SwiftUI` | 2026-12-03 |
+
+## 十五、Phase 2 纯 Rust 后端替换与外部 C 动态库退役清单（2026-12-03）
+
+基线 `54f1423d60fa4264dd335d526e3f0bb1d9ad7eb4`；引入 `crates/femacs-runtime-backends` 统一提供纯 Rust TLS/加密、PNG/JPEG/WebP/SVG/GIF 解码、LCMS2/ICC 色管、XML/HTML5 DOM、zlib 解压、terminfo 解析及静态原生 Rust Tree-sitter ABI 15 运行时，仅保留兼容性隔离的 `femacs-build/src/sqlite.rs`（`runtime-sqlite/libsqlite3.dylib`），退役全部其余外部 C 动态库捕获模块与链接参数：
+
+| 路径 / 链接项 | 原用途 / 退役依据 | 取代者 / 恢复依据 | 日期 |
+| --- | --- | --- | --- |
+| `femacs-build/src/tls.rs` | 外部 GnuTLS/Nettle/Hogweed/GMP/TASN1/IDN2/p11-kit 动态库与头文件探测打包 | `crates/femacs-runtime-backends/src/tls_{crypto,x509,session,ffi}.rs`（`rustls` + `rustls-rustcrypto` + `webpki`）；可由 `git show 54f1423d:femacs-build/src/tls.rs` 恢复 | 2026-12-03 |
+| `femacs-build/src/image.rs` | 外部 `libpng`、`libjpeg`、`libwebp`、`libwebpdemux`、`libsharpyuv` 与 `sqlite3` 混合捕获打包 | `crates/femacs-runtime-backends/src/image_{png,jpeg,webp,svg,gif}.rs` + `femacs-build/src/sqlite.rs`；可由 `git show 54f1423d:femacs-build/src/image.rs` 恢复 | 2026-12-03 |
+| `femacs-build/src/lcms.rs` | 外部 `liblcms2` 动态库捕获与捆绑 | `crates/femacs-runtime-backends/src/lcms{_math,}.rs`（`moxcms`）；可由 `git show 54f1423d:femacs-build/src/lcms.rs` 恢复 | 2026-12-03 |
+| `femacs-build/src/treesit.rs` | 外部 `libtree-sitter` 动态库捕获与头文件 SHA-256 绑定 | `crates/femacs-runtime-backends/src/treesit.rs`（静态编译 `tree-sitter 0.26` ABI 13–15）；可由 `git show 54f1423d:femacs-build/src/treesit.rs` 恢复 | 2026-12-03 |
+| `-lncurses`、`-lxml2`、`-lz`（`build-support/macos/{cocoa,terminal}/libraries.txt`） | 系统外部 C `ncurses`、`libxml2`、`libz` 动态库链接项 | `crates/femacs-runtime-backends/src/{terminfo,terminfo_db,xml,xml_ffi,zlib}.rs`（`roxmltree` + `html5ever` + `zlib-rs` + 纯 Rust terminfo 解析与 `%` 栈机）；可由 `git show 54f1423d:build-support/macos/cocoa/libraries.txt` 恢复 | 2026-12-03 |

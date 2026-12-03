@@ -525,34 +525,6 @@ fn portable_backend(identity: &BackendIdentity) -> Value {
     })
 }
 
-pub(crate) fn stage_tls_dependencies(
-    repo: &Path, root: &Path, header: &Path, library: &Path, deployment: &str,
-    expected_abi: Option<&str>,
-) -> Result<Value, String> {
-    let mut identity = backend::capture_library_runtime(header, library, deployment)?;
-    if expected_abi.is_some_and(|expected| expected != identity.abi_id) {
-        return Err("TLS dependency closure changed after precompile binding".into());
-    }
-    backend::stage_tls_backend(repo, root, &mut identity)?;
-    let sources = serde_json::json!({
-        "libraries": identity.dependencies.iter().map(|item| serde_json::json!({
-            "logical_id":item.logical_id, "source":item.source,
-            "sha256":item.source_sha256 })).collect::<Vec<_>>(),
-        "resources": identity.resources.iter().map(|item| serde_json::json!({
-            "destination":item.destination, "source":item.source,
-            "sha256":item.sha256 })).collect::<Vec<_>>()
-    });
-    crate::tooling::write_json(&root.join("sources.json"), &sources)?;
-    let portable = portable_backend(&identity);
-    crate::tooling::write_json(&root.join("identity.json"), &portable)?;
-    Ok(portable)
-}
-
-pub(crate) fn capture_tls_dependency_identity(
-    header: &Path, library: &Path, deployment: &str,
-) -> Result<Value, String> {
-    Ok(portable_backend(&backend::capture_library_runtime(header, library, deployment)?))
-}
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| e.to_string())?;
     file.write_all(bytes).map_err(|e| e.to_string())
@@ -645,14 +617,8 @@ pub(crate) fn package_terminal(repo: &Path, root: &Path, info: &Path) -> Result<
         crate::macos::copy_tree(&root.join("runtime-native"), &destination.join("src/runtime-native"))?;
         crate::macos::copy_tree(&root.join("licenses"), &destination.join("licenses"))?;
     }
-    crate::tls::copy_product_runtime(root, &destination.join("runtime-tls"),
-                                     &destination.join("licenses/tls"))?;
-    crate::lcms::copy_product_runtime(root, &destination.join("runtime-lcms"),
-                                     &destination.join("licenses/lcms"))?;
-    crate::image::copy_product_runtime(root, &destination.join("runtime-image"),
-                                      &destination.join("licenses/image"))?;
-    crate::treesit::copy_product_runtime(root, &destination.join("runtime-treesit"),
-                                       &destination.join("licenses/treesit"))?;
+    crate::sqlite::copy_product_runtime(root, &destination.join("runtime-sqlite"),
+                                        &destination.join("licenses/sqlite"))?;
     Ok(())
 }
 
@@ -765,9 +731,7 @@ fn prepare_leg(repo: &Path, opts: &RuntimeBuildOptions, root: &Path, leg: &str) 
         .map_err(|e| e.to_string())?;
     let mut selected = canonical_config(&base, opts)?;
     selected["runtime_compiler_leg"] = Value::String(leg.into());
-    crate::tls::bind_configuration(&mut selected)?;
-    crate::lcms::bind_configuration(&mut selected)?;
-    crate::treesit::bind_configuration(&mut selected)?;
+    crate::sqlite::bind_configuration(&mut selected)?;
     let target = "aarch64-apple-darwin";
     let deployment = crate::macos::deployment_target()?;
     let mut backend_identity = None;
@@ -884,17 +848,8 @@ fn record_product(repo: &Path, root: &Path, product: RuntimeProduct) -> Result<(
     for name in ["runtime-native", "licenses"] {
         if root.join(name).is_dir() { resources.insert(name.into(), tree_identity(&root.join(name))?); }
     }
-    if root.join("tls").is_dir() {
-        resources.insert("tls".into(), tree_identity(&root.join("tls"))?);
-    }
-    if root.join("lcms").is_dir() {
-        resources.insert("lcms".into(), tree_identity(&root.join("lcms"))?);
-    }
-    if root.join("image").is_dir() {
-        resources.insert("image".into(), tree_identity(&root.join("image"))?);
-    }
-    if root.join("treesit").is_dir() {
-        resources.insert("treesit".into(), tree_identity(&root.join("treesit"))?);
+    if root.join("sqlite").is_dir() {
+        resources.insert("sqlite".into(), tree_identity(&root.join("sqlite"))?);
     }
     crate::tooling::write_json(&root.join("runtime-product.json"), &serde_json::json!({
         "schema":1, "identity_version":3, "binding":binding, "files":files,

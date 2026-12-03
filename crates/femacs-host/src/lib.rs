@@ -24,6 +24,7 @@ pub struct LispHost {
 impl LispHost {
     /// Initialize the process-wide headless `lisp-vm` instance once using `config`.
     pub fn init(config: HostConfig) -> Result<Self, HostError> {
+        femacs_runtime_backends::ensure_linked();
         let vm = HeadlessVm::init(&config)?;
         Ok(Self {
             vm,

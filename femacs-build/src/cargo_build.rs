@@ -330,10 +330,7 @@ pub(crate) fn collect_host_link_tokens(
 
     link_tokens.extend(crate::target_manifest("libraries.txt")?);
     for extra in [
-        crate::tls::link_flags(repo)?,
-        crate::lcms::link_flags(repo)?,
-        crate::treesit::link_flags(repo)?,
-        crate::image::link_flags(repo)?,
+        crate::sqlite::link_flags(repo)?,
         crate::runtime::link_flags(repo)?,
     ] {
         link_tokens.extend(extra);

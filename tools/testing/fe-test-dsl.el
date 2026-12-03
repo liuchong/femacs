@@ -211,10 +211,7 @@ runtime shared-library directories when verified present on disk."
             (cl-remove-if-not
              #'file-exists-p
              (list abs pdmp lisp-dir etc-dir
-                   (expand-file-name "runtime-image" root)
-                   (expand-file-name "runtime-lcms" root)
-                   (expand-file-name "runtime-tls" root)
-                   (expand-file-name "runtime-treesit" root))))))
+                   (expand-file-name "runtime-sqlite" root))))))
        ;; Repo terminal build: .../port/src/emacs
        ((and (string= (file-name-nondirectory abs) "emacs")
              (string= (file-name-nondirectory dir) "src"))

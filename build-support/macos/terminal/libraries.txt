@@ -1,3 +1,0 @@
--lncurses
--lxml2
--lz

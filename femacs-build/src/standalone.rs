@@ -109,13 +109,7 @@ fn prepare_terminal_env_with_paths(
     let objects = root.join("objects");
     fs::create_dir_all(&config).map_err(|e| e.to_string())?;
     let prepared_config = config.join("darwin-terminal.json");
-    let tls_config = config.join("darwin-terminal-tls.json");
-    crate::tls::prepare(repo, &root, config_file, &tls_config)?;
-    let lcms_config = config.join("darwin-terminal-lcms.json");
-    crate::lcms::prepare(repo, &root, &tls_config, &lcms_config)?;
-    let image_config = config.join("darwin-terminal-image.json");
-    crate::image::prepare(repo, &root, &lcms_config, &image_config)?;
-    crate::treesit::prepare(repo, &root, &image_config, &prepared_config)?;
+    crate::sqlite::prepare(repo, &root, config_file, &prepared_config)?;
     resources(repo, "base", None)?;
     stage_module_api(repo, &root.join("port/include"))?;
     let paths = if let Some(exec_rel) = relocatable_exec {
@@ -652,25 +646,10 @@ pub(super) fn lisp_package_in(repo: &Path, root: &Path, destination: &Path) -> R
             install_library_corrections(repo, &stage.join("lisp"))?;
             crate::macos::copy_tree(&repo.join("etc"), &stage.join("etc"))?;
 
-            crate::tls::copy_product_runtime(
+            crate::sqlite::copy_product_runtime(
                 &root,
-                &stage.join("runtime-tls"),
-                &stage.join("licenses/tls"),
-            )?;
-            crate::lcms::copy_product_runtime(
-                &root,
-                &stage.join("runtime-lcms"),
-                &stage.join("licenses/lcms"),
-            )?;
-            crate::image::copy_product_runtime(
-                &root,
-                &stage.join("runtime-image"),
-                &stage.join("licenses/image"),
-            )?;
-            crate::treesit::copy_product_runtime(
-                &root,
-                &stage.join("runtime-treesit"),
-                &stage.join("licenses/treesit"),
+                &stage.join("runtime-sqlite"),
+                &stage.join("licenses/sqlite"),
             )?;
             make_dir_tree_writable(stage)?;
             let source_commit =

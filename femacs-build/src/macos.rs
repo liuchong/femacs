@@ -162,13 +162,7 @@ pub(super) fn build_configured(repo: &Path, root: &Path, selected_config: &Path,
     fs::create_dir_all(&config).map_err(|e| e.to_string())?;
     standalone::resources(&repo, "base", None)?;
     let frozen = config.join("darwin-cocoa.json");
-    let tls_config = config.join("darwin-cocoa-tls.json");
-    crate::tls::prepare(&repo, &root, selected_config, &tls_config)?;
-    let lcms_config = config.join("darwin-cocoa-lcms.json");
-    crate::lcms::prepare(&repo, &root, &tls_config, &lcms_config)?;
-    let image_config = config.join("darwin-cocoa-image.json");
-    crate::image::prepare(&repo, &root, &lcms_config, &image_config)?;
-    crate::treesit::prepare(&repo, &root, &image_config, &frozen)?;
+    crate::sqlite::prepare(&repo, &root, selected_config, &frozen)?;
     // A selected object root requires the prepared target copy to be present.
     let objects = object_dir(&repo, &root)?;
     fs::create_dir_all(&objects).map_err(|e| e.to_string())?;
@@ -510,14 +504,8 @@ fn populate_app(repo: &Path, root: &Path, info: &Path, app: &Path) -> Result<(),
         copy_tree(&root.join("runtime-native"), &contents.join("Frameworks/runtime-native"))?;
         copy_tree(&root.join("licenses"), &resources.join("licenses"))?;
     }
-    crate::tls::copy_product_runtime(root, &contents.join("Frameworks/runtime-tls"),
-                                     &resources.join("licenses/tls"))?;
-    crate::lcms::copy_product_runtime(root, &contents.join("Frameworks/runtime-lcms"),
-                                     &resources.join("licenses/lcms"))?;
-    crate::image::copy_product_runtime(root, &contents.join("Frameworks/runtime-image"),
-                                      &resources.join("licenses/image"))?;
-    crate::treesit::copy_product_runtime(root, &contents.join("Frameworks/runtime-treesit"),
-                                        &resources.join("licenses/treesit"))?;
+    crate::sqlite::copy_product_runtime(root, &contents.join("Frameworks/runtime-sqlite"),
+                                        &resources.join("licenses/sqlite"))?;
     // Data are genuine owned inputs; the GUI binary remains the Rust/Swift Cocoa link.
     fs::write(contents.join("Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

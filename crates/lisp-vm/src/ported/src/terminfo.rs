@@ -42,7 +42,8 @@ const _: () = ();
 
 #[cfg(feature = "tty_terminfo")]
 unsafe extern "C" {
-  pub fn tparm (str: *const c_char, ...) -> *mut c_char;
+  pub fn femacs_terminfo_tparm (str: *const c_char, arg1: c_int, arg2: c_int,
+                                arg3: c_int, arg4: c_int) -> *mut c_char;
 }
 
 #[unsafe(no_mangle)]
@@ -60,7 +61,7 @@ pub unsafe extern "C-unwind" fn tparam (string: *const c_char, outstring: *mut c
 
   #[cfg(feature = "tty_terminfo")]
   {
-    temp = tparm (string, arg1, arg2, arg3, arg4);
+    temp = femacs_terminfo_tparm (string, arg1, arg2, arg3, arg4);
     return xstrdup (temp);
   }
   #[cfg(not(feature = "tty_terminfo"))]

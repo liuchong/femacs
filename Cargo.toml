@@ -10,6 +10,7 @@ members = [
     "crates/lisp-std",
     "crates/femacs-host",
     "crates/femacs-render-abi",
+    "crates/femacs-runtime-backends",
     "crates/femacs-tools",
     "crates/femacs-x",
     "crates/http-host",

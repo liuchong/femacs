@@ -27,8 +27,7 @@
   "Allowed pure FFI binding `*-sys' crate names.")
 
 (defconst fe-cb--forbidden-editor-batteries
-  '("elisp" "lisp-std" "rustyline" "ureq" "rustls"
-    "rustls-rustcrypto" "webpki-roots" "redb")
+  '("elisp" "lisp-std" "rustyline" "ureq" "redb")
   "Standalone language battery crates forbidden in editor/tooling dependencies.")
 
 (defconst fe-cb--standalone-profiles

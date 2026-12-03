@@ -40,6 +40,14 @@
     "crates/femacs-host/src/lisp_cli.rs",
     "crates/femacs-render-abi/src/input.rs",
     "crates/femacs-render-abi/src/snapshot.rs",
+    "crates/femacs-runtime-backends/src/image_gif.rs",
+    "crates/femacs-runtime-backends/src/image_svg.rs",
+    "crates/femacs-runtime-backends/src/lcms_math.rs",
+    "crates/femacs-runtime-backends/src/terminfo_db.rs",
+    "crates/femacs-runtime-backends/src/tls_crypto.rs",
+    "crates/femacs-runtime-backends/src/tls_x509.rs",
+    "crates/femacs-runtime-backends/src/treesit.rs",
+    "crates/femacs-runtime-backends/src/xml.rs",
     "crates/femacs-x/src/main.rs",
     "crates/http-host/src/lib.rs",
     "crates/http-host/src/main.rs",
@@ -185,8 +193,6 @@
     "femacs-build/src/bundle_tests.rs",
     "femacs-build/src/cargo_build.rs",
     "femacs-build/src/check_units.rs",
-    "femacs-build/src/image.rs",
-    "femacs-build/src/lcms.rs",
     "femacs-build/src/macos.rs",
     "femacs-build/src/manuals.rs",
     "femacs-build/src/manuals_tests.rs",
@@ -199,12 +205,11 @@
     "femacs-build/src/runtime.rs",
     "femacs-build/src/runtime_backend.rs",
     "femacs-build/src/runtime_tests.rs",
+    "femacs-build/src/sqlite.rs",
     "femacs-build/src/standalone.rs",
     "femacs-build/src/test_support.rs",
-    "femacs-build/src/tls.rs",
     "femacs-build/src/tooling.rs",
-    "femacs-build/src/tooling_tests.rs",
-    "femacs-build/src/treesit.rs"
+    "femacs-build/src/tooling_tests.rs"
   ],
   "isolated_unsafe_boundaries": {
     "crates/femacs-render-abi/src/ffi.rs": {
@@ -213,6 +218,69 @@
       "failure_path": "Null pointers and empty spans return cleanly without dereferencing; out-of-range slice lengths saturate safely",
       "invariant": "RenderFrameArena is kept alive behind Arc::into_raw inside RenderFrameSnapshotView until paired femacs_render_snapshot_release",
       "ownership": "Rust RenderStore owns staging and double-buffered snapshots; native thread borrows immutable RenderFrameSnapshotView until release"
+    },
+    "crates/femacs-runtime-backends/src/image_jpeg.rs": {
+      "boundary_class": "pure_rust_c_abi_shim",
+      "caller": "crates/lisp-vm/src/ported/src/image.rs (JPEG decoder)",
+      "failure_path": "Triggers registered error_exit longjmp/callback without leaked Drop locals",
+      "invariant": "Compile-time struct layout assertions verify C-ported jpeg_decompress_struct offsets; decode buffers are owned cleanly inside Box state",
+      "ownership": "Caller-owned jpeg_decompress_struct with opaque Box-owned decoder state freed in jpeg_destroy_decompress"
+    },
+    "crates/femacs-runtime-backends/src/image_png.rs": {
+      "boundary_class": "pure_rust_c_abi_shim",
+      "caller": "crates/lisp-vm/src/ported/src/image.rs (PNG decoder)",
+      "failure_path": "Validates non-null pointers, cleans decode temporaries prior to error_fn/longjmp",
+      "invariant": "png_structp/png_infop live in opaque Box states freed by png_destroy_read_struct; no Drop locals live across C read_fn invocation",
+      "ownership": "Opaque Box-owned PngStructState and PngInfoState managed across PNG C ABI"
+    },
+    "crates/femacs-runtime-backends/src/image_webp.rs": {
+      "boundary_class": "pure_rust_c_abi_shim",
+      "caller": "crates/lisp-vm/src/ported/src/image.rs (WebP decoder)",
+      "failure_path": "Null pointers or invalid encoded bytes return 0/null safely",
+      "invariant": "Decoded RGBA frame buffers and WebPAnimDecoder state live in Box allocations until WebPAnimDecoderDelete",
+      "ownership": "Box-owned WebPAnimDecoderState and Box<[u8]> frame pixel slices"
+    },
+    "crates/femacs-runtime-backends/src/lcms.rs": {
+      "boundary_class": "pure_rust_c_abi_shim",
+      "caller": "crates/lisp-vm/src/ported/src/lcms.rs (LCMS2 color math)",
+      "failure_path": "Null pointers return cleanly without dereferencing",
+      "invariant": "cmsHANDLE wraps Box-owned CieCam02Model freed exactly once in cmsCIECAM02Done",
+      "ownership": "Opaque Box-owned CIECAM02 model and caller-owned C output structs"
+    },
+    "crates/femacs-runtime-backends/src/terminfo.rs": {
+      "boundary_class": "pure_rust_c_abi_shim",
+      "caller": "crates/lisp-vm/src/ported/src/terminfo.rs and term.rs",
+      "failure_path": "Missing caps or null buffers return -1/0/null safely",
+      "invariant": "PC/BC/UP globals use Sync wrapper; cached CStrings remain immutable after publication in fixed arena",
+      "ownership": "Thread-safe OnceLock/Mutex-guarded terminfo capability string table and terminfo ABI globals"
+    },
+    "crates/femacs-runtime-backends/src/tls_ffi.rs": {
+      "boundary_class": "pure_rust_c_abi_shim",
+      "caller": "crates/lisp-vm/src/ported/src/gnutls.rs (TLS/crypto C ABI)",
+      "failure_path": "Null handles or undersized buffers return GnuTLS error codes (-51 short buffer, -1 invalid) safely",
+      "invariant": "Opaque Box-owned session, credentials, priority, and X.509 certificate handles freed in paired deinit functions; gnutls_free pairs with gnutls_malloc",
+      "ownership": "Opaque Box handles owned by host process struct and freed on gnutls-deinit"
+    },
+    "crates/femacs-runtime-backends/src/tls_session.rs": {
+      "boundary_class": "pure_rust_c_abi_shim",
+      "caller": "crates/femacs-runtime-backends/src/tls_ffi.rs transport push/pull adapters",
+      "failure_path": "Null transport callbacks or nonblocking EAGAIN/EWOULDBLOCK map cleanly to io::ErrorKind::WouldBlock or BrokenPipe",
+      "invariant": "Pull/push/errno fn pointers execute synchronously within single-threaded Lisp TLS read/write calls under valid transport pointer",
+      "ownership": "Session owns rustls::ClientConnection and non-owning Lisp transport handle for call duration"
+    },
+    "crates/femacs-runtime-backends/src/xml_ffi.rs": {
+      "boundary_class": "pure_rust_c_abi_shim",
+      "caller": "crates/lisp-vm/src/ported/src/xml.rs (XML/HTML DOM)",
+      "failure_path": "Invalid UTF-8/null inputs return null doc cleanly",
+      "invariant": "XmlDocBox keeps all CStrings, xmlNode, xmlAttr, and xmlDoc nodes pinned until xmlFreeDoc frees the whole arena together",
+      "ownership": "Self-contained Box<XmlDocBox> arena owning all libxml2-compatible DOM node pointers"
+    },
+    "crates/femacs-runtime-backends/src/zlib.rs": {
+      "boundary_class": "pure_rust_c_abi_shim",
+      "caller": "crates/lisp-vm/src/ported/src/decompress.rs (zlib inflate)",
+      "failure_path": "Null z_streamp or invalid compressed data returns Z_STREAM_ERROR/Z_DATA_ERROR safely",
+      "invariant": "Inflate engine lives in Box-owned state pointer at z_stream.state, updated in-place across inflate calls, freed once in inflateEnd",
+      "ownership": "Box-owned zlib_rs::Inflate state attached to caller z_streamp.state"
     },
     "crates/femacs-host/src/bin/temacs.rs": {
       "boundary_class": "process_bootstrap_abi",
