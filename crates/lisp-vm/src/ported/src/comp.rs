@@ -1326,7 +1326,9 @@ DEFUN! ("native-comp-available-p", Fnative_comp_available_p,
        {
   #[cfg (feature = "have_native_comp")]
   { return if load_gccjit_if_necessary (false) { Qt () } else { Qnil () }; }
-  #[cfg (not (feature = "have_native_comp"))]
+  #[cfg (all (not (feature = "have_native_comp"), feature = "cranelift_jit"))]
+  { return Qt (); }
+  #[cfg (all (not (feature = "have_native_comp"), not (feature = "cranelift_jit")))]
   { return Qnil (); }
 });
 

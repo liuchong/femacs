@@ -130,6 +130,18 @@ pub unsafe extern "C-unwind" fn buf_charpos_to_bytepos (b: *mut c_void, charpos:
       return charpos;
     }
 
+    if ((*(*b).text).bits & (BUFFER_TEXT_ROPE_ACTIVE | BUFFER_TEXT_GAP_STALE)) != 0 {
+      let rope = crate::rope::ensure_rope_synced (b);
+      let bpos = rope.char_to_byte ((charpos - BUF_BEG (b)).max (0) as usize) as ptrdiff_t
+        + BUF_BEG_BYTE (b);
+      byte_char_debug_check! (b, charpos, bpos);
+      cached_buffer.set (b);
+      cached_modiff.set (BUF_MODIFF! (b));
+      cached_charpos.set (charpos);
+      cached_bytepos.set (bpos);
+      return bpos;
+    }
+
     let mut best_below = BEG as ptrdiff_t;
     let mut best_below_byte = BEG_BYTE as ptrdiff_t;
 
@@ -268,6 +280,18 @@ pub unsafe extern "C-unwind" fn buf_bytepos_to_charpos (b: *mut c_void, bytepos:
     let mut best_above_byte = BUF_Z_BYTE! (b);
     if best_above == best_above_byte {
       return bytepos;
+    }
+
+    if ((*(*b).text).bits & (BUFFER_TEXT_ROPE_ACTIVE | BUFFER_TEXT_GAP_STALE)) != 0 {
+      let rope = crate::rope::ensure_rope_synced (b);
+      let cpos = rope.byte_to_char ((bytepos - BUF_BEG_BYTE (b)).max (0) as usize) as ptrdiff_t
+        + BUF_BEG (b);
+      byte_char_debug_check! (b, cpos, bytepos);
+      cached_buffer.set (b);
+      cached_modiff.set (BUF_MODIFF! (b));
+      cached_charpos.set (cpos);
+      cached_bytepos.set (bytepos);
+      return cpos;
     }
 
     eassert! (bytepos >= BUF_Z_BYTE! (b) || CHAR_HEAD_P (BUF_FETCH_BYTE (b, bytepos) as c_int));

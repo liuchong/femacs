@@ -4338,6 +4338,7 @@ pub extern "C-unwind" fn specbind (symbol: Lisp_Object, value: Lisp_Object)
       (*pdl).r#let.symbol = symbol;
       (*pdl).r#let.old_value = (*sym).u.s.val.value;
       (*pdl).r#let.r#where.kbd = std::ptr::null_mut ();
+      crate::gc_engine::write_barrier_value (value);
       (*sym).u.s.val.value = value;
       grow_specpdl ();
       return;
@@ -4748,7 +4749,9 @@ pub extern "C-unwind" fn unbind_to (count: specpdl_ref, value: Lisp_Object) -> L
 	      let s: *mut Lisp_Symbol = XSYMBOL (sym);
 	      if ((*s).u.s.bits & (SYMBOL_REDIRECT_MASK | SYMBOL_TRAPPED_WRITE_MASK)) == 0
 		{
-		  (*s).u.s.val.value = (*p).r#let.old_value;
+		  let old = (*p).r#let.old_value;
+		  crate::gc_engine::write_barrier_value (old);
+		  (*s).u.s.val.value = old;
 		  continue;
 		}
 	    }

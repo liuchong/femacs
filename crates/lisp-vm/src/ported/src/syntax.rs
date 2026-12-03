@@ -1574,6 +1574,7 @@ unsafe fn skip_chars (forwardp: bool, string: Lisp_Object, lim: Lisp_Object) -> 
     let start_point: ptrdiff_t = PT! ();
     let mut pos: ptrdiff_t = PT! ();
     let mut pos_byte: ptrdiff_t = PT_BYTE! ();
+    ensure_current_gap_ready ();
     let mut p: *mut u8 = PT_ADDR! ();
     let mut endp: *mut u8;
     let mut stop: *mut u8;
@@ -1874,6 +1875,7 @@ unsafe fn skip_syntaxes (forwardp: bool, string: Lisp_Object, lim: Lisp_Object) 
       {
 	loop
 	  {
+	    ensure_current_gap_ready ();
 	    p = BYTE_POS_ADDR (pos_byte);
 	    endp = if XFIXNUM (lim) == GPT! () { GPT_ADDR! () } else { CHAR_POS_ADDR (XFIXNUM (lim)) };
 	    stop = if pos < GPT! () && GPT! () < XFIXNUM (lim) { GPT_ADDR! () } else { endp };

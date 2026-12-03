@@ -1841,6 +1841,7 @@ pub unsafe extern "C-unwind" fn find_automatic_composition (pos: ptrdiff_t, mut 
 	    { head = begv; }
 	}
       tail = ZV! ();
+      ensure_current_gap_ready ();
       stop = GPT! ();
       cur.pos_byte = CHAR_TO_BYTE (cur.pos);
       cur.p = BYTE_POS_ADDR (cur.pos_byte);

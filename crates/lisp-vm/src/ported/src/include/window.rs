@@ -242,33 +242,33 @@ pub fn XWINDOW (a: Lisp_Object) -> *mut window
    window.  */
 // window.h 499-565: the thirteen setters.
 #[inline(always)]
-pub fn wset_frame (w: *mut window, val: Lisp_Object) { /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*w).frame = val; } }
+pub fn wset_frame (w: *mut window, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*w).frame = val; } }
 #[inline(always)]
-pub fn wset_next (w: *mut window, val: Lisp_Object) { unsafe { (*w).next = val; } }
+pub fn wset_next (w: *mut window, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*w).next = val; } }
 #[inline(always)]
-pub fn wset_prev (w: *mut window, val: Lisp_Object) { unsafe { (*w).prev = val; } }
+pub fn wset_prev (w: *mut window, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*w).prev = val; } }
 #[inline(always)]
 pub fn wset_mode_line_help_echo (w: *mut window, val: Lisp_Object)
-{ /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*w).mode_line_help_echo = val; } }
+{ crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*w).mode_line_help_echo = val; } }
 #[inline(always)]
-pub fn wset_new_pixel (w: *mut window, val: Lisp_Object) { unsafe { (*w).new_pixel = val; } }
+pub fn wset_new_pixel (w: *mut window, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*w).new_pixel = val; } }
 #[inline(always)]
 pub fn wset_vertical_scroll_bar (w: *mut window, val: Lisp_Object)
-{ /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*w).vertical_scroll_bar = val; } }
+{ crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*w).vertical_scroll_bar = val; } }
 #[inline(always)]
 pub fn wset_horizontal_scroll_bar (w: *mut window, val: Lisp_Object)
-{ unsafe { (*w).horizontal_scroll_bar = val; } }
+{ crate::gc_engine::write_barrier_value (val); unsafe { (*w).horizontal_scroll_bar = val; } }
 #[inline(always)]
 pub fn wset_horizontal_scroll_bar_type (w: *mut window, val: Lisp_Object)
-{ /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*w).horizontal_scroll_bar_type = val; } }
+{ crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*w).horizontal_scroll_bar_type = val; } }
 #[inline(always)]
-pub fn wset_cursor_type (w: *mut window, val: Lisp_Object) { unsafe { (*w).cursor_type = val; } }
+pub fn wset_cursor_type (w: *mut window, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*w).cursor_type = val; } }
 #[inline(always)]
 pub fn wset_prev_buffers (w: *mut window, val: Lisp_Object)
-{ /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*w).prev_buffers = val; } }
+{ crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*w).prev_buffers = val; } }
 #[inline(always)]
 pub fn wset_next_buffers (w: *mut window, val: Lisp_Object)
-{ unsafe { (*w).next_buffers = val; } }
+{ crate::gc_engine::write_barrier_value (val); unsafe { (*w).next_buffers = val; } }
 
 // window.h 1246-1255: record where the window's cursor is being drawn this update.
 #[inline(always)]
@@ -1061,6 +1061,7 @@ pub fn set_window_combination_limit_obj (win: Lisp_Object, limit: Lisp_Object) -
     /* SAFETY: static NUL-terminated message with zero format arguments. */
     unsafe { error (c"Combination limit is meaningful for internal windows only".as_ptr ()) };
   }
+  crate::gc_engine::write_barrier_value (limit);
   /* SAFETY: `w` verified internal valid window. */
   unsafe { (*w).combination_limit = limit; }
   limit
@@ -1076,6 +1077,7 @@ pub fn window_dedicated_p_obj (win: Lisp_Object) -> Lisp_Object {
 #[inline(always)]
 pub fn set_window_dedicated_p_obj (win: Lisp_Object, flag: Lisp_Object) -> Lisp_Object {
   let obj = decode_live_window_object (win);
+  crate::gc_engine::write_barrier_value (flag);
   /* SAFETY: `obj` verified live window. */
   unsafe { (*XWINDOW (obj)).dedicated = flag; }
   flag
@@ -1091,6 +1093,7 @@ pub fn window_display_table_obj (win: Lisp_Object) -> Lisp_Object {
 #[inline(always)]
 pub fn set_window_display_table_obj (win: Lisp_Object, table: Lisp_Object) -> Lisp_Object {
   let obj = decode_live_window_object (win);
+  crate::gc_engine::write_barrier_value (table);
   /* SAFETY: `obj` verified live window (`wset_display_table`). */
   unsafe { (*XWINDOW (obj)).display_table = table; }
   table
@@ -1193,6 +1196,7 @@ pub fn window_prev_buffers_obj (win: Lisp_Object) -> Lisp_Object {
 #[inline(always)]
 pub fn set_window_prev_buffers_obj (win: Lisp_Object, list: Lisp_Object) -> Lisp_Object {
   let obj = decode_live_window_object (win);
+  crate::gc_engine::write_barrier_value (list);
   /* SAFETY: `obj` verified live window. */
   unsafe { (*XWINDOW (obj)).prev_buffers = list; }
   list
@@ -1208,6 +1212,7 @@ pub fn window_next_buffers_obj (win: Lisp_Object) -> Lisp_Object {
 #[inline(always)]
 pub fn set_window_next_buffers_obj (win: Lisp_Object, list: Lisp_Object) -> Lisp_Object {
   let obj = decode_live_window_object (win);
+  crate::gc_engine::write_barrier_value (list);
   /* SAFETY: `obj` verified live window. */
   unsafe { (*XWINDOW (obj)).next_buffers = list; }
   list
@@ -1250,7 +1255,9 @@ pub fn set_window_parameter_safe (
       fset_redisplay (f as *mut c_void);
     }
     if NILP (old_alist_elt) {
-      (*w).window_parameters = Fcons (Fcons (parameter, value), (*w).window_parameters);
+      let new_params = Fcons (Fcons (parameter, value), (*w).window_parameters);
+      crate::gc_engine::write_barrier_value (new_params);
+      (*w).window_parameters = new_params;
     } else {
       Fsetcdr (old_alist_elt, value);
     }

@@ -531,11 +531,11 @@ pub fn XTERMINAL (a: Lisp_Object) -> *mut terminal
    terminal.  */
 #[inline(always)]
 pub fn tset_charset_list (t: *mut terminal, val: Lisp_Object)
-{ /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*t).charset_list = val; } }
+{ crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*t).charset_list = val; } }
 
 #[inline(always)]
 pub fn tset_selection_alist (t: *mut terminal, val: Lisp_Object)
-{ unsafe { (*t).Vselection_alist = val; } }
+{ crate::gc_engine::write_barrier_value (val); unsafe { (*t).Vselection_alist = val; } }
 
 // termhooks.h 927-928: the two `TERMINAL_*` accessors that need only `struct terminal`
 // (the rest of the `FRAME_*`/`TERMINAL_*` family dereferences `struct frame`).

@@ -4031,6 +4031,9 @@ unsafe fn make_realized_face (attr: *const Lisp_Object) -> *mut face
 
   memcpy ((*face).lface.as_mut_ptr () as *mut c_void, attr as *const c_void,
 	  std::mem::size_of_val (&(*face).lface));
+  for i in 0..LFACE_VECTOR_SIZE as usize {
+    crate::gc_engine::write_barrier_value ((*face).lface[i]);
+  }
   memset (&mut (*face).id as *mut c_int as *mut c_void, 0,
 	  std::mem::size_of::<face> ()
 	  - off);

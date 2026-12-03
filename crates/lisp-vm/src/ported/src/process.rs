@@ -654,12 +654,14 @@ macro_rules! FOR_EACH_PROCESS {
 /* C 342-424: the private `pset_*` setters.  */
 /* C 344-347.  */
 unsafe fn pset_buffer (p: *mut Lisp_Process, val: Lisp_Object) {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).buffer = val; 
   }
 }
 /* C 349-352.  */
 unsafe fn pset_command (p: *mut Lisp_Process, val: Lisp_Object) {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).command = val; 
   }
@@ -667,6 +669,7 @@ unsafe fn pset_command (p: *mut Lisp_Process, val: Lisp_Object) {
 /* C 354-357.  */
 unsafe fn pset_decode_coding_system (p: *mut Lisp_Process, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).decode_coding_system = val; 
   }
@@ -674,6 +677,7 @@ unsafe fn pset_decode_coding_system (p: *mut Lisp_Process, val: Lisp_Object)
 /* C 359-362.  */
 unsafe fn pset_decoding_buf (p: *mut Lisp_Process, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).decoding_buf = val; 
   }
@@ -681,6 +685,7 @@ unsafe fn pset_decoding_buf (p: *mut Lisp_Process, val: Lisp_Object)
 /* C 364-367.  */
 unsafe fn pset_encode_coding_system (p: *mut Lisp_Process, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).encode_coding_system = val; 
   }
@@ -688,6 +693,7 @@ unsafe fn pset_encode_coding_system (p: *mut Lisp_Process, val: Lisp_Object)
 /* C 369-372.  */
 unsafe fn pset_encoding_buf (p: *mut Lisp_Process, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).encoding_buf = val; 
   }
@@ -695,36 +701,42 @@ unsafe fn pset_encoding_buf (p: *mut Lisp_Process, val: Lisp_Object)
 /* C 374-377.  */
 unsafe fn pset_filter (p: *mut Lisp_Process, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).filter = if NILP (val) { Qinternal_default_process_filter () } else { val }; 
   }
 }
 /* C 379-382.  */
 unsafe fn pset_log (p: *mut Lisp_Process, val: Lisp_Object) {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).log = val; 
   }
 }
 /* C 384-387.  */
 unsafe fn pset_mark (p: *mut Lisp_Process, val: Lisp_Object) {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).mark = val; 
   }
 }
 /* C 389-392.  */
 unsafe fn pset_thread (p: *mut Lisp_Process, val: Lisp_Object) {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).thread = val; 
   }
 }
 /* C 394-397.  */
 unsafe fn pset_name (p: *mut Lisp_Process, val: Lisp_Object) {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).name = val; 
   }
 }
 /* C 399-402.  */
 unsafe fn pset_plist (p: *mut Lisp_Process, val: Lisp_Object) {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).plist = val; 
   }
@@ -732,6 +744,7 @@ unsafe fn pset_plist (p: *mut Lisp_Process, val: Lisp_Object) {
 /* C 404-407.  */
 unsafe fn pset_sentinel (p: *mut Lisp_Process, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).sentinel = if NILP (val) { Qinternal_default_process_sentinel () } else { val }; 
   }
@@ -739,12 +752,14 @@ unsafe fn pset_sentinel (p: *mut Lisp_Process, val: Lisp_Object)
 /* C 409-412.  */
 unsafe fn pset_tty_name (p: *mut Lisp_Process, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).tty_name = val; 
   }
 }
 /* C 414-417.  */
 unsafe fn pset_type (p: *mut Lisp_Process, val: Lisp_Object) {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).r#type = val; 
   }
@@ -752,6 +767,7 @@ unsafe fn pset_type (p: *mut Lisp_Process, val: Lisp_Object) {
 /* C 419-422.  */
 unsafe fn pset_write_queue (p: *mut Lisp_Process, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).write_queue = val; 
   }
@@ -759,6 +775,7 @@ unsafe fn pset_write_queue (p: *mut Lisp_Process, val: Lisp_Object)
 /* C 424-427.  */
 unsafe fn pset_stderrproc (p: *mut Lisp_Process, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe { (*p).stderrproc = val; 
   }
@@ -7986,6 +8003,7 @@ DEFUN! ("process-send-region", Fprocess_send_region, Sprocess_send_region, 3, 3,
 
   start_byte = CHAR_TO_BYTE (XFIXNUM (start));
   end_byte = CHAR_TO_BYTE (XFIXNUM (end));
+  ensure_current_gap_ready ();
 
   if (XFIXNUM (start) < GPT! () && XFIXNUM (end) > GPT! ())
     { move_gap_both (XFIXNUM (start), start_byte); }

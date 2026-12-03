@@ -6,8 +6,10 @@ use std::ffi::OsString;
 use std::path::Path;
 
 pub use lisp_vm::host_runtime::{
-    HeadlessDiagnostics, HeadlessVm, HostBootstrap, HostInitConfig as HostConfig,
-    VmHostError as HostError, adopt_inherited_rpc_socket, stream_has_cloexec,
+    EditorWorkerPool, HeadlessDiagnostics, HeadlessVm, HighlightSpan, HostBootstrap,
+    HostInitConfig as HostConfig, JobPriority, VmHostError as HostError, WorkerOutcome,
+    WorkerPoolSnapshot, WorkerTaskKind, adopt_inherited_rpc_socket, global_worker_pool,
+    stream_has_cloexec,
 };
 
 pub mod lisp_cli;

@@ -2335,6 +2335,10 @@ unsafe fn syms_of_vm_all ()
   syms_of_xdisp ();
   syms_of_sqlite ();
   syms_of_font ();
+  crate::rope::syms_of_rope ();
+  crate::jit::syms_of_jit ();
+  crate::gc_engine::syms_of_gc_engine ();
+  crate::worker_bridge::syms_of_worker_pool ();
   #[cfg (feature = "have_window_system")] {
   syms_of_fringe ();
   syms_of_image ();

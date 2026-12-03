@@ -15,7 +15,7 @@ categories = ["compilers", "development-tools"]
 path = "src/lib.rs"
 
 [features]
-default = []
+default = ["cranelift_jit"]
 isolate_vm = []
 tty_terminfo = []
 have_ns = []
@@ -27,5 +27,15 @@ enable_checking = []
 femacs_gc_observer = []
 femacs_gc_generational = []
 femacs_gc_observer_test_hooks = []
+cranelift_jit = [
+    "dep:cranelift-codegen",
+    "dep:cranelift-frontend",
+    "dep:cranelift-native",
+    "dep:object",
+]
 
 [dependencies]
+cranelift-codegen = { version = "0.128.4", optional = true }
+cranelift-frontend = { version = "0.128.4", optional = true }
+cranelift-native = { version = "0.128.4", optional = true }
+object = { version = "0.37.3", default-features = false, features = ["write_std", "macho", "elf", "coff"], optional = true }

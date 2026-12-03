@@ -246,6 +246,7 @@ macro_rules! GET_INTERVAL_OBJECT {
 pub fn set_interval_object (i: INTERVAL, obj: Lisp_Object)
 {
   eassert! (BUFFERP (obj) || STRINGP (obj));
+  crate::gc_engine::write_barrier_value (obj);
   interval_bits! (up_obj, i, true);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*(i as *mut interval)).up.obj = obj; }
 }
@@ -260,6 +261,7 @@ pub fn set_interval_parent (i: INTERVAL, parent: INTERVAL)
 #[inline(always)]
 pub fn set_interval_plist (i: INTERVAL, plist: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (plist);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*(i as *mut interval)).plist = plist; }
 }
 

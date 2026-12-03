@@ -518,7 +518,7 @@ pub enum mem_type
   MEM_TYPE_SPARE
 }
 
-fn deadp (x: Lisp_Object) -> bool
+pub(crate) fn deadp (x: Lisp_Object) -> bool
 {
   return BASE_EQ (x, dead_object ());
 }
@@ -2268,6 +2268,14 @@ unsafe fn allocate_string () -> *mut Lisp_String
   (*strings_consed.as_mut_ptr ()) += 1;
   tally_consing (std::mem::size_of::<Lisp_String> () as ptrdiff_t);
 
+  let phase = crate::gc_engine::major_phase ();
+  if phase == crate::gc_engine::MajorGcPhase::Marking
+      || phase == crate::gc_engine::MajorGcPhase::Remark
+    {
+      let sobj = make_lisp_ptr (s as *mut c_void, Lisp_Type::Lisp_String);
+      crate::gc_engine::note_alloc_noncons (sobj);
+    }
+
   /* C 1729-1739 (`#ifdef GC_CHECK_STRING_BYTES`) is dead.  */
   #[cfg (feature = "gc_check_string_bytes")]
   {
@@ -3204,6 +3212,7 @@ pub extern "C-unwind" fn make_float (float_value: f64) -> Lisp_Object
   eassert! (!XFLOAT_MARKED_P! (XFLOAT (val)));
   tally_consing (std::mem::size_of::<Lisp_Float> () as ptrdiff_t);
   (*floats_consed.as_mut_ptr ()) += 1;
+  crate::gc_engine::note_alloc_noncons (val);
   return val;
 
   }
@@ -3371,10 +3380,22 @@ pub unsafe extern "C-unwind" fn free_cons (ptr: *mut Lisp_Cons)
   { gc_collector::clear_cell(ptr); }
   #[cfg(feature = "femacs_gc_observer")]
   { gc_observation::cons_retire(ptr, true); }
+  let nbytes: ptrdiff_t = std::mem::size_of::<Lisp_Cons> () as ptrdiff_t;
+  if crate::gc_engine::is_nursery_ptr (ptr as *const c_void)
+    {
+      crate::gc_engine::free_nursery_cons (ptr);
+      tally_consing (- nbytes);
+      return;
+    }
+  if crate::gc_engine::major_phase () != crate::gc_engine::MajorGcPhase::Idle
+    {
+      (*ptr).u.s.car = dead_object ();
+      tally_consing (- nbytes);
+      return;
+    }
   (*ptr).u.s.u.chain = (*cons_free_list.as_mut_ptr ());
   (*ptr).u.s.car = dead_object ();
   (*cons_free_list.as_mut_ptr ()) = ptr;
-  let nbytes: ptrdiff_t = std::mem::size_of::<Lisp_Cons> () as ptrdiff_t;
   tally_consing (- nbytes);
   ASAN_POISON_CONS! (ptr);
 
@@ -3386,6 +3407,15 @@ DEFUN! ("cons", Fcons, Scons, 2, 2, 0,
        (car: Lisp_Object, cdr: Lisp_Object),
        {
   let mut val: Lisp_Object;
+
+  if let Some (nval) = crate::gc_engine::try_alloc_nursery_cons (car, cdr)
+    {
+      (*consing_until_gc.as_mut_ptr ()) -= std::mem::size_of::<Lisp_Cons> () as EMACS_INT;
+      (*cons_cells_consed.as_mut_ptr ()) += 1;
+      #[cfg(feature = "femacs_gc_observer")]
+      { gc_observation::cons_birth(lisp_h_XCONS_untracked(nval)); }
+      return nval;
+    }
 
   if !(*cons_free_list.as_mut_ptr ()).is_null ()
     {
@@ -3422,6 +3452,7 @@ DEFUN! ("cons", Fcons, Scons, 2, 2, 0,
   (*cell).u.s.car = car;
   (*cell).u.s.u.cdr = cdr;
   eassert! (!XCONS_MARKED_P! (cell));
+  crate::gc_engine::note_cons_allocated_black (cell, car, cdr);
   (*consing_until_gc.as_mut_ptr ()) -= std::mem::size_of::<Lisp_Cons> () as EMACS_INT;
   (*cons_cells_consed.as_mut_ptr ()) += 1;
   #[cfg(feature = "femacs_gc_generational")]
@@ -4337,6 +4368,7 @@ unsafe fn allocate_vectorlike (len: ptrdiff_t, clearit: bool) -> *mut Lisp_Vecto
 
   tally_consing (nbytes);
   (*vector_cells_consed.as_mut_ptr ()) += len;
+  crate::gc_engine::note_alloc_vectorlike (p);
 
   return p;
 
@@ -4719,6 +4751,7 @@ DEFUN! ("make-symbol", Fmake_symbol, Smake_symbol, 1, 1, 0,
   init_symbol (val, name);
   tally_consing (std::mem::size_of::<Lisp_Symbol> () as ptrdiff_t);
   (*symbols_consed.as_mut_ptr ()) += 1;
+  crate::gc_engine::note_alloc_noncons (val);
   return val;
 });
 
@@ -7203,14 +7236,6 @@ pub extern "C-unwind" fn maybe_garbage_collect ()
 {
   // SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers.
   unsafe {
-  /* Young cadence is an Automatic request at this safepoint only.  It must
-     not run inside Fcons/tally_consing, must not rewrite consing_until_gc to
-     fake a heap-threshold trip, and must not bump first (bump can restore a
-     positive threshold and skip the cycle — the rejected arm path).  Explicit
-     garbage_collect stays Full.  Retention caps in choose_cycle are unchanged.
-     Because cadence ignores a positive consing_until_gc, refuse while
-     garbage_collection_inhibited or gc_in_progress before entering
-     garbage_collect_impl (which asserts weak tables before the inhibit check).  */
   #[cfg(feature = "femacs_gc_generational")]
   if (*garbage_collection_inhibited.as_mut_ptr ()) == 0
     && !(*gc_in_progress.as_mut_ptr ())
@@ -7219,6 +7244,29 @@ pub extern "C-unwind" fn maybe_garbage_collect ()
       garbage_collect_impl(GcRequest::Automatic);
       return;
     }
+
+  if (*initialized.as_mut_ptr ())
+     && NILP ((*Vpurify_flag.as_mut_ptr ()))
+     && (*garbage_collection_inhibited.as_mut_ptr ()) == 0
+     && !(*gc_in_progress.as_mut_ptr ())
+    {
+      if crate::gc_engine::step_active_incremental ()
+	{ return; }
+      if crate::gc_engine::minor_pending ()
+	{
+	  crate::gc_engine::run_minor_gc ();
+	  if bump_consing_until_gc ((*gc_cons_threshold.as_mut_ptr ()) as intmax_t, (*Vgc_cons_percentage.as_mut_ptr ())) < 0
+	    { crate::gc_engine::start_and_step_major (); }
+	  return;
+	}
+      if bump_consing_until_gc ((*gc_cons_threshold.as_mut_ptr ()) as intmax_t, (*Vgc_cons_percentage.as_mut_ptr ())) < 0
+	{
+	  crate::gc_engine::start_and_step_major ();
+	  return;
+	}
+      return;
+    }
+
   if bump_consing_until_gc ((*gc_cons_threshold.as_mut_ptr ()) as intmax_t, (*Vgc_cons_percentage.as_mut_ptr ())) < 0
     { garbage_collect_impl(GcRequest::Automatic); }
 
@@ -7339,6 +7387,8 @@ unsafe fn garbage_collect_impl(request: GcRequest)
 
   if (*garbage_collection_inhibited.as_mut_ptr ()) != 0
     { return; }
+
+  crate::gc_engine::prepare_for_full_gc ();
 
   #[cfg(feature = "femacs_gc_generational")]
   let mut collector_guard = gc_collector::CollectorCycleGuard::empty();
@@ -8374,6 +8424,8 @@ unsafe fn process_mark_stack (base_sp: ptrdiff_t)
   while (*mark_stk.as_mut_ptr ()).sp > base_sp
     {
       let mut obj: Lisp_Object = mark_stack_pop ();
+      if crate::gc_engine::intercept_mark_object (obj)
+	{ continue; }
     'mark_obj: loop
       {
       let mut po: *mut c_void = XPNTR (obj);
@@ -8936,6 +8988,10 @@ unsafe fn sweep_conses ()
     }
   (*gcstat.as_mut_ptr ()).total_conses = num_used;
   (*gcstat.as_mut_ptr ()).total_free_conses = num_free;
+  let (n_used, n_free) = crate::gc_engine::finalize_full_gc_nursery ();
+  (*gcstat.as_mut_ptr ()).total_conses += n_used as object_ct;
+  (*gcstat.as_mut_ptr ()).total_free_conses += n_free as object_ct;
+  crate::jit::bump_function_def_epoch ();
 
   }
 }
@@ -9563,6 +9619,7 @@ pub unsafe extern "C-unwind" fn init_alloc ()
 {
   // SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers.
   unsafe {
+  crate::gc_engine::reset_state ();
   #[cfg(feature = "femacs_gc_generational")]
   { gc_collector::reset_process(); }
   #[cfg(feature = "have_native_comp")]
@@ -10039,5 +10096,418 @@ pub(crate) fn teardown_isolate_heap ()
     let root = *mem_root.as_ptr ();
     *mem_root.as_mut_ptr () = MEM_NIL! ();
     free_mem_tree_nodes (root, MEM_NIL! ());
+  }
+}
+
+/// Register one aligned `cons_block`-sized nursery chunk into `mem_root` as `MEM_TYPE_CONS`.
+pub(crate) unsafe fn gc_register_nursery_block (ptr: *mut c_void, bytes: usize) {
+  // SAFETY: VM lock held; caller provides valid `BLOCK_ALIGN`-aligned block of `bytes`.
+  unsafe {
+    mem_insert (ptr, ptr.add (bytes), mem_type::MEM_TYPE_CONS);
+  }
+}
+
+/// Clear `gcmarkbits` across all old-gen `cons_block`s before incremental marking begins.
+pub(crate) unsafe fn gc_clear_all_cons_markbits () {
+  // SAFETY: VM lock held during single-threaded safepoint.
+  unsafe {
+    let mut blk = *cons_block.as_mut_ptr ();
+    while !blk.is_null () {
+      (*blk).gcmarkbits.fill (0);
+      blk = (*blk).next;
+    }
+  }
+}
+
+/// Mark a single old-gen cons cell black (used for allocate-black during incremental Marking).
+#[inline(always)]
+pub(crate) unsafe fn gc_mark_cons_cell (cell: *mut Lisp_Cons) {
+  // SAFETY: `cell` belongs to a registered old-gen `cons_block`.
+  unsafe {
+    XMARK_CONS! (cell);
+  }
+}
+
+/// Test-and-set mark bit in `cons_block.gcmarkbits`; returns `true` if it was ALREADY marked.
+#[inline(always)]
+pub(crate) unsafe fn gc_test_and_set_cons_mark (cell: *mut Lisp_Cons) -> bool {
+  // SAFETY: `cell` is a non-pdumper heap `Lisp_Cons` inside an aligned `cons_block`.
+  unsafe {
+    let b = CONS_BLOCK! (cell);
+    let idx = CONS_INDEX! (cell);
+    let word = idx / BITS_PER_BITS_WORD as usize;
+    let mask: bits_word = (1 as bits_word) << (idx % BITS_PER_BITS_WORD as usize);
+    if ((*b).gcmarkbits[word] & mask) != 0 {
+      return true;
+    }
+    (*b).gcmarkbits[word] |= mask;
+    false
+  }
+}
+
+/// Scan C stack, `bc` frames, `specpdl`, `sa_stack`, static & thread roots for Minor GC
+/// (or seed incremental Major GC when `is_remark == false`).
+pub(crate) unsafe fn gc_scan_minor_roots (is_remark: bool) {
+  // SAFETY: Active Lisp thread under VM lock; `intercept_mark_object` filters/captures objects.
+  unsafe {
+    let visitor: gc_root_visitor = gc_root_visitor { visit: Some (mark_object_root_visitor), data: std::ptr::null_mut () };
+    visit_static_gc_roots (visitor);
+    crate::roots::mark_persistent_roots (|obj| { mark_object (obj); });
+    mark_lread ();
+    if is_remark {
+      mark_terminals ();
+    } else {
+      let mut t: *mut terminal = *terminal_list.as_mut_ptr ();
+      while !t.is_null () {
+        let tobj = make_lisp_ptr (t as *mut c_void, Lisp_Type::Lisp_Vectorlike);
+        mark_object (tobj);
+        let tvec = t as *mut Lisp_Vector;
+        let tslots = ((*tvec).header.size & !ARRAY_MARK_FLAG) & PSEUDOVECTOR_SIZE_MASK;
+        mark_objects ((*tvec).contents.as_mut_ptr (), tslots);
+        t = (*t).next_terminal;
+      }
+      let mut thr = *all_threads.as_mut_ptr ();
+      while !thr.is_null () {
+        let tvec = thr as *mut Lisp_Vector;
+        let tslots = ((*tvec).header.size & !ARRAY_MARK_FLAG) & PSEUDOVECTOR_SIZE_MASK;
+        mark_objects ((*tvec).contents.as_mut_ptr (), tslots);
+        thr = (*thr).next_thread;
+      }
+    }
+    mark_kboards ();
+    mark_threads ();
+    let mut block: *mut sa_stack_block = *sa_stack_top.as_mut_ptr ();
+    while !block.is_null () {
+      mark_memory ((*block).base as *const c_void, ((*block).base as *const u8).offset ((*block).used as isize) as *const c_void);
+      block = (*block).next;
+    }
+    block = *sa_stack_free.as_mut_ptr ();
+    while !block.is_null () {
+      if (*block).used != 0 {
+        mark_memory ((*block).base as *const c_void, ((*block).base as *const u8).offset ((*block).used as isize) as *const c_void);
+      }
+      block = (*block).next_free;
+    }
+    mark_composite ();
+    mark_profiler ();
+    #[cfg (feature = "have_window_system")]
+    { mark_fringe_data (); }
+    #[cfg (feature = "have_ns")]
+    { mark_nsterm (); }
+    mark_fns ();
+  }
+}
+
+/// Seed initial root objects onto incremental Major GC's gray stack.
+pub(crate) unsafe fn gc_seed_incremental_major_roots () {
+  // SAFETY: Active Lisp thread; `major_seed_active == true` redirects `process_mark_stack` pops.
+  unsafe {
+    gc_scan_minor_roots (false);
+    let mut tail = *Vbuffer_alist.as_mut_ptr ();
+    while CONSP (tail) {
+      let entry = XCAR (tail);
+      if CONSP (entry) {
+        mark_object (XCDR (entry));
+      }
+      tail = XCDR (tail);
+    }
+  }
+}
+
+/// Atomic Remark + Non-Cons Sweep transition from `Marking` to `Sweeping`.
+pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
+  visited: &std::collections::HashSet<usize>,
+  remark_list: &[Lisp_Object],
+  dirty: &[Lisp_Object],
+  nursery_rem: &[Lisp_Object],
+  new_allocs: &[Lisp_Object],
+  late_gray: &[Lisp_Object],
+  young_vecs: &mut Vec<usize>,
+) -> (*mut cons_block, c_int) {
+  // SAFETY: Active Lisp thread under VM lock; sets mark bits cleanly without returning to mutator
+  // until all non-cons sweeps and `pdumper_clear_marks()` complete.
+  unsafe {
+    block_input ();
+    shrink_regexp_cache ();
+    (*gc_in_progress.as_mut_ptr ()) = true;
+    crate::state::begin_gc_root_cycle ();
+    mark_object (Qnil ());
+
+    let mut skip_set: std::collections::HashSet<usize> =
+      remark_list.iter ().map (|&o| o as usize).collect ();
+    for &o in new_allocs {
+      skip_set.insert (o as usize);
+    }
+
+    // Pass 1: Mark already-traced non-pdumper heap objects in `visited` directly without
+    // re-pushing child slots, skipping `skip_set` so Pass 2 traces newly populated slots.
+    for &raw_obj in visited {
+      if skip_set.contains (&raw_obj) {
+        continue;
+      }
+      let obj = raw_obj as Lisp_Object;
+      if FIXNUMP (obj) || NILP (obj) || deadp (obj) || hash_unused_entry_key_p (obj) {
+        continue;
+      }
+      match XTYPE (obj) {
+        Lisp_Type::Lisp_String => {
+          let ptr = XSTRING (obj);
+          if ptr.is_null () {
+            continue;
+          }
+          if (*ptr).u.s.intervals.is_null () {
+            if pdumper_object_p (ptr as *mut c_void) {
+              if !pdumper_cold_object_p (ptr as *const c_void) {
+                pdumper_set_marked (ptr as *mut c_void);
+              }
+            } else {
+              XMARK_STRING! (ptr);
+            }
+          } else {
+            mark_object (obj);
+          }
+        }
+        Lisp_Type::Lisp_Float => {
+          let f = XFLOAT (obj);
+          if !f.is_null () && !pdumper_object_p (f as *mut c_void) {
+            XFLOAT_MARK! (f);
+          }
+        }
+        Lisp_Type::Lisp_Symbol => {
+          let sym = XSYMBOL (obj);
+          let redir = ((*sym).u.s.bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT;
+          if redir == SYMBOL_PLAINVAL {
+            if pdumper_object_p (sym as *mut c_void) {
+              pdumper_set_marked (sym as *mut c_void);
+            } else {
+              set_symbol_marked (sym);
+            }
+          } else {
+            mark_object (obj);
+          }
+          let next_sym = (*sym).u.s.next;
+          if !next_sym.is_null () {
+            let next_obj = make_lisp_symbol (next_sym);
+            if !pdumper_object_p (next_sym as *const c_void) && !visited.contains (&(next_obj as usize)) {
+              mark_object (next_obj);
+            }
+          }
+        }
+        Lisp_Type::Lisp_Vectorlike => {
+          let ptr = XVECTOR (obj);
+          let sz = (*ptr).header.size;
+          if (sz & PSEUDOVECTOR_FLAG) == 0 {
+            set_vector_marked (ptr);
+          } else {
+            match PSEUDOVECTOR_TYPE (ptr) {
+              pvec_type::PVEC_CLOSURE
+              | pvec_type::PVEC_RECORD
+              | pvec_type::PVEC_CHAR_TABLE
+              | pvec_type::PVEC_SUB_CHAR_TABLE
+              | pvec_type::PVEC_BIGNUM
+              | pvec_type::PVEC_OBARRAY => {
+                set_vector_marked (ptr);
+              }
+              pvec_type::PVEC_BOOL_VECTOR => {
+                if !pdumper_object_p (ptr as *mut c_void) {
+                  XMARK_VECTOR! (ptr);
+                } else if !pdumper_cold_object_p (ptr as *const c_void) {
+                  pdumper_set_marked (ptr as *mut c_void);
+                }
+              }
+              pvec_type::PVEC_HASH_TABLE => {
+                let h = ptr as *const Lisp_Hash_Table;
+                if ((*h).bits & HASH_WEAKNESS_MASK) == 0 {
+                  set_vector_marked (ptr);
+                } else {
+                  mark_object (obj);
+                }
+              }
+              pvec_type::PVEC_SUBR => {
+                if pdumper_object_p (ptr as *mut c_void) {
+                  pdumper_set_marked (ptr as *mut c_void);
+                }
+                #[cfg (feature = "have_native_comp")]
+                if NATIVE_COMP_FUNCTIONP (obj) {
+                  mark_object (obj);
+                }
+              }
+              _ => {
+                mark_object (obj);
+              }
+            }
+          }
+        }
+        Lisp_Type::Lisp_Cons => {
+          if pdumper_object_p (XPNTR (obj)) {
+            pdumper_set_marked (XPNTR (obj));
+          }
+        }
+        _ => {}
+      }
+    }
+
+    // Pass 2: Small remark of late write-barrier objects, newly allocated objects during marking,
+    // deferred black roots, dirty old conses, nursery remembered roots, and ephemeral roots.
+    for &obj in late_gray.iter ().chain (new_allocs.iter ()).chain (remark_list.iter ()) {
+      if !FIXNUMP (obj) && !NILP (obj) && !deadp (obj) && !hash_unused_entry_key_p (obj) {
+        if CONSP (obj) && !pdumper_object_p (obj as *mut c_void) {
+          let cell = lisp_h_XCONS_untracked (obj);
+          if deadp ((*cell).u.s.car) {
+            continue;
+          }
+        }
+        mark_object (obj);
+        if STRINGP (obj) {
+          let s = XSTRING (obj);
+          if !s.is_null () && !(*s).u.s.intervals.is_null () {
+            mark_interval_tree ((*s).u.s.intervals);
+          }
+        }
+      }
+    }
+    for &c in dirty {
+      if CONSP (c) && !pdumper_object_p (c as *mut c_void) {
+        let cell = lisp_h_XCONS_untracked (c);
+        if !deadp ((*cell).u.s.car) {
+          mark_object ((*cell).u.s.car);
+          mark_object ((*cell).u.s.u.cdr);
+        }
+      }
+    }
+    for &obj in nursery_rem {
+      if !FIXNUMP (obj) && !NILP (obj) && !deadp (obj) && !hash_unused_entry_key_p (obj) {
+        if CONSP (obj) && !pdumper_object_p (obj as *mut c_void) {
+          let cell = lisp_h_XCONS_untracked (obj);
+          if deadp ((*cell).u.s.car) {
+            continue;
+          }
+        }
+        mark_object (obj);
+      }
+    }
+
+    // Re-scan ephemeral roots (C stack, `bc`, `specpdl`, `sa_stack`, threads) & buffer roots.
+    gc_scan_minor_roots (true);
+    compact_font_caches! ();
+    let mut tail = *Vbuffer_alist.as_mut_ptr ();
+    while CONSP (tail) {
+      let buf_obj = XCDR (XCAR (tail));
+      mark_object (buf_obj);
+      let nextb = XBUFFER (buf_obj);
+      if !EQ (BVAR! (nextb, undo_list_), Qt ()) {
+        bset_undo_list (nextb, compact_undo_list (BVAR! (nextb, undo_list_)));
+      }
+      mark_object (BVAR! (nextb, undo_list_));
+      tail = XCDR (tail);
+    }
+
+    queue_doomed_finalizers (doomed_finalizers.as_mut_ptr (), finalizers.as_mut_ptr ());
+    mark_finalizer_list (doomed_finalizers.as_mut_ptr ());
+    mark_and_sweep_weak_table_contents ();
+
+    // Prune dead young vectors before `sweep_vectors()` frees unreachable blocks.
+    young_vecs.retain (|&p| p != 0 && vector_marked_p (p as *const Lisp_Vector));
+
+    // Pass 3: Sweep non-cons allocations synchronously so zero `ARRAY_MARK_FLAG` bits remain live.
+    sweep_strings ();
+    sweep_floats ();
+    sweep_intervals ();
+    sweep_symbols ();
+    sweep_buffers ();
+    sweep_vectors ();
+    pdumper_clear_marks ();
+    unmark_main_thread ();
+
+    (*cons_free_list.as_mut_ptr ()) = std::ptr::null_mut ();
+    let cursor = *cons_block.as_mut_ptr ();
+    let first_lim = *cons_block_index.as_mut_ptr ();
+    (*gc_in_progress.as_mut_ptr ()) = false;
+    crate::state::finish_gc_root_cycle ();
+    unblock_input ();
+    (cursor, first_lim)
+  }
+}
+
+/// Sweep a single old-gen `cons_block` during incremental `MajorGcPhase::Sweeping`.
+pub(crate) unsafe fn gc_sweep_one_cons_block (
+  cblk: *mut cons_block,
+  mut prev_blk: *mut cons_block,
+  lim: c_int,
+  num_free_so_far: object_ct,
+) -> (*mut cons_block, *mut cons_block, object_ct, object_ct) {
+  // SAFETY: VM lock held; `cblk` belongs to old-gen `cons_block` chain.
+  unsafe {
+    let next = (*cblk).next;
+    let ilim = (lim + BITS_PER_BITS_WORD as c_int - 1) / BITS_PER_BITS_WORD as c_int;
+    let mut this_free: c_int = 0;
+    let mut num_used: object_ct = 0;
+    let mut i = 0;
+    while i < ilim {
+      let markword: bits_word = (*cblk).gcmarkbits[i as usize];
+      if markword == BITS_WORD_MAX {
+        (*cblk).gcmarkbits[i as usize] = 0;
+        num_used += BITS_PER_BITS_WORD as object_ct;
+      } else {
+        let start = i * BITS_PER_BITS_WORD as c_int;
+        let mut stop = lim - start;
+        if stop > BITS_PER_BITS_WORD as c_int {
+          stop = BITS_PER_BITS_WORD as c_int;
+        }
+        stop += start;
+        let mut pos = start;
+        while pos < stop {
+          if (markword & ((1 as bits_word) << (pos - start) as usize)) == 0 {
+            this_free += 1;
+            (*cblk).conses[pos as usize].u.s.u.chain = *cons_free_list.as_mut_ptr ();
+            *cons_free_list.as_mut_ptr () = &raw mut (*cblk).conses[pos as usize];
+            (*(*cons_free_list.as_mut_ptr ())).u.s.car = dead_object ();
+          } else {
+            num_used += 1;
+          }
+          pos += 1;
+        }
+        (*cblk).gcmarkbits[i as usize] = 0;
+      }
+      i += 1;
+    }
+
+    if lim == CONS_BLOCK_SIZE as c_int && this_free == CONS_BLOCK_SIZE as c_int && num_free_so_far > CONS_BLOCK_SIZE as object_ct {
+      if prev_blk.is_null () {
+        if *cons_block.as_mut_ptr () == cblk {
+          *cons_block.as_mut_ptr () = next;
+        } else {
+          let mut p = *cons_block.as_mut_ptr ();
+          while !p.is_null () && (*p).next != cblk {
+            p = (*p).next;
+          }
+          if !p.is_null () {
+            (*p).next = next;
+            prev_blk = p;
+          }
+        }
+      } else {
+        (*prev_blk).next = next;
+      }
+      *cons_free_list.as_mut_ptr () = (*cblk).conses[0].u.s.u.chain;
+      lisp_align_free (cblk as *mut c_void);
+      return (next, prev_blk, num_used, 0);
+    }
+
+    (next, cblk, num_used, this_free as object_ct)
+  }
+}
+
+/// Finalize incremental Major GC stats and reset `consing_until_gc` threshold.
+pub(crate) unsafe fn gc_finish_incremental_major (used: object_ct, free: object_ct) {
+  // SAFETY: Called on active Lisp thread after last old-gen `cons_block` sweep completes.
+  unsafe {
+    let (n_used, n_free) = crate::gc_engine::nursery_live_and_free ();
+    (*gcstat.as_mut_ptr ()).total_conses = used + n_used as object_ct;
+    (*gcstat.as_mut_ptr ()).total_free_conses = free + n_free as object_ct;
+    (*consing_until_gc.as_mut_ptr ()) = consing_threshold ((*gc_cons_threshold.as_mut_ptr ()) as intmax_t, (*Vgc_cons_percentage.as_mut_ptr ()), 0);
+    (*gc_threshold.as_mut_ptr ()) = (*consing_until_gc.as_mut_ptr ());
+    (*gcs_done.as_mut_ptr ()) += 1;
+    run_finalizers (doomed_finalizers.as_mut_ptr ());
   }
 }

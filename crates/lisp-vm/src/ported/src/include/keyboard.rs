@@ -118,35 +118,35 @@ pub union buffered_input_event
 // keyboard.h 188-228.
 #[inline(always)]
 pub fn kset_default_minibuffer_frame (kb: *mut kboard, val: Lisp_Object)
-{ /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*kb).Vdefault_minibuffer_frame_ = val; } }
+{ crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*kb).Vdefault_minibuffer_frame_ = val; } }
 
 #[inline(always)]
 pub fn kset_defining_kbd_macro (kb: *mut kboard, val: Lisp_Object)
-{ unsafe { (*kb).defining_kbd_macro_ = val; } }
+{ crate::gc_engine::write_barrier_value (val); unsafe { (*kb).defining_kbd_macro_ = val; } }
 
 #[inline(always)]
 pub fn kset_input_decode_map (kb: *mut kboard, val: Lisp_Object)
-{ /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*kb).Vinput_decode_map_ = val; } }
+{ crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*kb).Vinput_decode_map_ = val; } }
 
 #[inline(always)]
 pub fn kset_last_command (kb: *mut kboard, val: Lisp_Object)
-{ unsafe { (*kb).Vlast_command_ = val; } }
+{ crate::gc_engine::write_barrier_value (val); unsafe { (*kb).Vlast_command_ = val; } }
 
 #[inline(always)]
 pub fn kset_last_kbd_macro (kb: *mut kboard, val: Lisp_Object)
-{ /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*kb).Vlast_kbd_macro_ = val; } }
+{ crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*kb).Vlast_kbd_macro_ = val; } }
 
 #[inline(always)]
 pub fn kset_prefix_arg (kb: *mut kboard, val: Lisp_Object)
-{ unsafe { (*kb).Vprefix_arg_ = val; } }
+{ crate::gc_engine::write_barrier_value (val); unsafe { (*kb).Vprefix_arg_ = val; } }
 
 #[inline(always)]
 pub fn kset_system_key_alist (kb: *mut kboard, val: Lisp_Object)
-{ /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*kb).Vsystem_key_alist_ = val; } }
+{ crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*kb).Vsystem_key_alist_ = val; } }
 
 #[inline(always)]
 pub fn kset_window_system (kb: *mut kboard, val: Lisp_Object)
-{ unsafe { (*kb).Vwindow_system_ = val; } }
+{ crate::gc_engine::write_barrier_value (val); unsafe { (*kb).Vwindow_system_ = val; } }
 
 // keyboard.h 495-500: the prototype the inline calls.
 unsafe extern "C-unwind" { pub fn kbd_buffer_store_buffered_event (e: *mut buffered_input_event,
@@ -644,6 +644,7 @@ pub fn current_kboard_prepare_append_macro_buffer (len: ptrdiff_t) {
 
 #[inline(always)]
 pub fn current_kboard_write_macro_slot (idx: ptrdiff_t, val: Lisp_Object) {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: caller ensures `0 <= idx < kbd_macro_bufsize` on live `current_kboard`. */
   unsafe {
     let kb = *current_kboard.as_mut_ptr ();

@@ -904,6 +904,7 @@ pub use self::cons_generation_decls::*;
 #[inline(always)]
 pub fn XCONS (a: Lisp_Object) -> *mut Lisp_Cons {
     let pointer = lisp_h_XCONS_untracked(a);
+    crate::gc_engine::note_raw_cons_escape (a);
     #[cfg(feature = "femacs_gc_generational")]
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { femacs_gc_cons_escaped(a); }
     pointer
@@ -942,6 +943,7 @@ pub fn XCDR (c: Lisp_Object) -> Lisp_Object { lisp_h_XCDR (c) }
 #[inline(always)]
 pub fn XSETCAR (c: Lisp_Object, n: Lisp_Object) {
     assert! (CONSP (c));
+    crate::gc_engine::write_barrier_value (n);
     /* SAFETY: `CONSP(c)` verified above; writes valid `Lisp_Object` `n` and records GC write barrier. */
     unsafe {
         (*lisp_h_XCONS_untracked(c)).u.s.car = n;
@@ -953,6 +955,7 @@ pub fn XSETCAR (c: Lisp_Object, n: Lisp_Object) {
 #[inline(always)]
 pub fn XSETCDR (c: Lisp_Object, n: Lisp_Object) {
     assert! (CONSP (c));
+    crate::gc_engine::write_barrier_value (n);
     /* SAFETY: `CONSP(c)` verified above; writes valid `Lisp_Object` `n` and records GC write barrier. */
     unsafe {
         (*lisp_h_XCONS_untracked(c)).u.s.u.cdr = n;
@@ -1477,6 +1480,7 @@ pub fn aref_addr (array: Lisp_Object, idx: isize) -> *mut Lisp_Object {
 #[inline(always)]
 pub fn ASET (array: Lisp_Object, idx: isize, val: Lisp_Object) {
     assert! (0 <= idx && idx < lisp_vectorlike_slot_len (array));
+    crate::gc_engine::write_barrier_value (val);
     /* SAFETY: `VECTORLIKEP(array)` and `0 <= idx < slot_len` verified above. */
     unsafe { FAM_ELEM! ((*XVECTOR (array)).contents, idx) = val }
 }
@@ -1484,6 +1488,7 @@ pub fn ASET (array: Lisp_Object, idx: isize, val: Lisp_Object) {
 #[inline(always)]
 pub fn gc_aset (array: Lisp_Object, idx: isize, val: Lisp_Object) {
     eassert! (0 <= idx && idx < gc_asize (array));
+    crate::gc_engine::write_barrier_value (val);
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { FAM_ELEM! ((*XVECTOR (array)).contents, idx) = val }
 }
 
@@ -1632,6 +1637,7 @@ pub fn SYMBOL_FWD (sym: *mut Lisp_Symbol) -> *mut c_void {
 #[inline(always)]
 pub fn SET_SYMBOL_VAL (sym: *mut Lisp_Symbol, v: Lisp_Object) {
     eassert! (/* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { ((*sym).u.s.bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT } == SYMBOL_PLAINVAL);
+    crate::gc_engine::write_barrier_value (v);
     unsafe { (*sym).u.s.val.value = v }
 }
 
@@ -2230,6 +2236,9 @@ pub fn xvector_contents (a: Lisp_Object) -> *mut c_void { xvector_contents_addr 
 pub fn vcopy (v: Lisp_Object, offset: isize, args: *const Lisp_Object, count: isize) {
     eassert! (0 <= offset && 0 <= count && offset + count <= ASIZE (v));
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe {
+        for i in 0..count {
+            crate::gc_engine::write_barrier_value (*args.offset (i));
+        }
         std::ptr::copy_nonoverlapping (args, xvector_contents_addr (v, offset) as *mut Lisp_Object,
                                        count as usize)
     }
@@ -2360,16 +2369,22 @@ pub fn flush_stack_barrier () {
 
 #[inline(always)]
 pub fn set_symbol_function (sym: Lisp_Object, function: Lisp_Object) {
+    crate::jit::bump_function_def_epoch ();
+    crate::gc_engine::write_barrier_value (function);
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*XSYMBOL (sym)).u.s.function = function }
 }
 
 #[inline(always)]
 pub fn set_symbol_plist (sym: Lisp_Object, plist: Lisp_Object) {
+    crate::gc_engine::write_barrier_value (plist);
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*XSYMBOL (sym)).u.s.plist = plist }
 }
 
 #[inline(always)]
 pub fn set_symbol_next (sym: Lisp_Object, next: *mut Lisp_Symbol) {
+    if !next.is_null () {
+        crate::gc_engine::write_barrier_value (make_lisp_symbol (next));
+    }
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*XSYMBOL (sym)).u.s.next = next }
 }
 
@@ -2389,6 +2404,7 @@ pub fn make_symbol_constant (sym: Lisp_Object) {
 
 #[inline(always)]
 pub fn set_overlay_plist (overlay: Lisp_Object, plist: Lisp_Object) {
+    crate::gc_engine::write_barrier_value (plist);
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*XOVERLAY (overlay)).plist = plist }
 }
 
@@ -2404,17 +2420,20 @@ pub fn set_string_intervals (s: Lisp_Object, i: *mut c_void) {
 
 #[inline(always)]
 pub fn set_char_table_defalt (table: Lisp_Object, val: Lisp_Object) {
+    crate::gc_engine::write_barrier_value (val);
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*XCHAR_TABLE (table)).defalt = val }
 }
 
 #[inline(always)]
 pub fn set_char_table_purpose (table: Lisp_Object, val: Lisp_Object) {
+    crate::gc_engine::write_barrier_value (val);
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*XCHAR_TABLE (table)).purpose = val }
 }
 
 #[inline(always)]
 pub fn set_char_table_extras (table: Lisp_Object, idx: isize, val: Lisp_Object) {
     eassert! (0 <= idx && idx < CHAR_TABLE_EXTRA_SLOTS (XCHAR_TABLE (table)));
+    crate::gc_engine::write_barrier_value (val);
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { FAM_ELEM! ((*XCHAR_TABLE (table)).extras, idx) = val }
 }
 
@@ -2423,12 +2442,14 @@ pub fn set_char_table_extras (table: Lisp_Object, idx: isize, val: Lisp_Object) 
 // 403 INLINE definitions of the four mirrored headers).
 #[inline(always)]
 pub fn set_sub_char_table_contents (table: Lisp_Object, idx: isize, val: Lisp_Object) {
+    crate::gc_engine::write_barrier_value (val);
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { FAM_ELEM! ((*XSUB_CHAR_TABLE (table)).contents, idx) = val }
 }
 
 #[inline(always)]
 pub fn set_char_table_contents (table: Lisp_Object, idx: isize, val: Lisp_Object) {
     eassert! (0 <= idx && idx < (1 << CHARTAB_SIZE_BITS_0));
+    crate::gc_engine::write_barrier_value (val);
     /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { FAM_ELEM! ((*XCHAR_TABLE (table)).contents, idx) = val }
 }
 
@@ -2702,12 +2723,14 @@ pub fn INVALID_LISP_VALUE () -> Lisp_Object {
 #[inline(always)]
 pub fn set_hash_key_slot (h: *mut Lisp_Hash_Table, idx: hash_idx_t, val: Lisp_Object) {
     eassert! (idx >= 0 && idx < /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*h).table_size });
+    crate::gc_engine::write_barrier_value (val);
     unsafe { *(*h).key_and_value.add (2 * idx as usize) = val }
 }
 
 #[inline(always)]
 pub fn set_hash_value_slot (h: *mut Lisp_Hash_Table, idx: hash_idx_t, val: Lisp_Object) {
     eassert! (idx >= 0 && idx < /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*h).table_size });
+    crate::gc_engine::write_barrier_value (val);
     unsafe { *(*h).key_and_value.add (2 * idx as usize + 1) = val }
 }
 
@@ -6007,6 +6030,7 @@ pub fn char_table_parent (table: Lisp_Object) -> Lisp_Object {
 #[inline(always)]
 pub fn set_char_table_parent_raw (table: Lisp_Object, parent: Lisp_Object) {
     assert! (CHAR_TABLE_P (table));
+    crate::gc_engine::write_barrier_value (parent);
     /* SAFETY: `CHAR_TABLE_P(table)` verified above. */
     unsafe { (*XCHAR_TABLE (table)).parent = parent; }
 }
@@ -6028,6 +6052,7 @@ pub fn char_table_ascii (table: Lisp_Object) -> Lisp_Object {
 #[inline(always)]
 pub fn set_char_table_ascii_slot (table: Lisp_Object, val: Lisp_Object) {
     assert! (CHAR_TABLE_P (table));
+    crate::gc_engine::write_barrier_value (val);
     /* SAFETY: `CHAR_TABLE_P(table)` verified above. */
     unsafe { (*XCHAR_TABLE (table)).ascii = val; }
 }
@@ -6750,6 +6775,7 @@ pub fn char_table_parent_ref (table: Lisp_Object) -> Lisp_Object {
 #[inline(always)]
 pub fn set_char_table_parent_slot (table: Lisp_Object, val: Lisp_Object) {
     assert! (CHAR_TABLE_P (table));
+    crate::gc_engine::write_barrier_value (val);
     /* SAFETY: `CHAR_TABLE_P(table)` verified above. */
     unsafe { (*XCHAR_TABLE (table)).parent = val; }
 }

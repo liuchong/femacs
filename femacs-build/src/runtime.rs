@@ -61,8 +61,8 @@ pub(crate) fn parse_options(args: &[String]) -> Result<RuntimeBuildOptions, Stri
     };
     let out = PathBuf::from(required("--out")?);
     let backend_prefix = values.get("--backend-prefix").map(PathBuf::from);
-    if backend_prefix.is_some() != variant.native() {
-        return Err("--backend-prefix is required exactly for a native variant".into());
+    if backend_prefix.is_some() && !variant.native() {
+        return Err("--backend-prefix is only valid for native variants".into());
     }
     let observer = values.contains_key("--observer");
     let test_hooks = values.contains_key("--test-hooks");
@@ -101,10 +101,11 @@ pub(crate) fn canonical_config(base: &Value, opts: &RuntimeBuildOptions) -> Resu
     for section in ["macros", "features"] {
         if selected.get(section).is_none() { selected[section] = Value::Object(Map::new()); }
     }
+    let gccjit_native = opts.variant.native() && opts.backend_prefix.is_some();
     let gates = [
-        ("HAVE_NATIVE_COMP", opts.variant.native()),
-        ("HAVE_LIBGCCJIT_H", opts.variant.native()),
-        ("HAVE_LIBGCCJIT", opts.variant.native()),
+        ("HAVE_NATIVE_COMP", gccjit_native),
+        ("HAVE_LIBGCCJIT_H", gccjit_native),
+        ("HAVE_LIBGCCJIT", gccjit_native),
         ("FEMACS_GC_OBSERVER", opts.observer),
         ("FEMACS_GC_GENERATIONAL", opts.variant.collector()),
         ("FEMACS_GC_OBSERVER_TEST_HOOKS", opts.test_hooks),

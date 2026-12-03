@@ -1825,6 +1825,7 @@ DEFUN! ("find-charset-region", Ffind_charset_region, Sfind_charset_region,
 	 from = XFIXNAT (beg);
 	 stop = XFIXNAT (end);
 	 to = stop;
+	 ensure_current_gap_ready ();
 
 	 if from < GPT! () && GPT! () < to
 	   {

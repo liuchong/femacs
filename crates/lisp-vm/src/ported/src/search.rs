@@ -946,6 +946,35 @@ pub unsafe extern "C-unwind" fn find_newline (start: ptrdiff_t, start_byte: ptrd
   if ! counted.is_null ()
     { *counted = count; }
 
+  let rope_fast = ((*(*(current_buffer! ())).text).bits & (BUFFER_TEXT_ROPE_ACTIVE | BUFFER_TEXT_GAP_STALE)) != 0
+    || (count.abs () >= 1024 && (end_byte - start_byte).abs () >= 262_144);
+  if rope_fast && ((count > 0 && start < end) || (count < 0 && start > end))
+    {
+      let rope = crate::rope::snapshot_buffer_rope (current_buffer! ()).1;
+      let start_b = if start_byte == -1 { CHAR_TO_BYTE (start) } else { start_byte };
+      let s0 = (start_b - BEG_BYTE as ptrdiff_t).max (0) as usize;
+      let e0 = (end_byte - BEG_BYTE as ptrdiff_t).max (0) as usize;
+      if count > 0
+	{
+	  let (res_b, res_c, rem) = rope.find_nth_newline_forward (s0, e0, count as usize);
+	  if ! counted.is_null ()
+	    { *counted = count - rem as ptrdiff_t; }
+	  if ! bytepos.is_null ()
+	    { *bytepos = res_b as ptrdiff_t + BEG_BYTE as ptrdiff_t; }
+	  return res_c as ptrdiff_t + BEG as ptrdiff_t;
+	}
+      else
+	{
+	  let abs_cnt = count.unsigned_abs ();
+	  let (res_b, res_c, rem) = rope.find_nth_newline_backward (s0, e0, abs_cnt);
+	  if ! counted.is_null ()
+	    { *counted = -((abs_cnt - rem) as ptrdiff_t); }
+	  if ! bytepos.is_null ()
+	    { *bytepos = res_b as ptrdiff_t + BEG_BYTE as ptrdiff_t; }
+	  return res_c as ptrdiff_t + BEG as ptrdiff_t;
+	}
+    }
+
   if count > 0
     {
       while start != end
@@ -1878,6 +1907,72 @@ unsafe fn search_buffer_non_re (string: Lisp_Object, pos: ptrdiff_t,   // C 1298
   len_byte = pat.offset_from (patbuf);
   pat = patbuf;
   base_pat = patbuf;
+
+  let rope_eligible = NILP (trt)
+    && len_byte > 0
+    && (! multibyte || CHAR_HEAD_P ((*pat) as c_int))
+    && ((*(*(current_buffer! ())).text).bits & (BUFFER_TEXT_ROPE_ACTIVE | BUFFER_TEXT_GAP_STALE)) != 0;
+  if rope_eligible
+    {
+      let rope = crate::rope::snapshot_buffer_rope (current_buffer! ()).1;
+      let pat_slice = core::slice::from_raw_parts (pat as *const u8, len_byte as usize);
+      let mut rem = n.abs ();
+      let mut cur_b = pos_byte;
+      if n > 0
+	{
+	  let lim0 = (lim_byte - BEG_BYTE as ptrdiff_t).max (0) as usize;
+	  while rem > 0
+	    {
+	      let cur0 = (cur_b - BEG_BYTE as ptrdiff_t).max (0) as usize;
+	      if let Some (m0) = rope.find_bytes_forward (cur0, lim0, pat_slice)
+		{
+		  let mbeg = m0 as ptrdiff_t + BEG_BYTE as ptrdiff_t;
+		  cur_b = mbeg + len_byte;
+		  rem -= 1;
+		  if rem == 0
+		    {
+		      set_search_regs (mbeg, len_byte);
+		      let res_char = BYTE_TO_CHAR (cur_b);
+		      SAFE_FREE! (sa_count, sa_mark);
+		      return res_char;
+		    }
+		  maybe_quit ();
+		}
+	      else
+		{
+		  SAFE_FREE! (sa_count, sa_mark);
+		  return -rem;
+		}
+	    }
+	}
+      else
+	{
+	  let lim0 = (lim_byte - BEG_BYTE as ptrdiff_t).max (0) as usize;
+	  while rem > 0
+	    {
+	      let cur0 = (cur_b - BEG_BYTE as ptrdiff_t).max (0) as usize;
+	      if let Some (m0) = rope.find_bytes_backward (lim0, cur0, pat_slice)
+		{
+		  let mbeg = m0 as ptrdiff_t + BEG_BYTE as ptrdiff_t;
+		  cur_b = mbeg;
+		  rem -= 1;
+		  if rem == 0
+		    {
+		      set_search_regs (mbeg, len_byte);
+		      let res_char = BYTE_TO_CHAR (mbeg);
+		      SAFE_FREE! (sa_count, sa_mark);
+		      return res_char;
+		    }
+		  maybe_quit ();
+		}
+	      else
+		{
+		  SAFE_FREE! (sa_count, sa_mark);
+		  return -rem;
+		}
+	    }
+	}
+    }
 
   let result: EMACS_INT
     = if boyer_moore_ok
@@ -3314,6 +3409,35 @@ pub unsafe extern "C-unwind" fn find_newline1 (start: ptrdiff_t, start_byte: ptr
 
   if ! counted.is_null ()
     { *counted = count; }
+
+  let rope_fast = ((*(*(current_buffer! ())).text).bits & (BUFFER_TEXT_ROPE_ACTIVE | BUFFER_TEXT_GAP_STALE)) != 0
+    || (count.abs () >= 1024 && (end_byte - start_byte).abs () >= 262_144);
+  if rope_fast && ((count > 0 && start < end) || (count < 0 && start > end))
+    {
+      let rope = crate::rope::snapshot_buffer_rope (current_buffer! ()).1;
+      let start_b = if start_byte == -1 { CHAR_TO_BYTE (start) } else { start_byte };
+      let s0 = (start_b - BEG_BYTE as ptrdiff_t).max (0) as usize;
+      let e0 = (end_byte - BEG_BYTE as ptrdiff_t).max (0) as usize;
+      if count > 0
+	{
+	  let (res_b, res_c, rem) = rope.find_nth_newline_forward (s0, e0, count as usize);
+	  if ! counted.is_null ()
+	    { *counted = count - rem as ptrdiff_t; }
+	  if ! bytepos.is_null ()
+	    { *bytepos = res_b as ptrdiff_t + BEG_BYTE as ptrdiff_t; }
+	  return res_c as ptrdiff_t + BEG as ptrdiff_t;
+	}
+      else
+	{
+	  let abs_cnt = count.unsigned_abs ();
+	  let (res_b, res_c, rem) = rope.find_nth_newline_backward (s0, e0, abs_cnt);
+	  if ! counted.is_null ()
+	    { *counted = -((abs_cnt - rem) as ptrdiff_t); }
+	  if ! bytepos.is_null ()
+	    { *bytepos = res_b as ptrdiff_t + BEG_BYTE as ptrdiff_t; }
+	  return res_c as ptrdiff_t + BEG as ptrdiff_t;
+	}
+    }
 
   if count > 0
     {

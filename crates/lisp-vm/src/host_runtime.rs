@@ -13,8 +13,14 @@ use core::marker::PhantomData;
 use std::collections::HashMap;
 use std::ffi::{CString, OsString};
 use std::io;
+pub use crate::worker_pool::{
+    EditorWorkerPool, HighlightSpan, JobPriority, WorkerOutcome, WorkerPoolSnapshot,
+    WorkerTaskKind, global_worker_pool,
+};
+
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -167,8 +173,10 @@ const SYS_SO_TYPE: c_int = 0x1008;
 const SYS_SOL_SOCKET: c_int = 1;
 #[cfg(all(unix, not(target_os = "macos")))]
 const SYS_SO_TYPE: c_int = 3;
+
 #[cfg(unix)]
 const SYS_SOCK_STREAM: c_int = 1;
+
 #[cfg(unix)]
 const SYS_AF_UNIX: u16 = 1;
 

@@ -140,6 +140,7 @@ pub extern "C-unwind" fn move_gap_both (charpos: ptrdiff_t, bytepos: ptrdiff_t)
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
+  ensure_current_gap_ready ();
   eassert! (charpos == BYTE_TO_CHAR (bytepos)
 	    && bytepos == CHAR_TO_BYTE (charpos));
   if bytepos < GPT_BYTE! ()
@@ -628,6 +629,7 @@ pub extern "C-unwind" fn make_gap (nbytes_added: ptrdiff_t)
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
+  ensure_current_gap_ready ();
   if nbytes_added >= 0
     /* With set-buffer-multibyte on a large buffer, we can end up growing the
      * buffer *many* times.  Avoid an O(N^2) behavior by increasing by an
@@ -902,17 +904,49 @@ pub unsafe extern "C-unwind" fn insert_1_both (string: *const c_char,
        or make it smaller.  */
     { prepare_to_modify_buffer (PT! (), PT! (), std::ptr::null_mut ()); }
 
+  let rope_slice = core::slice::from_raw_parts (string as *const u8, nbytes as usize);
+  let pre_modiff = CHARS_MODIFF! ();
+
+  if crate::rope::try_rope_insert (current_buffer! (), PT_BYTE! (), rope_slice, pre_modiff)
+    {
+      record_insert (PT! (), nchars);
+      modiff_incr (&raw mut MODIFF! (), nchars);
+      CHARS_MODIFF! () = MODIFF! ();
+      ZV! () += nchars;
+      Z! () += nchars;
+      ZV_BYTE! () += nbytes;
+      Z_BYTE! () += nbytes;
+      crate::rope::sync_rope_modiff (current_buffer! (), MODIFF! ());
+      if GPT! () > Z! () { GPT! () = Z! (); GPT_BYTE! () = Z_BYTE! (); }
+      if Z! () - GPT! () < END_UNCHANGED! ()
+	{ END_UNCHANGED! () = Z! () - GPT! (); }
+
+      adjust_markers_for_insert (PT! (), PT_BYTE! (),
+				 PT! () + nchars, PT_BYTE! () + nbytes,
+				 before_markers);
+
+      offset_intervals ((current_buffer! ()), PT! (), nchars);
+
+      if !inherit && !buffer_intervals ((current_buffer! ())).is_null ()
+	{ set_text_properties (make_fixnum (PT! ()), make_fixnum (PT! () + nchars),
+			       Qnil (), Qnil (), Qnil ()); }
+
+      #[cfg(feature = "have_tree_sitter")]
+      { eassert!(nbytes >= 0); eassert!(PT_BYTE!() >= 0);
+	treesit_record_change(PT_BYTE!(), PT_BYTE!(), PT_BYTE!()+nbytes, start_linecol, start_linecol, PT!()+nchars); }
+
+      adjust_point (nchars, nbytes);
+
+      check_markers! ();
+      return;
+    }
+
+  ensure_current_gap_ready ();
   if PT! () != GPT! ()
     { move_gap_both (PT! (), PT_BYTE! ()); }
   if GAP_SIZE! () < nbytes
     { make_gap (nbytes - GAP_SIZE! ()); }
 
-  /* C 918-921's `#ifdef BYTE_COMBINING_DEBUG` arm is dead in the frozen configuration and is
-     recorded in docs/ports/insdel.md rather than transcribed (P-08).  */
-
-  /* Record deletion of the surrounding text that combines with
-     the insertion.  This, together with recording the insertion,
-     will add up to the right stuff in the undo list.  */
   record_insert (PT! (), nchars);
   modiff_incr (&raw mut MODIFF! (), nchars);
   CHARS_MODIFF! () = MODIFF! ();
@@ -926,6 +960,7 @@ pub unsafe extern "C-unwind" fn insert_1_both (string: *const c_char,
   GPT_BYTE! () += nbytes;
   ZV_BYTE! () += nbytes;
   Z_BYTE! () += nbytes;
+  crate::rope::sync_rope_modiff (current_buffer! (), MODIFF! ());
   if GAP_SIZE! () > 0 { *GPT_ADDR! () = 0; } /* Put an anchor.  */
 
   eassert! (GPT! () <= GPT_BYTE! ());
@@ -1037,6 +1072,54 @@ unsafe fn insert_from_string_1 (string: Lisp_Object, pos: ptrdiff_t, pos_byte: p
      or make it smaller.  */
   prepare_to_modify_buffer (PT! (), PT! (), std::ptr::null_mut ());
 
+  let same_encoding = STRING_MULTIBYTE (string) == ! NILP (BVAR! ((current_buffer! ()), enable_multibyte_characters_));
+  let pre_modiff = CHARS_MODIFF! ();
+  let rope_handled = if same_encoding
+    {
+      let str_slice = core::slice::from_raw_parts (SDATA (string).offset (pos_byte) as *const u8, outgoing_nbytes as usize);
+      crate::rope::try_rope_insert (current_buffer! (), PT_BYTE! (), str_slice, pre_modiff)
+    }
+  else
+    { false };
+
+  if rope_handled
+    {
+      record_insert (PT! (), nchars);
+      modiff_incr (&raw mut MODIFF! (), nchars);
+      CHARS_MODIFF! () = MODIFF! ();
+      ZV! () += nchars;
+      Z! () += nchars;
+      ZV_BYTE! () += outgoing_nbytes;
+      Z_BYTE! () += outgoing_nbytes;
+      crate::rope::sync_rope_modiff (current_buffer! (), MODIFF! ());
+      if GPT! () > Z! () { GPT! () = Z! (); GPT_BYTE! () = Z_BYTE! (); }
+      if Z! () - GPT! () < END_UNCHANGED! ()
+	{ END_UNCHANGED! () = Z! () - GPT! (); }
+
+      adjust_markers_for_insert (PT! (), PT_BYTE! (), PT! () + nchars,
+				 PT_BYTE! () + outgoing_nbytes,
+				 before_markers);
+
+      offset_intervals ((current_buffer! ()), PT! (), nchars);
+
+      intervals = string_intervals (string);
+      if nbytes < SBYTES (string)
+	{ intervals = copy_intervals (intervals, pos, nchars); }
+
+      graft_intervals_into_buffer (intervals, PT! (), nchars,
+				   (current_buffer! ()), inherit);
+
+      #[cfg(feature = "have_tree_sitter")]
+      { eassert!(nbytes >= 0); eassert!(PT_BYTE!() >= 0);
+	treesit_record_change(PT_BYTE!(), PT_BYTE!(), PT_BYTE!()+nbytes, start_linecol, start_linecol, PT!()+nchars); }
+
+      adjust_point (nchars, outgoing_nbytes);
+
+      check_markers! ();
+      return;
+    }
+
+  ensure_current_gap_ready ();
   if PT! () != GPT! ()
     { move_gap_both (PT! (), PT_BYTE! ()); }
   if GAP_SIZE! () < outgoing_nbytes
@@ -1047,9 +1130,6 @@ unsafe fn insert_from_string_1 (string: Lisp_Object, pos: ptrdiff_t, pos_byte: p
   copy_text (SDATA (string).offset (pos_byte), GPT_ADDR! (), nbytes,
 	     STRING_MULTIBYTE (string),
 	     ! NILP (BVAR! ((current_buffer! ()), enable_multibyte_characters_)));
-
-  /* C 1057-1065's `#ifdef BYTE_COMBINING_DEBUG` arm is dead in the frozen configuration and
-     is recorded in docs/ports/insdel.md rather than transcribed (P-08).  */
 
   record_insert (PT! (), nchars);
   modiff_incr (&raw mut MODIFF! (), nchars);
@@ -1062,6 +1142,10 @@ unsafe fn insert_from_string_1 (string: Lisp_Object, pos: ptrdiff_t, pos_byte: p
   GPT_BYTE! () += outgoing_nbytes;
   ZV_BYTE! () += outgoing_nbytes;
   Z_BYTE! () += outgoing_nbytes;
+  if ! same_encoding
+    { crate::rope::mark_rope_unsynced (current_buffer! ()); }
+  else
+    { crate::rope::sync_rope_modiff (current_buffer! (), MODIFF! ()); }
   if GAP_SIZE! () > 0 { *GPT_ADDR! () = 0; } /* Put an anchor.  */
 
   eassert! (GPT! () <= GPT_BYTE! ());
@@ -1110,6 +1194,7 @@ pub extern "C-unwind" fn insert_from_gap_1 (nchars: ptrdiff_t, nbytes: ptrdiff_t
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
+  ensure_current_gap_ready ();
   eassert! (if NILP (BVAR! ((current_buffer! ()), enable_multibyte_characters_))
             { nchars == nbytes } else { nchars <= nbytes });
 
@@ -1132,6 +1217,7 @@ pub extern "C-unwind" fn insert_from_gap_1 (nchars: ptrdiff_t, nbytes: ptrdiff_t
   /* Put an anchor to ensure multi-byte form ends at gap.  */
   if GAP_SIZE! () > 0 { *GPT_ADDR! () = 0; }
   eassert! (GPT! () <= GPT_BYTE! ());
+  crate::rope::mark_rope_unsynced (current_buffer! ());
 
   #[cfg(feature = "have_tree_sitter")]
   { eassert!(nbytes >= 0); eassert!(ins_bytepos >= 0);
@@ -1241,6 +1327,9 @@ unsafe fn insert_from_buffer_1 (buf: *mut buffer,
   if nchars == 0
     { return; }
 
+  ensure_current_gap_ready ();
+  ensure_buf_gap_ready (buf);
+
   /* Make OUTGOING_NBYTES describe the text
      as it will be inserted in this buffer.  */
 
@@ -1276,6 +1365,8 @@ unsafe fn insert_from_buffer_1 (buf: *mut buffer,
      because the before-change hooks might move the gap
      or make it smaller.  */
   prepare_to_modify_buffer (PT! (), PT! (), std::ptr::null_mut ());
+  ensure_current_gap_ready ();
+  ensure_buf_gap_ready (buf);
 
   if PT! () != GPT! ()
     { move_gap_both (PT! (), PT_BYTE! ()); }
@@ -1345,6 +1436,7 @@ unsafe fn insert_from_buffer_1 (buf: *mut buffer,
   graft_intervals_into_buffer (intervals, PT! (), nchars, (current_buffer! ()), inherit);
 
   adjust_point (nchars, outgoing_nbytes);
+  crate::rope::mark_rope_unsynced (current_buffer! ());
 
   }
 }
@@ -1405,6 +1497,7 @@ unsafe fn adjust_after_replace (from: ptrdiff_t, from_byte: ptrdiff_t,
 
   modiff_incr (&raw mut MODIFF! (), nchars_del + len);
   CHARS_MODIFF! () = MODIFF! ();
+  crate::rope::mark_rope_unsynced (current_buffer! ());
 
   }
 }
@@ -1423,6 +1516,7 @@ pub extern "C-unwind" fn adjust_after_insert (from: ptrdiff_t, from_byte: ptrdif
   unsafe {
   let len: ptrdiff_t = to - from; let len_byte: ptrdiff_t = to_byte - from_byte;
 
+  ensure_current_gap_ready ();
   if GPT! () != to
     { move_gap_both (to, to_byte); }
   GAP_SIZE! () += len_byte;
@@ -1508,6 +1602,8 @@ pub extern "C-unwind" fn replace_range (from: ptrdiff_t, to: ptrdiff_t, new: Lis
   if to > ZV! ()
     { to = ZV! (); }
 
+  ensure_current_gap_ready ();
+
   from_byte = CHAR_TO_BYTE (from);
   to_byte = CHAR_TO_BYTE (to);
 
@@ -1534,6 +1630,7 @@ pub extern "C-unwind" fn replace_range (from: ptrdiff_t, to: ptrdiff_t, new: Lis
     }
   else
     {
+      ensure_buf_gap_ready (insbuf);
       new_is_multibyte = !NILP (BVAR! (insbuf, enable_multibyte_characters_));
       let insend: ptrdiff_t = insbeg + inschars;
       if new_is_multibyte
@@ -1663,6 +1760,7 @@ pub extern "C-unwind" fn replace_range (from: ptrdiff_t, to: ptrdiff_t, new: Lis
 
   modiff_incr (&raw mut MODIFF! (), nchars_del + inschars);
   CHARS_MODIFF! () = MODIFF! ();
+  crate::rope::mark_rope_unsynced (current_buffer! ());
 
   if adjust_match_data
     { update_search_regs (from, to, from + inschars); }
@@ -1710,6 +1808,8 @@ pub unsafe extern "C-unwind" fn replace_range_2 (from: ptrdiff_t, from_byte: ptr
 
   if nbytes_del <= 0 && insbytes == 0
     { return; }
+
+  ensure_current_gap_ready ();
 
   /* Make sure the gap is somewhere in or next to what we are deleting.  */
   if from > GPT! ()
@@ -1787,6 +1887,7 @@ pub unsafe extern "C-unwind" fn replace_range_2 (from: ptrdiff_t, from_byte: ptr
 
   modiff_incr (&raw mut MODIFF! (), nchars_del + inschars);
   CHARS_MODIFF! () = MODIFF! ();
+  crate::rope::mark_rope_unsynced (current_buffer! ());
 
   }
 }
@@ -2017,7 +2118,49 @@ pub unsafe extern "C-unwind" fn del_range_2 (from: ptrdiff_t, from_byte: ptrdiff
   #[cfg(feature = "have_tree_sitter")]
   let old_end_linecol = treesit_linecol_maybe(to, to_byte, BUF_TS_LINECOL_POINT(current_buffer!()));
 
+  let use_rope_del = crate::rope::should_use_rope_direct (current_buffer! (), from_byte, 0);
+
+  if use_rope_del
+    {
+      if ret_string || ! EQ (BVAR! ((current_buffer! ()), undo_list_), Qt ())
+	{ deletion = make_buffer_string_both (from, from_byte, to, to_byte, true); }
+      else
+	{ deletion = Qnil (); }
+
+      record_delete (from, deletion, true);
+      adjust_markers_for_delete (from, from_byte, to, to_byte);
+      let _ = crate::rope::try_rope_delete (current_buffer! (), from_byte, to_byte, CHARS_MODIFF! ());
+      modiff_incr (&raw mut MODIFF! (), nchars_del);
+      CHARS_MODIFF! () = MODIFF! ();
+
+      if from < PT! ()
+	{ adjust_point (from - min (PT! (), to),
+			from_byte - min (PT_BYTE! (), to_byte)); }
+
+      offset_intervals ((current_buffer! ()), from, - nchars_del);
+
+      ZV! () -= nchars_del;
+      Z! () -= nchars_del;
+      ZV_BYTE! () -= nbytes_del;
+      Z_BYTE! () -= nbytes_del;
+      crate::rope::sync_rope_modiff (current_buffer! (), MODIFF! ());
+      if GPT! () > Z! () { GPT! () = Z! (); GPT_BYTE! () = Z_BYTE! (); }
+      if from - (BEG as ptrdiff_t) < BEG_UNCHANGED! ()
+	{ BEG_UNCHANGED! () = from - BEG as ptrdiff_t; }
+      if Z! () - from < END_UNCHANGED! ()
+	{ END_UNCHANGED! () = Z! () - from; }
+
+      check_markers! ();
+
+      #[cfg(feature = "have_tree_sitter")]
+      { eassert!(from_byte <= to_byte); eassert!(from_byte >= 0);
+	treesit_record_change(from_byte, to_byte, from_byte, start_linecol, old_end_linecol, from); }
+
+      return deletion;
+    }
+
   /* Make sure the gap is somewhere in or next to what we are deleting.  */
+  ensure_current_gap_ready ();
   if from > GPT! ()
     { gap_right (from, from_byte); }
   if to < GPT! ()
@@ -2039,6 +2182,7 @@ pub unsafe extern "C-unwind" fn del_range_2 (from: ptrdiff_t, from_byte: ptrdiff
      at the end of the text before the gap.  */
   adjust_markers_for_delete (from, from_byte, to, to_byte);
 
+  crate::rope::sync_rope_delete_lockstep (current_buffer! (), from_byte, to_byte, CHARS_MODIFF! ());
   modiff_incr (&raw mut MODIFF! (), nchars_del);
   CHARS_MODIFF! () = MODIFF! ();
 
@@ -2054,6 +2198,7 @@ pub unsafe extern "C-unwind" fn del_range_2 (from: ptrdiff_t, from_byte: ptrdiff
   Z! () -= nchars_del;
   ZV_BYTE! () -= nbytes_del;
   Z_BYTE! () -= nbytes_del;
+  crate::rope::sync_rope_modiff (current_buffer! (), MODIFF! ());
   GPT! () = from;
   GPT_BYTE! () = from_byte;
   if GAP_SIZE! () > 0 && (*(*(current_buffer! ())).text).bits & BUFFER_TEXT_INHIBIT_SHRINKING == 0
@@ -2092,12 +2237,14 @@ pub extern "C-unwind" fn modify_text (start: ptrdiff_t, end: ptrdiff_t)
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
   prepare_to_modify_buffer (start, end, std::ptr::null_mut ());
+  ensure_current_gap_ready ();
 
   BUF_COMPUTE_UNCHANGED ((current_buffer! ()), start - 1, end);
   if MODIFF! () <= SAVE_MODIFF! ()
     { record_first_change (); }
   modiff_incr (&raw mut MODIFF! (), end - start);
   CHARS_MODIFF! () = MODIFF! ();
+  crate::rope::mark_rope_unsynced (current_buffer! ());
 
   bset_point_before_scroll ((current_buffer! ()), Qnil ());
 
@@ -2150,10 +2297,14 @@ pub unsafe extern "C-unwind" fn prepare_to_modify_buffer_1 (start: ptrdiff_t, en
   /* If we're about to modify a buffer the contents of which come from
      a dump file, copy the contents to private storage first so we
      don't take a COW fault on the buffer text and keep it around
-     forever.  */
-  if pdumper_object_p (BEG_ADDR! () as *const c_void)
-    { enlarge_buffer_text ((current_buffer! ()), 0); }
-  eassert! (! pdumper_object_p (BEG_ADDR! () as *const c_void));
+     forever.  When `BUFFER_TEXT_GAP_STALE` is set, Rope holds heap-owned
+     bytes cleanly and `materialize_gap_slow` resets pdumper backing on demand.  */
+  if ((*(*(current_buffer! ())).text).bits & BUFFER_TEXT_GAP_STALE) == 0
+    {
+      if pdumper_object_p ((*(*(current_buffer! ())).text).beg as *const c_void)
+        { enlarge_buffer_text ((current_buffer! ()), 0); }
+      eassert! (! pdumper_object_p ((*(*(current_buffer! ())).text).beg as *const c_void));
+    }
 
   run_undoable_change();
 

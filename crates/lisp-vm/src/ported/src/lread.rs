@@ -3824,7 +3824,9 @@ unsafe fn sub_char_table_from_rev_list (elems: Lisp_Object, source: *mut source)
   let mut i: ptrdiff_t = 0;
   while i < size - 2
     {
-      FAM_ELEM! ((*XSUB_CHAR_TABLE (tbl)).contents, i) = XCAR (elems);
+      let elem = XCAR (elems);
+      crate::gc_engine::write_barrier_value (elem);
+      FAM_ELEM! ((*XSUB_CHAR_TABLE (tbl)).contents, i) = elem;
       elems = XCDR (elems);
       i += 1;
     }
@@ -5490,6 +5492,9 @@ unsafe fn intern_sym (sym: Lisp_Object, obarray: Lisp_Object, index: Lisp_Object
 
   let o: *mut Lisp_Obarray = XOBARRAY (obarray);
   let ptr: *mut Lisp_Object = (*o).buckets.offset (XFIXNUM (index));
+  crate::gc_engine::write_barrier_value (sym);
+  if BARE_SYMBOL_P (*ptr)
+    { crate::gc_engine::write_barrier_value (*ptr); }
   (*s).u.s.next = if BARE_SYMBOL_P (*ptr) { XBARE_SYMBOL (*ptr) } else { std::ptr::null_mut () };
   *ptr = sym;
   (*o).count += 1;
@@ -5869,6 +5874,9 @@ unsafe fn grow_obarray (o: *mut Lisp_Obarray)
 	      let idx: ptrdiff_t = obarray_index (o, SSDATA (name), SBYTES (name));
 	      let loc: *mut Lisp_Object = (*o).buckets.offset (idx);
 	      let next: *mut Lisp_Symbol = (*s).u.s.next;
+	      if BARE_SYMBOL_P (*loc)
+		{ crate::gc_engine::write_barrier_value (*loc); }
+	      crate::gc_engine::write_barrier_value (make_lisp_symbol (s));
 	      (*s).u.s.next = if BARE_SYMBOL_P (*loc) { XBARE_SYMBOL (*loc) } else { std::ptr::null_mut () };
 	      *loc = make_lisp_symbol (s);
 	      if next.is_null ()

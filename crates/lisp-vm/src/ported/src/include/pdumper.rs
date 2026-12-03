@@ -84,6 +84,7 @@ pub mod pdumper_decls {
     pub fn pdumper_marked_p_impl (obj: *const c_void) -> bool;              // pdumper.h 213
     pub fn pdumper_set_marked_impl (obj: *const c_void);                    // pdumper.h 227
     pub fn pdumper_clear_marks_impl ();                                     // pdumper.h 238
+    pub fn pdumper_clear_current_marks_only_impl ();
     pub fn pdumper_record_wd (arg0: *const c_char);                         // pdumper.h 248
     pub fn init_pdumper_once ();                                            // pdumper.h 250
     pub fn syms_of_pdumper ();                                              // pdumper.h 251
@@ -283,4 +284,10 @@ pub fn pdumper_test_and_set_marked (obj: *const c_void) -> bool {
 #[inline(always)]
 pub fn pdumper_clear_marks () {
   /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { pdumper_clear_marks_impl (); }
+}
+
+/// Clear only active `mark_bits` without disturbing `last_mark_bits`.
+#[inline(always)]
+pub fn pdumper_clear_current_marks_only () {
+  /* SAFETY: portable dumper relocation/serialization boundary; clears active `mark_bits` only. */ unsafe { pdumper_clear_current_marks_only_impl (); }
 }

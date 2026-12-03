@@ -1134,35 +1134,42 @@ pub extern "C-unwind" fn make_buffer_string_both (start: ptrdiff_t, start_byte: 
   let mut end1: ptrdiff_t;
   let mut size: ptrdiff_t;
 
-  if start_byte < GPT_BYTE! () && GPT_BYTE! () < end_byte
-    {
-      /* Two regions, before and after the gap.  */
-      beg0 = start_byte;
-      end0 = GPT_BYTE! ();
-      beg1 = GPT_BYTE! () + GAP_SIZE! () - BEG_BYTE as ptrdiff_t;
-      end1 = end_byte + GAP_SIZE! () - BEG_BYTE as ptrdiff_t;
-    }
-  else
-    {
-      /* The only region.  */
-      beg0 = start_byte;
-      end0 = end_byte;
-      beg1 = -1;
-      end1 = -1;
-    }
-
   if !NILP (BVAR! ((current_buffer! ()), enable_multibyte_characters_))
     { result = make_uninit_multibyte_string (end - start, end_byte - start_byte); }
   else
     { result = make_uninit_string (end - start); }
 
-  size = end0 - beg0;
-  memcpy (SDATA (result) as *mut c_void, BYTE_POS_ADDR (beg0) as *const c_void,
-          size as usize);
-  if beg1 != -1
-    { memcpy ((SDATA (result) as *mut c_char).add (size as usize) as *mut c_void,
-              (BEG_ADDR! () as *mut c_char).add (beg1 as usize) as *const c_void,
-              (end1 - beg1) as usize); }
+  if ((*(*(current_buffer! ())).text).bits & BUFFER_TEXT_GAP_STALE) != 0
+    {
+      crate::rope::rope_copy_range (current_buffer! (), start_byte, end_byte, SDATA (result));
+    }
+  else
+    {
+      if start_byte < GPT_BYTE! () && GPT_BYTE! () < end_byte
+	{
+	  /* Two regions, before and after the gap.  */
+	  beg0 = start_byte;
+	  end0 = GPT_BYTE! ();
+	  beg1 = GPT_BYTE! () + GAP_SIZE! () - BEG_BYTE as ptrdiff_t;
+	  end1 = end_byte + GAP_SIZE! () - BEG_BYTE as ptrdiff_t;
+	}
+      else
+	{
+	  /* The only region.  */
+	  beg0 = start_byte;
+	  end0 = end_byte;
+	  beg1 = -1;
+	  end1 = -1;
+	}
+
+      size = end0 - beg0;
+      memcpy (SDATA (result) as *mut c_void, BYTE_POS_ADDR (beg0) as *const c_void,
+              size as usize);
+      if beg1 != -1
+	{ memcpy ((SDATA (result) as *mut c_char).add (size as usize) as *mut c_void,
+                  (BEG_ADDR! () as *mut c_char).add (beg1 as usize) as *const c_void,
+                  (end1 - beg1) as usize); }
+    }
 
   /* If desired, update and copy the text properties.  */
   if props
@@ -2468,6 +2475,7 @@ DEFUN! ("subst-char-in-region", Fsubst_char_in_region,
 
       if changed > 0
         {
+          crate::rope::mark_rope_unsynced (current_buffer! ());
           #[cfg(feature = "have_tree_sitter")]
           treesit_record_change(start_byte, old_end_byte, old_end_byte, start_linecol, old_end_linecol, old_end_char);
           signal_after_change (changed,
@@ -2677,6 +2685,7 @@ DEFUN! ("translate-region-internal", Ftranslate_region_internal,
                       p = p.add (1);
                       str_ = str_.add (1);
                     }
+                  crate::rope::mark_rope_unsynced (current_buffer! ());
                   signal_after_change (pos, 1, 1);
                   update_compositions (pos, pos + 1, CHECK_BORDER);
 
@@ -4707,6 +4716,7 @@ DEFUN! ("transpose-regions", Ftranspose_regions, Stranspose_regions, 4, 5,
   end1 = XFIXNAT (endr1);
   start2 = XFIXNAT (startr2);
   end2 = XFIXNAT (endr2);
+  ensure_current_gap_ready ();
   gap = GPT! ();
 
   /* Swap the regions if they're reversed.  We do not swap the

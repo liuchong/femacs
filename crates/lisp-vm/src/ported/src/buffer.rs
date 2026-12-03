@@ -2093,6 +2093,8 @@ pub unsafe extern "C-unwind" fn compact_buffer (buffer: *mut buffer)
       /* Shrink buffer gaps.  */
       if (*(*buffer).text).bits & BUFFER_TEXT_INHIBIT_SHRINKING == 0
 	{
+	  ensure_buf_gap_ready (buffer);
+	  crate::rope::invalidate_buffer_rope (buffer);
 	  /* If a buffer's gap size is more than 10% of the buffer
 	     size, or larger than GAP_BYTES_DFL bytes, then shrink it
 	     accordingly.  Keep a minimum size of GAP_BYTES_MIN bytes.  */
@@ -2862,6 +2864,8 @@ DEFUN! ("buffer-swap-text", Fbuffer_swap_text, Sbuffer_swap_text,
     }};
   }
 
+  crate::rope::invalidate_buffer_rope ((current_buffer! ()));
+  crate::rope::invalidate_buffer_rope (other_buffer);
   swapfield! (tmp_own_text, other_buffer, (current_buffer! ()), own_text, buffer_text);
   eassert! ((*(current_buffer! ())).text == &raw mut (*(current_buffer! ())).own_text);
   eassert! ((*other_buffer).text == &raw mut (*other_buffer).own_text);
@@ -3042,6 +3046,7 @@ DEFUN! ("set-buffer-multibyte", Fset_buffer_multibyte, Sset_buffer_multibyte,
     { error (c"Changing multibyteness in a narrowed buffer".as_ptr ()); }
 
   invalidate_buffer_caches ((current_buffer! ()) as *mut c_void, BEGV! (), ZV! ());
+  crate::rope::invalidate_buffer_rope ((current_buffer! ()));
 
   if NILP (flag)
     {
@@ -4753,6 +4758,8 @@ pub unsafe extern "C-unwind" fn enlarge_buffer_text (b: *mut buffer, delta: ptrd
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
+  ensure_buf_gap_ready (b);
+  crate::rope::invalidate_buffer_rope (b);
   block_input ();
   let mut p: *mut c_void;
   let mut old_beg: *mut u8 = (*(*b).text).beg;
@@ -4793,6 +4800,7 @@ unsafe fn free_buffer_text (b: *mut buffer)
 {
   // SAFETY: low-level VM/OS subsystem boundary; caller upholds active Lisp thread ownership, tagged `Lisp_Object` / buffer pointer validity, and `NonLocalExit` error propagation.
   unsafe {
+  crate::rope::drop_buffer_rope ((*b).text);
   block_input ();
 
   if ! pdumper_object_p ((*(*b).text).beg as *mut c_void)

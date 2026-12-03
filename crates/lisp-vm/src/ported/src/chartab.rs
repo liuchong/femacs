@@ -348,6 +348,7 @@ unsafe fn make_sub_char_table (depth: c_int, min_char: c_int, defalt: Lisp_Objec
   unsafe {
   let mut i: c_int;
   let table: Lisp_Object = make_uninit_sub_char_table (depth, min_char);
+  crate::gc_engine::write_barrier_value (defalt);
 
   i = 0;
   while i < (*chartab_size.as_mut_ptr ())[depth as usize]

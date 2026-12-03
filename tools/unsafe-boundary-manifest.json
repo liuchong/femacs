@@ -75,6 +75,7 @@
     "crates/lisp-std/src/time.rs",
     "crates/lisp-std/src/value.rs",
     "crates/lisp-vm/build.rs",
+    "crates/lisp-vm/src/jit/compiler.rs",
     "crates/lisp-vm/src/ported/lib/acl-errno-valid.rs",
     "crates/lisp-vm/src/ported/lib/byteswap.rs",
     "crates/lisp-vm/src/ported/lib/c-ctype.rs",
@@ -140,6 +141,7 @@
     "crates/lisp-vm/src/ported/src/include/gnutls-types.rs",
     "crates/lisp-vm/src/ported/src/include/macuvs.rs",
     "crates/lisp-vm/src/ported/src/include/nsgui.rs",
+    "crates/lisp-vm/src/rope/tree.rs",
     "crates/lisp-vm/src/safe_buffer.rs",
     "crates/lisp-vm/src/safe_callint.rs",
     "crates/lisp-vm/src/safe_casefiddle.rs",
@@ -175,6 +177,7 @@
     "crates/lisp-vm/src/sys/signal_names.rs",
     "crates/lisp-vm/src/sys/strcase.rs",
     "crates/lisp-vm/src/sys/timespec.rs",
+    "crates/lisp-vm/src/worker_pool.rs",
     "lib-src/asset-directory-tool.rs",
     "lib-src/emacsclient.rs",
     "lib-src/hexl.rs",
@@ -296,12 +299,40 @@
       "ownership": "Caller-owned stack structs, lock-free AtomicBool termination flag, and RAII Win32 ProcessJob HANDLE closed once on Drop",
       "failure_path": "Returns Err(errno/msg), None, or default 0 PID/PGID without dereferencing invalid pointers or leaking Win32 handles"
     },
+    "crates/lisp-vm/src/gc_engine.rs": {
+      "boundary_class": "gc_heap_and_root_boundary",
+      "caller": "crates/lisp-vm/src/ported/src/{alloc.rs,bytecode.rs,fns.rs,insdel.rs,include/*.rs} via nursery bump allocation, write barriers, and incremental mark/sweep slices",
+      "failure_path": "Nursery exhaustion triggers synchronous stop-the-world Minor GC before falling back to old-generation block allocation; major GC degrades cleanly to stop-the-world remark/sweep on OOM or full GC requests",
+      "invariant": "Aligned 512 KiB posix_memalign nursery base permits 2-instruction range checks; live non-cons objects stay in visited_noncons rather than mutating ARRAY_MARK_FLAG across incremental slices so SCHARS invariants hold; VM global lock guards all nursery/major GC state",
+      "ownership": "Process-global NurseryArena backing slab freed once on reset/drop and HashSet/VecDeque remembered/mark sets inside GcEngine"
+    },
     "crates/lisp-vm/src/host_runtime.rs": {
       "boundary_class": "process_bootstrap_abi",
       "caller": "crates/femacs-host::LispHost safe API via opaque HeadlessVm (init, read_eval_to_string, load_script_file, garbage_collect, inspect_environment, exercise_safe_domains, safe_domain_read_eval, Drop shutdown)",
       "failure_path": "Returns structured VmHostError::AlreadyInitialized, InitFailed, Read, LispCondition, Quit, or Io without unwind or fatal abort across the host boundary; safe_domain operations run inside with_host_condition_catch_ctx and return only host-owned values",
       "invariant": "Single-process initialization via HOST_INIT_STATE CAS, live stack_bottom anchoring via with_host_stack_anchor, active CONDITION_CASE(t) catch frame, opaque !Send + !Sync HeadlessVm confining GcContext/Rooted inside the VM boundary, ScopedLispRoot across all error/value inspections, and UnbindGuard restoration of command-line-args-left",
       "ownership": "Exclusive process-wide headless VM HeadlessVm/GcContext lease and process-lifetime argv[0] CString"
+    },
+    "crates/lisp-vm/src/jit/mem.rs": {
+      "boundary_class": "jit_wx_executable_memory",
+      "caller": "crates/lisp-vm/src/jit/mod.rs (Cranelift Tier-1 native machine code installation and teardown)",
+      "failure_path": "MAP_FAILED, mprotect failure, or zero-sized code returns io::Error without executing uninitialized or writable pages",
+      "invariant": "Strict W^X lifecycle: mapped RW on creation (or MAP_JIT + pthread_jit_write_protect_np on Apple Silicon), code bytes copied + I-cache invalidated, then transitioned to RX before exposing typed JitEntryFn; unmapped once via munmap on Drop",
+      "ownership": "JitCodeRegion exclusively owns its page-aligned mmap allocation and releases it via Drop"
+    },
+    "crates/lisp-vm/src/jit/mod.rs": {
+      "boundary_class": "jit_vm_entry_and_cache",
+      "caller": "crates/lisp-vm/src/ported/src/{bytecode.rs,emacs.rs} (hot bytecode Tier-1 dispatch and Lisp subrs femacs-jit-*)",
+      "failure_path": "Unsupported opcodes, uninitialized VM, or compilation errors fall back transparently to bytecode interpreter without partial cache poisoning",
+      "invariant": "Cached CompiledJitEntry lifetimes match owning closure constant vectors and FUNCTION_DEF_EPOCH invalidation; arguments slice and ctx pointers stay stack-valid across native calls",
+      "ownership": "Thread-safe compiled JIT code registry keyed by bytecode closure identity and bytecode payload digest"
+    },
+    "crates/lisp-vm/src/jit/runtime.rs": {
+      "boundary_class": "jit_helper_unwind_bridge",
+      "caller": "Cranelift-compiled machine code calling JitHelperTable extern \"C\" trampolines into lisp-vm runtime",
+      "failure_path": "NonLocalExit unwinds are caught inside guard_jit_call, latched onto JitCallCtx exit flags, and re-raised via NonLocalExit once back inside safe Rust VM frame",
+      "invariant": "All Lisp_Object arguments remain GC-rooted on JitCallCtx stack/scratch slots across helper safepoints; C-ABI helper pointers never leak Rust panics across native frames",
+      "ownership": "Caller-stack JitCallCtx per active JIT invocation and process-static immutable JitHelperTable function pointers"
     },
     "crates/lisp-vm/src/nonlocal.rs": {
       "boundary_class": "vm_eval_and_nonlocal_boundary",
@@ -2256,6 +2287,20 @@
       "invariant": "Executed on owning Lisp thread under VM global lock; tagged Lisp_Object pointers valid or pdumper-backed",
       "ownership": "Single VM heap, thread-local LIFO root stacks, and generation-checked PersistentRoot slab"
     },
+    "crates/lisp-vm/src/rope/mod.rs": {
+      "boundary_class": "buffer_rope_vm_bridge",
+      "caller": "crates/lisp-vm/src/ported/src/{buffer.rs,insdel.rs,editfns.rs,marker.rs,search.rs,pdumper.rs,emacs.rs}",
+      "failure_path": "Uninitialized or small (<256 KiB) buffers remain on gap storage; any gap pointer access triggers ensure_gap_materialized before exposing raw addresses",
+      "invariant": "Executed on owning Lisp thread with valid *mut buffer; BUFFER_TEXT_ROPE_ACTIVE and BUFFER_TEXT_GAP_STALE flags synchronize Rope revisions with MODIFF and lazily re-materialize contiguous gap storage for pdumper/legacy readers",
+      "ownership": "Registry maps buffer identity to monotonic revision and immutable Arc<RopeText> snapshots shared safely across worker threads"
+    },
+    "crates/lisp-vm/src/rope/simd.rs": {
+      "boundary_class": "simd_intrinsic_text_scan",
+      "caller": "crates/lisp-vm/src/rope/tree.rs (safe B-tree leaf scanning) and #[cfg(test)] parity checks",
+      "failure_path": "Short tails (<16/32 bytes) or unaligned remainders fall through cleanly to bounds-checked scalar scans without reading past slice end",
+      "invariant": "aarch64 NEON uses vld1q_u8 only for in-bounds 16-byte chunks; x86_64 AVX2 uses _mm256_loadu_si256 only under is_x86_feature_detected!(\"avx2\") and in-bounds 32-byte chunks",
+      "ownership": "Borrows caller &[u8] read-only without allocation or aliasing mutation"
+    },
     "crates/lisp-vm/src/state.rs": {
       "boundary_class": "gc_heap_and_root_boundary",
       "caller": "lisp-vm allocator, Rooted/PersistentRoot/ScopedRawSpan handles, and garbage_collect_impl",
@@ -2290,6 +2335,13 @@
       "failure_path": "Unwinds via NonLocalExit through catch_vm_nonlocal, running specpdl cleanups and Rust Drop guards exactly once",
       "invariant": "All cross-safepoint temporaries rooted via Rooted/ScopedRawSpan/specpdl; catches NonLocalExit before FFI boundary",
       "ownership": "Per-thread specpdl, handler stack, bytecode frame stack, and rooted NonLocalExit payloads"
+    },
+    "crates/lisp-vm/src/worker_bridge.rs": {
+      "boundary_class": "nogil_worker_vm_bridge",
+      "caller": "crates/lisp-vm/src/ported/src/emacs.rs (Lisp subrs femacs-worker-*)",
+      "failure_path": "Invalid buffer arguments signal wrong-type-argument/error cleanly; stale-revision jobs whose buffer mutated before polling are discarded without applying stale highlights",
+      "invariant": "Only immutable Arc<RopeText> snapshots, extracted bytecode metadata, and monotonic buffer revisions cross onto EditorWorkerPool; text properties are applied solely on the owning Lisp thread after live revision verification",
+      "ownership": "VM owns buffer text properties and Lisp objects; worker pool owns Arc<RopeText> snapshots and bounded result queue"
     },
     "femacs-build/src/os_ffi.rs": {
       "boundary_class": "femacs_build_os_process_ffi",

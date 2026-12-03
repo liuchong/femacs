@@ -17257,6 +17257,7 @@ text_outside_line_unchanged_p (w: *mut window,
   /* If text or overlays have changed, see where.  */
   if window_outdated (w)
     {
+      ensure_current_gap_ready ();
       /* Gap in the line?  */
       if GPT! () < start || Z! () - GPT! () < end
 	{ unchanged_p = false; }
@@ -18674,6 +18675,7 @@ mark_window_display_accurate_1 (w: *mut window, accurate_p: bool)
 
       BUF_UNCHANGED_MODIFIED! (b) = BUF_MODIFF! (b);
       BUF_OVERLAY_UNCHANGED_MODIFIED! (b) = BUF_OVERLAY_MODIFF! (b);
+      ensure_buf_gap_ready (b);
       BUF_BEG_UNCHANGED! (b) = BUF_GPT! (b) - BUF_BEG (b);
       BUF_END_UNCHANGED! (b) = BUF_Z! (b) - BUF_GPT! (b);
 
@@ -23308,6 +23310,7 @@ try_window_id (w: *mut window) -> c_int
       /* This seems to happen sometimes after saving a buffer.  */
       || BEG_UNCHANGED! () + END_UNCHANGED! () > Z_BYTE! ()
     {
+      ensure_current_gap_ready ();
       if GPT! () - (BEG as ptrdiff_t) < BEG_UNCHANGED! ()
 	{ BEG_UNCHANGED! () = GPT! () - BEG as ptrdiff_t; }
       if Z! () - GPT! () < END_UNCHANGED! ()

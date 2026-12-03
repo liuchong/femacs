@@ -132,9 +132,9 @@ fn reject_duplicate_options_even_if_values_are_equal() {
 }
 
 #[test]
-fn backend_prefix_is_required_for_native_and_rejected_otherwise() {
+fn backend_prefix_is_optional_for_native_and_rejected_otherwise() {
     let native = args(&["--product", "terminal", "--variant", "native", "--out", "build/runtime/case"]);
-    assert!(parse_options(&native).is_err());
+    assert!(parse_options(&native).is_ok());
     let nonnative = args(&["--product", "terminal", "--variant", "collector", "--out", "build/runtime/case",
                           "--backend-prefix", "build/runtime/backend"]);
     assert!(parse_options(&nonnative).is_err());

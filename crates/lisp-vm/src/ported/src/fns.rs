@@ -4705,6 +4705,9 @@ unsafe fn copy_hash_table (h1: *mut Lisp_Hash_Table) -> Lisp_Object
 	 `*mut u8` (PORTING.md P-93: the typed form copies `sizeof *T` times the bytes).  */
       std::ptr::copy_nonoverlapping ((*h1).key_and_value as *const u8,
 				     (*h2).key_and_value as *mut u8, kv_bytes as usize);
+      for idx in 0..(2 * (*h1).table_size as isize) {
+	crate::gc_engine::write_barrier_value (*(*h2).key_and_value.offset (idx));
+      }
 
       let hash_bytes: ptrdiff_t
 	= (*h1).table_size as ptrdiff_t * std::mem::size_of::<hash_hash_t> () as ptrdiff_t;
@@ -5119,7 +5122,10 @@ unsafe fn puthash_slow (h: *mut Lisp_Hash_Table, key: Lisp_Object, value: Lisp_O
   let hash: hash_hash_t = hash_from_key (h, key);
   let i: ptrdiff_t = hash_find_with_hash (h, key, hash);
   if i >= 0
-    { *(*h).key_and_value.offset (2 * i + 1) = value; }
+    {
+      crate::gc_engine::write_barrier_value (value);
+      *(*h).key_and_value.offset (2 * i + 1) = value;
+    }
   else
     { hash_put (h, key, value, hash); }
 
@@ -5189,6 +5195,8 @@ pub unsafe extern "C-unwind" fn hash_put (h: *mut Lisp_Hash_Table, key: Lisp_Obj
   let i: ptrdiff_t = (*h).next_free as ptrdiff_t;
   eassert! (hash_unused_entry_key_p (HASH_KEY (h, i as hash_idx_t)));
   (*h).next_free = HASH_NEXT (h, i) as hash_idx_t;
+  crate::gc_engine::write_barrier_value (key);
+  crate::gc_engine::write_barrier_value (value);
   set_hash_key_slot (h, i as hash_idx_t, key);
   set_hash_value_slot (h, i as hash_idx_t, value);
 
@@ -5982,6 +5990,7 @@ DEFUN! ("puthash", Fputhash, Sputhash, 3, 3, 0,
 	{
 	  if BASE_EQ (key, *kv.offset (2 * i))
 	    {
+	      crate::gc_engine::write_barrier_value (value);
 	      *kv.offset (2 * i + 1) = value;
 	      return value;
 	    }
@@ -5992,6 +6001,8 @@ DEFUN! ("puthash", Fputhash, Sputhash, 3, 3, 0,
 	{
 	  (*h).count += 1;
 	  (*h).next_free = *next.offset (free_idx);
+	  crate::gc_engine::write_barrier_value (key);
+	  crate::gc_engine::write_barrier_value (value);
 	  *kv.offset (2 * free_idx) = key;
 	  *kv.offset (2 * free_idx + 1) = value;
 	  *(*h).hash.offset (free_idx) = hash;

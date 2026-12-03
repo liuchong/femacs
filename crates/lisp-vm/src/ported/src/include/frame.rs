@@ -1124,12 +1124,12 @@ pub fn FRAME_EXTERNAL_TOOL_BAR (f: *mut frame) -> bool
 #[cfg (all (feature = "have_window_system", not (feature = "have_ext_menu_bar")))]
 #[inline(always)]
 pub fn fset_menu_bar_window (f: *mut frame, val: Lisp_Object)
-{ /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).menu_bar_window = val; } }
+{ crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).menu_bar_window = val; } }
 /// C: frame.h's `fset_tool_bar_window` (C 263's field, same guard shape).
 #[cfg (all (feature = "have_window_system", not (feature = "have_ext_tool_bar")))]
 #[inline(always)]
 pub fn fset_tool_bar_window (f: *mut frame, val: Lisp_Object)
-{ /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).tool_bar_window = val; } }
+{ crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).tool_bar_window = val; } }
 
 #[inline(always)]
 pub fn FRAME_TOOL_BAR_POSITION (f: *mut frame) -> Lisp_Object { unsafe { (*f).tool_bar_position } }
@@ -1560,53 +1560,53 @@ unsafe extern "C-unwind" { pub fn frame_make_pointer_invisible (f: *mut frame); 
 /* Most code should use these functions to set Lisp fields in struct frame.  */
 // frame.h 753-895: the frame's Lisp-Object setters, one assignment each (C's `fset_*`).
 #[inline(always)]
-pub fn fset_buffer_list (f: *mut frame, val: Lisp_Object) { /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).buffer_list = val; } }
+pub fn fset_buffer_list (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).buffer_list = val; } }
 #[inline(always)]
-pub fn fset_buried_buffer_list (f: *mut frame, val: Lisp_Object) { unsafe { (*f).buried_buffer_list = val; } }
+pub fn fset_buried_buffer_list (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).buried_buffer_list = val; } }
 #[inline(always)]
-pub fn fset_condemned_scroll_bars (f: *mut frame, val: Lisp_Object) { unsafe { (*f).condemned_scroll_bars = val; } }
+pub fn fset_condemned_scroll_bars (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).condemned_scroll_bars = val; } }
 #[inline(always)]
-pub fn fset_face_hash_table (f: *mut frame, val: Lisp_Object) { /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).face_hash_table = val; } }
+pub fn fset_face_hash_table (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).face_hash_table = val; } }
 /// C 774-779: `#if defined (HAVE_WINDOW_SYSTEM)` `INLINE void fset_parent_frame (struct frame *f,
 /// Lisp_Object val)` - the member exists on both targets, but C only defines the setter where the
 /// window system does, and this target's units call it there (status 4.751).
 #[cfg (feature = "have_window_system")]
 #[inline(always)]
-pub fn fset_parent_frame (f: *mut frame, val: Lisp_Object) { /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).parent_frame = val; } }
+pub fn fset_parent_frame (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).parent_frame = val; } }
 #[inline(always)]
-pub fn fset_focus_frame (f: *mut frame, val: Lisp_Object) { unsafe { (*f).focus_frame = val; } }
+pub fn fset_focus_frame (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).focus_frame = val; } }
 #[inline(always)]
-pub fn fset_icon_name (f: *mut frame, val: Lisp_Object) { unsafe { (*f).icon_name = val; } }
+pub fn fset_icon_name (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).icon_name = val; } }
 #[inline(always)]
-pub fn fset_menu_bar_items (f: *mut frame, val: Lisp_Object) { /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).menu_bar_items = val; } }
+pub fn fset_menu_bar_items (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).menu_bar_items = val; } }
 #[inline(always)]
-pub fn fset_menu_bar_vector (f: *mut frame, val: Lisp_Object) { unsafe { (*f).menu_bar_vector = val; } }
+pub fn fset_menu_bar_vector (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).menu_bar_vector = val; } }
 #[inline(always)]
-pub fn fset_name (f: *mut frame, val: Lisp_Object) { unsafe { (*f).name = val; } }
+pub fn fset_name (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).name = val; } }
 #[inline(always)]
-pub fn fset_param_alist (f: *mut frame, val: Lisp_Object) { /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).param_alist = val; } }
+pub fn fset_param_alist (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).param_alist = val; } }
 #[inline(always)]
-pub fn fset_root_window (f: *mut frame, val: Lisp_Object) { unsafe { (*f).root_window = val; } }
+pub fn fset_root_window (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).root_window = val; } }
 #[inline(always)]
-pub fn fset_scroll_bars (f: *mut frame, val: Lisp_Object) { unsafe { (*f).scroll_bars = val; } }
+pub fn fset_scroll_bars (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).scroll_bars = val; } }
 #[inline(always)]
-pub fn fset_selected_window (f: *mut frame, val: Lisp_Object) { /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).selected_window = val; } }
+pub fn fset_selected_window (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).selected_window = val; } }
 #[inline(always)]
-pub fn fset_old_selected_window (f: *mut frame, val: Lisp_Object) { unsafe { (*f).old_selected_window = val; } }
+pub fn fset_old_selected_window (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).old_selected_window = val; } }
 #[inline(always)]
-pub fn fset_title (f: *mut frame, val: Lisp_Object) { unsafe { (*f).title = val; } }
+pub fn fset_title (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).title = val; } }
 #[inline(always)]
-pub fn fset_tab_bar_items (f: *mut frame, val: Lisp_Object) { /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).tab_bar_items = val; } }
+pub fn fset_tab_bar_items (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).tab_bar_items = val; } }
 /// C: frame.h 845: `INLINE void fset_tab_bar_window (struct frame *f, Lisp_Object val)` - C's
 /// gate is `#if defined (HAVE_WINDOW_SYSTEM)` (frame.h 844), which is why `dispnew.rs` 2505/2648
 /// read `cannot find function fset_tab_bar_window` on Android and never on the frozen target.
 #[cfg (feature = "have_window_system")]
 #[inline(always)]
-pub fn fset_tab_bar_window (f: *mut frame, val: Lisp_Object) { /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).tab_bar_window = val; } }
+pub fn fset_tab_bar_window (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*f).tab_bar_window = val; } }
 #[inline(always)]
-pub fn fset_tool_bar_items (f: *mut frame, val: Lisp_Object) { unsafe { (*f).tool_bar_items = val; } }
+pub fn fset_tool_bar_items (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).tool_bar_items = val; } }
 #[inline(always)]
-pub fn fset_tool_bar_position (f: *mut frame, val: Lisp_Object) { unsafe { (*f).tool_bar_position = val; } }
+pub fn fset_tool_bar_position (f: *mut frame, val: Lisp_Object) { crate::gc_engine::write_barrier_value (val); unsafe { (*f).tool_bar_position = val; } }
 
 /* =============================================================================================
    Third slice: the two remaining enums, the geometry family, the flag writers and the face cache

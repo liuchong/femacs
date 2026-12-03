@@ -796,6 +796,7 @@ pub extern "C-unwind" fn current_column () -> ptrdiff_t
      counting width.  Tab characters are the only complicated case.  */
 
   /* Make a pointer for decrementing through the chars before point.  */
+  ensure_current_gap_ready ();
   ptr = BYTE_POS_ADDR (PT_BYTE! () - 1).offset (1);
   /* Make a pointer to where consecutive chars leave off,
      going backwards from point.  */

@@ -21,7 +21,7 @@ name = "a1_host_acceptance"
 harness = false
 
 [features]
-default = []
+default = ["cranelift_jit"]
 tty_terminfo = ["lisp-vm/tty_terminfo"]
 have_ns = ["lisp-vm/have_ns"]
 have_window_system = ["lisp-vm/have_window_system"]
@@ -32,6 +32,7 @@ enable_checking = ["lisp-vm/enable_checking"]
 femacs_gc_observer = ["lisp-vm/femacs_gc_observer"]
 femacs_gc_generational = ["lisp-vm/femacs_gc_generational"]
 femacs_gc_observer_test_hooks = ["lisp-vm/femacs_gc_observer_test_hooks"]
+cranelift_jit = ["lisp-vm/cranelift_jit"]
 
 [dependencies]
 lisp-vm = { path = "../lisp-vm" }

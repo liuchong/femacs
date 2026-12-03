@@ -131,7 +131,7 @@ macro_rules! Z_BYTE { () => { (*(*(current_buffer! ())).text).z_byte } }
 
 /* Address of beginning of buffer.  */
 #[macro_export]
-macro_rules! BEG_ADDR { () => { (*(*(current_buffer! ())).text).beg } }
+macro_rules! BEG_ADDR { () => { { ensure_current_gap_ready (); (*(*(current_buffer! ())).text).beg } } }
 
 /* Address of beginning of accessible range of buffer.  */
 #[macro_export]
@@ -143,11 +143,11 @@ macro_rules! PT_ADDR { () => { BYTE_POS_ADDR ((*(current_buffer! ())).pt_byte) }
 
 /* Address of beginning of gap in buffer.  */
 #[macro_export]
-macro_rules! GPT_ADDR { () => { (*(*(current_buffer! ())).text).beg.offset ((*(*(current_buffer! ())).text).gpt_byte - BEG_BYTE as isize) } }
+macro_rules! GPT_ADDR { () => { { ensure_current_gap_ready (); (*(*(current_buffer! ())).text).beg.offset ((*(*(current_buffer! ())).text).gpt_byte - BEG_BYTE as isize) } } }
 
 /* Address of end of gap in buffer.  */
 #[macro_export]
-macro_rules! GAP_END_ADDR { () => { (*(*(current_buffer! ())).text).beg.offset ((*(*(current_buffer! ())).text).gpt_byte + (*(*(current_buffer! ())).text).gap_size - BEG_BYTE as isize) } }
+macro_rules! GAP_END_ADDR { () => { { ensure_current_gap_ready (); (*(*(current_buffer! ())).text).beg.offset ((*(*(current_buffer! ())).text).gpt_byte + (*(*(current_buffer! ())).text).gap_size - BEG_BYTE as isize) } } }
 
 /* Address of end of accessible range of buffer.  */
 #[macro_export]
@@ -155,7 +155,7 @@ macro_rules! ZV_ADDR { () => { BYTE_POS_ADDR ((*(current_buffer! ())).zv_byte) }
 
 /* Address of end of buffer.  */
 #[macro_export]
-macro_rules! Z_ADDR { () => { (*(*(current_buffer! ())).text).beg.offset ((*(*(current_buffer! ())).text).gap_size + (*(*(current_buffer! ())).text).z_byte - BEG_BYTE as isize) } }
+macro_rules! Z_ADDR { () => { { ensure_current_gap_ready (); (*(*(current_buffer! ())).text).beg.offset ((*(*(current_buffer! ())).text).gap_size + (*(*(current_buffer! ())).text).z_byte - BEG_BYTE as isize) } } }
 
 /* Size of gap.  */
 #[macro_export]
@@ -325,7 +325,7 @@ pub const GAP_BYTES_MIN: c_int = 20;
    Do not check that the position is in range.  */
 
 #[macro_export]
-macro_rules! FETCH_BYTE { ($n:expr) => { (*BYTE_POS_ADDR ($n)) } }
+macro_rules! FETCH_BYTE { ($n:expr) => { BUF_FETCH_BYTE ((current_buffer! ()), ($n)) } }
 
 /* Define the actual buffer data structures.  */
 
@@ -420,6 +420,22 @@ pub struct buffer_text {
 /// are recorded here and checked by the C-side probe the ledger describes.
 pub const BUFFER_TEXT_INHIBIT_SHRINKING: u8 = 1 << 0;
 pub const BUFFER_TEXT_REDISPLAY: u8 = 1 << 1;
+pub const BUFFER_TEXT_ROPE_ACTIVE: u8 = 1 << 2;
+pub const BUFFER_TEXT_GAP_STALE: u8 = 1 << 3;
+
+#[inline(always)]
+pub unsafe fn ensure_buf_gap_ready (b: *mut buffer)
+{
+  // SAFETY: Caller supplies a live `*mut buffer`; materializes gap buffer if `BUFFER_TEXT_GAP_STALE` is set.
+  unsafe { crate::rope::ensure_gap_materialized (b); }
+}
+
+#[inline(always)]
+pub unsafe fn ensure_current_gap_ready ()
+{
+  // SAFETY: Active Lisp thread owns `current_buffer`.
+  unsafe { crate::rope::ensure_gap_materialized (current_buffer! ()); }
+}
 
 /* Most code should use this macro to access Lisp fields in struct buffer.  */
 
@@ -820,117 +836,140 @@ pub fn XBUFFER (a: Lisp_Object) -> *mut buffer
 #[inline(always)]
 pub fn bset_bidi_paragraph_direction (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).bidi_paragraph_direction_ = val; }
 }
 #[inline(always)]
 pub fn bset_cache_long_scans (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).cache_long_scans_ = val; }
 }
 #[inline(always)]
 pub fn bset_case_canon_table (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).case_canon_table_ = val; }
 }
 #[inline(always)]
 pub fn bset_case_eqv_table (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).case_eqv_table_ = val; }
 }
 #[inline(always)]
 pub fn bset_directory (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).directory_ = val; }
 }
 #[inline(always)]
 pub fn bset_display_count (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).display_count_ = val; }
 }
 #[inline(always)]
 pub fn bset_left_margin_cols (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).left_margin_cols_ = val; }
 }
 #[inline(always)]
 pub fn bset_right_margin_cols (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).right_margin_cols_ = val; }
 }
 #[inline(always)]
 pub fn bset_display_time (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).display_time_ = val; }
 }
 #[inline(always)]
 pub fn bset_downcase_table (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).downcase_table_ = val; }
 }
 #[inline(always)]
 pub fn bset_enable_multibyte_characters (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).enable_multibyte_characters_ = val; }
 }
 #[inline(always)]
 pub fn bset_filename (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).filename_ = val; }
 }
 #[inline(always)]
 pub fn bset_keymap (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).keymap_ = val; }
 }
 #[inline(always)]
 pub fn bset_last_selected_window (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).last_selected_window_ = val; }
 }
 #[inline(always)]
 pub fn bset_local_var_alist (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).local_var_alist_ = val; }
 }
 #[inline(always)]
 pub fn bset_mark_active (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).mark_active_ = val; }
 }
 #[inline(always)]
 pub fn bset_point_before_scroll (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).point_before_scroll_ = val; }
 }
 #[inline(always)]
 pub fn bset_read_only (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).read_only_ = val; }
 }
 #[inline(always)]
 pub fn bset_truncate_lines (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).truncate_lines_ = val; }
 }
 #[inline(always)]
 pub fn bset_undo_list (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).undo_list_ = val; }
 }
 #[inline(always)]
 pub fn bset_upcase_table (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).upcase_table_ = val; }
 }
 #[inline(always)]
 pub fn bset_width_table (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).width_table_ = val; }
 }
 
 #[inline(always)]
 pub fn bset_text_conversion_style (b: *mut buffer, val: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (val);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*b).text_conversion_style_ = val; }
 }
 
@@ -943,6 +982,7 @@ pub fn bset_text_conversion_style (b: *mut buffer, val: Lisp_Object)
 pub fn BUFFER_CEILING_OF (bytepos: ptrdiff_t) -> ptrdiff_t
 {
   return (/* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe {
+    ensure_current_gap_ready ();
     if bytepos < GPT_BYTE! () && GPT! () < ZV! () { GPT_BYTE! () } else { ZV_BYTE! () }
   }) - 1;
 }
@@ -951,6 +991,7 @@ pub fn BUFFER_CEILING_OF (bytepos: ptrdiff_t) -> ptrdiff_t
 pub fn BUFFER_FLOOR_OF (bytepos: ptrdiff_t) -> ptrdiff_t
 {
   return /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe {
+    ensure_current_gap_ready ();
     if BEGV! () <= GPT! () && GPT_BYTE! () <= bytepos { GPT_BYTE! () } else { BEGV_BYTE! () }
   };
 }
@@ -1028,7 +1069,7 @@ pub fn BUF_BEG_BYTE (buf: *mut buffer) -> ptrdiff_t
 #[inline(always)]
 pub fn BUF_GPT_ADDR (buf: *mut buffer) -> *mut u8
 {
-  return /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { (*(*buf).text).beg.offset ((*(*buf).text).gpt_byte - BEG_BYTE as isize) };
+  return /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { ensure_buf_gap_ready (buf); (*(*buf).text).beg.offset ((*(*buf).text).gpt_byte - BEG_BYTE as isize) };
 }
 
 /* Address of end of buffer.  */
@@ -1036,6 +1077,7 @@ pub fn BUF_GPT_ADDR (buf: *mut buffer) -> *mut u8
 pub fn BUF_Z_ADDR (buf: *mut buffer) -> *mut u8
 {
   return /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe {
+    ensure_buf_gap_ready (buf);
     (*(*buf).text).beg.offset ((*(*buf).text).gap_size + (*(*buf).text).z_byte
                                - BEG_BYTE as isize)
   };
@@ -1046,6 +1088,7 @@ pub fn BUF_Z_ADDR (buf: *mut buffer) -> *mut u8
 pub fn BUF_GAP_END_ADDR (buf: *mut buffer) -> *mut u8
 {
   return /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe {
+    ensure_buf_gap_ready (buf);
     (*(*buf).text).beg.offset ((*(*buf).text).gpt_byte + (*(*buf).text).gap_size
                                - BEG_BYTE as isize)
   };
@@ -1145,6 +1188,7 @@ pub fn SET_BUF_PT_BOTH (buf: *mut buffer, charpos: ptrdiff_t, byte: ptrdiff_t)
 pub fn BYTE_POS_ADDR (n: ptrdiff_t) -> *mut u8
 {
   return /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe {
+    ensure_current_gap_ready ();
     BEG_ADDR! ().offset ((if n < GPT_BYTE! () { 0 } else { GAP_SIZE! () }) + n - BEG_BYTE as isize)
   };
 }
@@ -1155,6 +1199,7 @@ pub fn BYTE_POS_ADDR (n: ptrdiff_t) -> *mut u8
 pub fn CHAR_POS_ADDR (n: ptrdiff_t) -> *mut u8
 {
   return /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe {
+    ensure_current_gap_ready ();
     BEG_ADDR! ().offset ((if n < GPT! () { 0 } else { GAP_SIZE! () })
                         + buf_charpos_to_bytepos ((current_buffer! ()) as *mut c_void, n) - BEG_BYTE as isize)
   };
@@ -1181,7 +1226,7 @@ pub fn BYTE_TO_CHAR (bytepos: ptrdiff_t) -> ptrdiff_t
 #[inline(always)]
 pub fn PTR_BYTE_POS (ptr: *const u8) -> ptrdiff_t
 {
-  let byte = /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { ptr.offset_from ((*(*(current_buffer! ())).text).beg) };
+  let byte = /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { ensure_current_gap_ready (); ptr.offset_from ((*(*(current_buffer! ())).text).beg) };
   return byte - unsafe {
     if byte <= GPT_BYTE! () - BEG_BYTE as isize { 0 } else { GAP_SIZE! () }
   } + BEG_BYTE as isize;
@@ -1526,8 +1571,7 @@ pub fn buffer_has_overlays () -> bool
 #[inline(always)]
 pub fn FETCH_MULTIBYTE_CHAR (pos: ptrdiff_t) -> c_int
 {
-  let p = BYTE_POS_ADDR (pos);
-  return STRING_CHAR (p as *const u8);
+  return /* SAFETY: active Lisp thread owns current_buffer. */ unsafe { BUF_FETCH_MULTIBYTE_CHAR ((current_buffer! ()), pos) };
 }
 
 /* Return character code of multi-byte form at byte position POS in BUF.
@@ -1537,11 +1581,18 @@ pub fn FETCH_MULTIBYTE_CHAR (pos: ptrdiff_t) -> c_int
 #[inline(always)]
 pub fn BUF_FETCH_MULTIBYTE_CHAR (buf: *mut buffer, pos: ptrdiff_t) -> c_int
 {
-  let p = /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe {
-    BUF_BEG_ADDR! (buf).offset ((if pos >= BUF_GPT_BYTE! (buf) { BUF_GAP_SIZE! (buf) } else { 0 })
-                               + pos - BEG_BYTE as isize)
-  };
-  return STRING_CHAR (p as *const u8);
+  /* SAFETY: active Lisp thread owns `buf`; uses direct Rope copy when `GAP_STALE` is set. */
+  unsafe {
+    if ((*(*buf).text).bits & BUFFER_TEXT_GAP_STALE) != 0 {
+      let mut tmp = [0u8; 6];
+      let end = (pos + MAX_MULTIBYTE_LENGTH as isize).min (BUF_Z_BYTE! (buf));
+      crate::rope::rope_copy_range (buf, pos, end, tmp.as_mut_ptr ());
+      return STRING_CHAR (tmp.as_ptr ());
+    }
+    let p = BUF_BEG_ADDR! (buf).offset ((if pos >= BUF_GPT_BYTE! (buf) { BUF_GAP_SIZE! (buf) } else { 0 })
+                               + pos - BEG_BYTE as isize);
+    return STRING_CHAR (p as *const u8);
+  }
 }
 
 /* Return character at byte position POS.
@@ -1574,6 +1625,7 @@ pub fn FETCH_CHAR (pos: ptrdiff_t) -> c_int
 pub fn BUF_BYTE_ADDRESS (buf: *mut buffer, pos: ptrdiff_t) -> *mut u8
 {
   return /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe {
+    ensure_buf_gap_ready (buf);
     (*(*buf).text).beg.offset (pos - BEG_BYTE as isize
                                + (if pos < (*(*buf).text).gpt_byte { 0 }
                                   else { (*(*buf).text).gap_size }))
@@ -1587,6 +1639,7 @@ pub fn BUF_BYTE_ADDRESS (buf: *mut buffer, pos: ptrdiff_t) -> *mut u8
 pub fn BUF_CHAR_ADDRESS (buf: *mut buffer, pos: ptrdiff_t) -> *mut u8
 {
   return /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe {
+    ensure_buf_gap_ready (buf);
     (*(*buf).text).beg.offset (buf_charpos_to_bytepos (buf as *mut c_void, pos) - BEG_BYTE as isize
                                + (if pos < (*(*buf).text).gpt { 0 }
                                   else { (*(*buf).text).gap_size }))
@@ -1599,7 +1652,7 @@ pub fn BUF_CHAR_ADDRESS (buf: *mut buffer, pos: ptrdiff_t) -> *mut u8
 #[inline(always)]
 pub fn BUF_PTR_BYTE_POS (buf: *mut buffer, ptr: *mut u8) -> ptrdiff_t
 {
-  let byte = /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { ptr.offset_from ((*(*buf).text).beg) };
+  let byte = /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { ensure_buf_gap_ready (buf); ptr.offset_from ((*(*buf).text).beg) };
   return byte - unsafe {
     if byte <= BUF_GPT_BYTE! (buf) - BEG_BYTE as isize { 0 } else { BUF_GAP_SIZE! (buf) }
   } + BEG_BYTE as isize;
@@ -1610,7 +1663,13 @@ pub fn BUF_PTR_BYTE_POS (buf: *mut buffer, ptr: *mut u8) -> ptrdiff_t
 #[inline(always)]
 pub fn BUF_FETCH_BYTE (buf: *mut buffer, n: ptrdiff_t) -> u8
 {
-  return /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { *BUF_BYTE_ADDRESS (buf, n) };
+  /* SAFETY: active Lisp thread owns `buf`; uses direct Rope byte fetch when `GAP_STALE` is set. */
+  unsafe {
+    if ((*(*buf).text).bits & BUFFER_TEXT_GAP_STALE) != 0 {
+      return crate::rope::rope_fetch_byte (buf, n);
+    }
+    *BUF_BYTE_ADDRESS (buf, n)
+  }
 }
 
 /* Return character at byte position POS in buffer BUF.  If BUF is
@@ -1863,6 +1922,7 @@ pub fn per_buffer_value (b: *mut buffer, offset: c_int) -> Lisp_Object
 #[inline(always)]
 pub fn set_per_buffer_value (b: *mut buffer, offset: c_int, value: Lisp_Object)
 {
+  crate::gc_engine::write_barrier_value (value);
   /* SAFETY: display/frame/glyph/window or Cocoa/TTY bridge boundary; caller supplies live frame/window/glyph/image pointers under the owning VM/UI thread lock. */ unsafe { *((b as *mut u8).offset (offset as isize) as *mut Lisp_Object) = value; }
 }
 
@@ -2370,6 +2430,7 @@ pub fn current_buffer_category_table () -> Lisp_Object {
 pub fn set_current_buffer_category_table (val: Lisp_Object) {
     let cb = /* SAFETY: reads active `current_buffer` pointer. */ unsafe { current_buffer! () };
     assert! (!cb.is_null ());
+    crate::gc_engine::write_barrier_value (val);
     /* SAFETY: `cb` verified non-null live buffer. */
     unsafe { (*cb).category_table_ = val; }
     SET_PER_BUFFER_VALUE_P (cb, PER_BUFFER_VAR_IDX! (category_table_), true);
@@ -2744,7 +2805,11 @@ pub fn current_buffer_is_same_obj (buf_obj: Lisp_Object) -> bool {
 pub fn current_buffer_set_byte_at (bytepos: ptrdiff_t, val: u8) {
     assert! (BEG_BYTE as ptrdiff_t <= bytepos && bytepos < current_buffer_z_byte ());
     /* SAFETY: `bytepos` verified within `[BEG_BYTE, Z_BYTE)` of live `current_buffer`. */
-    unsafe { FETCH_BYTE! (bytepos) = val; }
+    unsafe {
+        let cb = current_buffer! ();
+        *BYTE_POS_ADDR (bytepos) = val;
+        crate::rope::mark_rope_unsynced (cb);
+    }
 }
 
 #[inline(always)]
@@ -2788,6 +2853,7 @@ pub fn current_buffer_write_same_len_bytes_at (pos_byte: ptrdiff_t, bytes: &[u8]
                 bytes.len () - first,
             );
         }
+        crate::rope::mark_rope_unsynced (current_buffer! ());
     }
 }
 

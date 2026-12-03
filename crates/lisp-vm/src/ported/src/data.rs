@@ -119,13 +119,22 @@ fn set_blv_value (blv: *mut Lisp_Buffer_Local_Value, val: Lisp_Object)
 { XSETCDR (unsafe { (*blv).valcell }, val); }
 #[inline(always)]
 fn set_blv_where (blv: *mut Lisp_Buffer_Local_Value, val: Lisp_Object)
-{ /* SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`. */ unsafe { (*blv).r#where = val; } }
+{
+  crate::gc_engine::write_barrier_value (val);
+  /* SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`. */ unsafe { (*blv).r#where = val; }
+}
 #[inline(always)]
 fn set_blv_defcell (blv: *mut Lisp_Buffer_Local_Value, val: Lisp_Object)
-{ unsafe { (*blv).defcell = val; } }
+{
+  crate::gc_engine::write_barrier_value (val);
+  /* SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted specpdl/bc state. */ unsafe { (*blv).defcell = val; }
+}
 #[inline(always)]
 fn set_blv_valcell (blv: *mut Lisp_Buffer_Local_Value, val: Lisp_Object)
-{ /* SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`. */ unsafe { (*blv).valcell = val; } }
+{
+  crate::gc_engine::write_barrier_value (val);
+  /* SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`. */ unsafe { (*blv).valcell = val; }
+}
 
 // data.c 119-127.  C's `static AVOID` is `_Noreturn ATTRIBUTE_COLD void` (lisp.h 153);
 // the port keeps `-> !` and drops `ATTRIBUTE_COLD`, which only affects optimisation
@@ -948,6 +957,7 @@ unsafe fn store_symval_forwarding (valcontents: lispfwd, newval: Lisp_Object,
                             mut buf: *mut buffer)
 {
   // SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`.
+  crate::gc_engine::write_barrier_value (newval);
   unsafe {
   match XFWDTYPE (valcontents)
     {

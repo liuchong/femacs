@@ -7038,7 +7038,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 163949,
+      "bytes": 169395,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/unsafe-boundary-manifest.json",
@@ -7051,7 +7051,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "550bed3835eb3efe41ad10dc62c0e663f7c1fff2d53bc62c7c6637504c3a77c3",
+      "sha256": "0040e71b6ad2c99e48df7a8a750aad86b64a2f28f04d5411e6e9498d303b43ba",
       "uncertainty": null
     },
     {
@@ -7140,6 +7140,74 @@
       "reason": "owned pure-Elisp Metal 4 macOS GUI acceptance runner/fixture; explicit reader retained",
       "replacement": null,
       "sha256": "d91cb9d07f805e2812c5af9e60838690bf79e135d3ff60c04577c51c1f78d56b",
+      "uncertainty": null
+    },
+    {
+      "bytes": 11835,
+      "decision": "retain",
+      "family": "verification",
+      "path": "tools/bench-phase3-3axis.el",
+      "readers": [
+        {
+          "anchor": "bench-phase3-3axis.el",
+          "kind": "current explicit dispatch/import/documented invocation",
+          "path": "docs/status.md"
+        }
+      ],
+      "reason": "owned pure-Elisp Phase 3 three-axis interpreter/bytecode/Cranelift+GC latency benchmark runner; explicit reader retained",
+      "replacement": null,
+      "sha256": "f1ce7504d2c55fdc7101c9dafe72b0add3d9f8fcdb619a2556c73c3a3b452d59",
+      "uncertainty": null
+    },
+    {
+      "bytes": 7144,
+      "decision": "retain",
+      "family": "verification",
+      "path": "tools/test-phase3-ert-compat.el",
+      "readers": [
+        {
+          "anchor": "test-phase3-ert-compat.el",
+          "kind": "current explicit dispatch/import/documented invocation",
+          "path": "docs/status.md"
+        }
+      ],
+      "reason": "owned pure-Elisp Phase 3 Lisp semantics compatibility ERT suite runner; explicit reader retained",
+      "replacement": null,
+      "sha256": "8736690548b2dcc3be7706eacc42244a5c3c64168fd31fc36b1015c21ac7ca87",
+      "uncertainty": null
+    },
+    {
+      "bytes": 7845,
+      "decision": "retain",
+      "family": "verification",
+      "path": "tools/test-phase3-nogil-workers.el",
+      "readers": [
+        {
+          "anchor": "test-phase3-nogil-workers.el",
+          "kind": "current explicit dispatch/import/documented invocation",
+          "path": "docs/status.md"
+        }
+      ],
+      "reason": "owned pure-Elisp Phase 3 No-GIL worker pool search/highlight/AOT acceptance runner; explicit reader retained",
+      "replacement": null,
+      "sha256": "d0e401527ec6103bc68627ace6dd326be1ef9a45a09efea55aecf42be3a90c5f",
+      "uncertainty": null
+    },
+    {
+      "bytes": 12249,
+      "decision": "retain",
+      "family": "verification",
+      "path": "tools/test-phase3-rope-acceptance.el",
+      "readers": [
+        {
+          "anchor": "test-phase3-rope-acceptance.el",
+          "kind": "current explicit dispatch/import/documented invocation",
+          "path": "docs/status.md"
+        }
+      ],
+      "reason": "owned pure-Elisp Phase 3 100MiB B-tree Rope + SIMD search acceptance runner; explicit reader retained",
+      "replacement": null,
+      "sha256": "3c55c7522d41a029432b6e4850edf07780852d40ed9df4f6b33aa2245df15dd8",
       "uncertainty": null
     }
   ],

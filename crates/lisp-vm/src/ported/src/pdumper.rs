@@ -3885,6 +3885,7 @@ fn dump_cold_buffer (ctx: *mut dump_context, data: Lisp_Object)
   eassert! (buffer_offset > 0);
   let b: *mut buffer = { XBUFFER (data) };
   eassert! (/* SAFETY: pdumper_relocation_boundary — Validated dump header magic/fingerprint; runs while single-threaded or holding VM lock. */ unsafe { (*b).text == (&raw mut (*b).own_text) });
+  unsafe { ensure_buf_gap_ready (b); }
   /* Zero the gap so we don't dump uninitialized bytes.  */
   unsafe { memset (BUF_GPT_ADDR (b) as *mut c_void, 0, BUF_GAP_SIZE! (b) as usize); }
   /* See buffer.c for this calculation.  */
@@ -4575,6 +4576,17 @@ DEFUN! ("dump-emacs-portable",
 	 /* C 4096-4098's `#ifdef HAVE_NATIVE_COMP` call is dead; carried (P-51).  */
 	 #[cfg (feature = "have_native_comp")]
 	 { calln! (intern_c_string (c"load--fixup-all-elns".as_ptr ())); }
+
+	 /* Materialize any Rope-authoritative buffer backing before GC/dumping.  */
+	 /* SAFETY: portable dumper boundary; runs single-threaded with VM lock before portable dump GC. */
+	 unsafe {
+	   let mut tail = (*Vbuffer_alist.as_mut_ptr ());
+	   while CONSP (tail)
+	     {
+	       crate::rope::invalidate_buffer_rope (XBUFFER (XCDR (XCAR (tail))));
+	       tail = XCDR (tail);
+	     }
+	 }
 
 	 /* Clear out any detritus in memory.  */
 	 loop
@@ -5985,6 +5997,13 @@ pub unsafe extern "C-unwind" fn pdumper_clear_marks_impl ()
     (*dump_private.as_mut_ptr ()).last_mark_bits.bits = (*dump_private.as_mut_ptr ()).mark_bits.bits;
     (*dump_private.as_mut_ptr ()).mark_bits.bits = swap;
   }
+  dump_bitset_clear (/* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { &raw mut (*dump_private.as_mut_ptr ()).mark_bits });
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn pdumper_clear_current_marks_only_impl ()
+{
+  /* SAFETY: portable dumper relocation/serialization boundary; clears active `mark_bits` without disturbing `last_mark_bits` when resetting or aborting incremental marking. */
   dump_bitset_clear (/* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { &raw mut (*dump_private.as_mut_ptr ()).mark_bits });
 }
 
