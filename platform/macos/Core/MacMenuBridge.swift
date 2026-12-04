@@ -1599,7 +1599,11 @@ class EmacsToolbar: NSToolbar, NSToolbarDelegate {
 class EmacsTooltip: NSObject, NSWindowDelegate {
   var win: NSWindow?
   var textField: NSTextField?
+  var glassView: NSView?
+  var containerView: NSView?
   var timer: Timer?
+  private let padX: CGFloat = 10
+  private let padY: CGFloat = 6
 
   /// C 1423-1456.  C's `-init` never sends `[super init]` (NSObject's is a no-op); Swift
   /// requires the call, so it stands first and changes nothing.
@@ -1612,25 +1616,47 @@ class EmacsTooltip: NSObject, NSWindowDelegate {
     let sfont = font.screenFont(with: .defaultRenderingMode)
     let height = sfont.ascender - sfont.descender
     /* [font boundingRectForFont].size.height; */
-    let r = NSRect(x: 0, y: 0, width: 100, height: CGFloat(Int(height) + 6))
+    let textRect = NSRect(x: 0, y: 0, width: 100, height: CGFloat(Int(height) + 6))
 
-    textField = NSTextField(frame: r)
+    textField = NSTextField(frame: textRect)
     textField?.font = font
-    textField?.backgroundColor = col
-
     textField?.isEditable = false
     textField?.isSelectable = false
     textField?.isBordered = false
     textField?.isBezeled = false
-    textField?.drawsBackground = true
 
-    win = NSWindow(contentRect: textField!.frame, styleMask: [], backing: .buffered, defer: true)
+    let boxRect = NSRect(
+      x: 0,
+      y: 0,
+      width: textRect.width + padX * 2,
+      height: textRect.height + padY * 2
+    )
+    win = NSWindow(contentRect: boxRect, styleMask: [], backing: .buffered, defer: true)
     win?.hasShadow = true
     win?.isReleasedWhenClosed = false
     win?.delegate = self
-    win?.contentView?.addSubview(textField!)
-    /* [win setBackgroundColor: col]; */
+    win?.backgroundColor = .clear
     win?.isOpaque = false
+
+    if #available(macOS 26.0, *) {
+      textField?.drawsBackground = false
+      textField?.textColor = .labelColor
+      textField?.frame = NSRect(x: padX, y: padY, width: textRect.width, height: textRect.height)
+      let container = NSView(frame: boxRect)
+      container.addSubview(textField!)
+      let glass = NSGlassEffectView(frame: boxRect)
+      glass.style = .regular
+      glass.cornerRadius = 10
+      glass.contentView = container
+      self.containerView = container
+      self.glassView = glass
+      win?.contentView = glass
+    } else {
+      textField?.backgroundColor = col
+      textField?.drawsBackground = true
+      win?.setFrame(textRect, display: false)
+      win?.contentView?.addSubview(textField!)
+    }
   }
 
   /// C 1458-1464: `[win close]` is a side effect ARC does not imply, so the port keeps it and
@@ -1642,19 +1668,31 @@ class EmacsTooltip: NSObject, NSWindowDelegate {
   /// C 1466-1478.
   @objc func setText(_ text: UnsafeMutablePointer<CChar>?) {
     let str = String(cString: text!)
-    var r = textField!.frame
-
     textField?.stringValue = str
     let tooltipDims = textField!.cell!.cellSize
+    let w = ceil(tooltipDims.width)
+    let h = ceil(tooltipDims.height)
 
-    r.size.width = tooltipDims.width
-    r.size.height = tooltipDims.height
-    textField?.frame = r
+    if let glass = glassView {
+      textField?.frame = NSRect(x: padX, y: padY, width: w, height: h)
+      let boxRect = NSRect(x: 0, y: 0, width: w + padX * 2, height: h + padY * 2)
+      containerView?.frame = boxRect
+      glass.frame = boxRect
+    } else {
+      var r = textField!.frame
+      r.size.width = w
+      r.size.height = h
+      textField?.frame = r
+    }
   }
 
   /// C 1480-1483.
   @objc func setBackgroundColor(_ col: NSColor?) {
-    textField?.backgroundColor = col
+    if #available(macOS 26.0, *), let glass = glassView as? NSGlassEffectView {
+      glass.tintColor = col?.withAlphaComponent(0.45)
+    } else {
+      textField?.backgroundColor = col
+    }
   }
 
   /// C 1485-1488.
@@ -1667,7 +1705,7 @@ class EmacsTooltip: NSObject, NSWindowDelegate {
     var wr = win!.frame
 
     wr.origin = NSPoint(x: CGFloat(x), y: CGFloat(y))
-    wr.size = textField!.frame.size
+    wr.size = self.frame().size
 
     win?.setFrame(wr, display: true)
     win?.level = .popUpMenu
@@ -1702,7 +1740,7 @@ class EmacsTooltip: NSObject, NSWindowDelegate {
 
   /// C 1533-1536.
   @objc func frame() -> NSRect {
-    return textField!.frame
+    return glassView?.frame ?? textField!.frame
   }
 }
 

@@ -885,11 +885,5 @@ final class Metal4Renderer {
         }
         presentedFrameCount += 1
         needsComposite = false
-        if let chromeStore, presentedFrameCount == 1 || presentedFrameCount % 10 == 0 {
-            chromeStore.updateTelemetry(
-                frameMs: Double(cpuDurationNs) / 1_000_000.0,
-                glyphs: CoreTextAtlasEngine.shared.cachedGlyphCount
-            )
-        }
     }
 }

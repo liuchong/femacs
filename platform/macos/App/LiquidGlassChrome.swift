@@ -12,9 +12,6 @@ final class WorkspaceChromeStore {
     var alpha: CGFloat = 1.0
     var isDarkMode: Bool = true
     var showGlassEcho: Bool = false
-    var lastFrameMs: Double = 0.0
-    var glyphCount: Int = 0
-    var isMetal4Active: Bool = true
     var webURL: URL?
     var webVisible: Bool = false
 
@@ -32,56 +29,28 @@ final class WorkspaceChromeStore {
         }
         self.isDarkMode = dark
     }
-
-    func updateTelemetry(frameMs: Double, glyphs: Int) {
-        self.lastFrameMs = frameMs
-        self.glyphCount = glyphs
-        self.isMetal4Active = true
-    }
 }
 
 struct LiquidGlassChromeOverlay: View {
     let store: WorkspaceChromeStore
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            Color.clear
-            VStack {
-                Spacer()
-                if store.showGlassEcho && !store.echoText.isEmpty {
-                    GlassEffectContainer {
-                        HStack(spacing: 8) {
-                            Text(store.echoText)
-                                .font(.system(.callout, design: .monospaced))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .glassEffect(.regular, in: Capsule())
-                    }
-                    .padding(.bottom, 14)
-                    .padding(.horizontal, 18)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if store.isMetal4Active {
+        VStack {
+            Spacer()
+            if store.showGlassEcho && !store.echoText.isEmpty {
                 GlassEffectContainer {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(store.isDirty ? Color.orange : Color.green)
-                            .frame(width: 6, height: 6)
-                        Text(String(format: "Metal 4 · %.1fms", max(0.1, store.lastFrameMs)))
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Text(store.echoText)
+                            .font(.system(.callout, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
                     .glassEffect(.regular, in: Capsule())
                 }
-                .padding(.trailing, 24)
-                .padding(.bottom, 42)
+                .padding(.bottom, 14)
+                .padding(.horizontal, 18)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
