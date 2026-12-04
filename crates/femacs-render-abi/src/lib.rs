@@ -12,8 +12,8 @@ pub mod snapshot;
 pub use input::{InputEvent, InputEventKind, InputEventRing};
 pub use snapshot::{
     ChromeStateView, ColorSpace, DamageRect, FrameHeader, FrameTimingStats, GlyphInstance,
-    GlyphRun, ImeCandidateRect, QuadKind, QuadPrimitive, RenderFrameSnapshotView, ScrollOp,
-    SliceRef, WindowSurface,
+    GlyphRun, ImeCandidateRect, QuadKind, QuadPrimitive, RenderCommand, RenderCommandKind,
+    RenderFrameSnapshotView, ScrollOp, SliceRef, WindowSurface,
 };
 
 /// Anchor symbol so link-time dead-stripping keeps all `#[unsafe(no_mangle)]`

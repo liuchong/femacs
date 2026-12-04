@@ -122,6 +122,11 @@ private struct ImeCandidateRectMirror {
     var pad: UInt32
 }
 
+private struct RenderCommandMirror {
+    var kind: UInt32
+    var index: UInt32
+}
+
 private struct RenderFrameSnapshotMirror {
     var arena_handle: UnsafeRawPointer?
     var header: FrameHeaderMirror
@@ -133,6 +138,7 @@ private struct RenderFrameSnapshotMirror {
     var glyphs: SliceRefMirror
     var chrome: ChromeStateMirror
     var ime_cursor: ImeCandidateRectMirror
+    var commands: SliceRefMirror
 }
 
 @MainActor
@@ -145,6 +151,8 @@ final class Metal4Renderer {
     private let frameSemaphore = DispatchSemaphore(value: 3)
     private let residencySet: MTLResidencySet?
     private let argTable: MTL4ArgumentTable
+    private let syncEvent: MTLSharedEvent?
+    private var nextEventValue: UInt64 = 1
 
     private var quadPipeline: MTLRenderPipelineState
     private var undercurlPipeline: MTLRenderPipelineState
@@ -155,12 +163,31 @@ final class Metal4Renderer {
     private var backingTexture: MTLTexture?
     private var scrollScratchTexture: MTLTexture?
     private var backingSizePx = (w: 0, h: 0)
-    private var clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+    private var backingInitialized = false
+    private var clearColor = MTLClearColor(red: 1, green: 1, blue: 1, alpha: 1)
+    private var hasExplicitClearColor = false
     private var needsComposite = true
 
     private var inFlightStagingBuffers: [[MTLBuffer]] = [[], [], []]
+    private var retiredTextures: [[MTLTexture]] = [[], [], []]
     private(set) var shaderMode: String = "mtl4compiler-runtime"
     private(set) var presentedFrameCount: UInt64 = 0
+
+    var lastClearCGColor: CGColor? {
+        guard hasExplicitClearColor,
+              let cs = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else {
+            return nil
+        }
+        return CGColor(
+            colorSpace: cs,
+            components: [
+                CGFloat(clearColor.red),
+                CGFloat(clearColor.green),
+                CGFloat(clearColor.blue),
+                CGFloat(clearColor.alpha),
+            ]
+        )
+    }
 
     init?() {
         precondition(MemoryLayout<QuadPrimitiveMirror>.stride == 80)
@@ -169,7 +196,8 @@ final class Metal4Renderer {
         precondition(MemoryLayout<GlyphInstanceMirror>.stride == 24)
         precondition(MemoryLayout<ChromeStateMirror>.stride == 48)
         precondition(MemoryLayout<ImeCandidateRectMirror>.stride == 24)
-        precondition(MemoryLayout<RenderFrameSnapshotMirror>.stride == 232)
+        precondition(MemoryLayout<RenderCommandMirror>.stride == 8)
+        precondition(MemoryLayout<RenderFrameSnapshotMirror>.stride == 248)
 
         guard let dev = MTLCreateSystemDefaultDevice(),
               let queue = dev.makeMTL4CommandQueue(),
@@ -265,6 +293,7 @@ final class Metal4Renderer {
         self.allocators = allocs
         self.residencySet = resSet
         self.argTable = table
+        self.syncEvent = dev.makeSharedEvent()
         self.quadPipeline = pQuad
         self.undercurlPipeline = pCurl
         self.glyphMonoPipeline = pGlyphM
@@ -308,12 +337,24 @@ final class Metal4Renderer {
         needsComposite = true
     }
 
-    private func ensureBackingTextures(widthPx: Int, heightPx: Int) {
+    private func ensureBackingTextures(
+        widthPx: Int,
+        heightPx: Int,
+        commandBuffer: MTL4CommandBuffer,
+        slot: Int,
+        preserveOld: Bool
+    ) {
         let w = max(1, widthPx)
         let h = max(1, heightPx)
         if backingTexture != nil && backingSizePx.w == w && backingSizePx.h == h {
             return
         }
+
+        let oldBacking = backingTexture
+        let oldScratch = scrollScratchTexture
+        let oldW = backingSizePx.w
+        let oldH = backingSizePx.h
+
         backingSizePx = (w, h)
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba16Float,
@@ -323,27 +364,260 @@ final class Metal4Renderer {
         )
         desc.usage = [.renderTarget, .shaderRead]
         desc.storageMode = .private
-        backingTexture = device.makeTexture(descriptor: desc)
-        backingTexture?.label = "FemacsRetainedBacking"
-        scrollScratchTexture = device.makeTexture(descriptor: desc)
-        scrollScratchTexture?.label = "FemacsScrollScratch"
-        if let b = backingTexture, let s = scrollScratchTexture {
-            residencySet?.addAllocation(b)
-            residencySet?.addAllocation(s)
-            residencySet?.commit()
+        let newBacking = device.makeTexture(descriptor: desc)
+        newBacking?.label = "FemacsRetainedBacking"
+        let newScratch = device.makeTexture(descriptor: desc)
+        newScratch?.label = "FemacsScrollScratch"
+        backingTexture = newBacking
+        scrollScratchTexture = newScratch
+
+        if let oldBacking {
+            retiredTextures[slot].append(oldBacking)
         }
+        if let oldScratch {
+            retiredTextures[slot].append(oldScratch)
+        }
+        if let b = newBacking {
+            residencySet?.addAllocation(b)
+        }
+        if let s = newScratch {
+            residencySet?.addAllocation(s)
+        }
+        residencySet?.commit()
+
+        guard let newBacking else { return }
+
+        // Always initialize new VRAM backing so uninitialized memory is never composited.
+        let initPass = MTL4RenderPassDescriptor()
+        initPass.colorAttachments[0]?.texture = newBacking
+        initPass.colorAttachments[0]?.loadAction = .clear
+        initPass.colorAttachments[0]?.storeAction = .store
+        initPass.colorAttachments[0]?.clearColor = clearColor
+        if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: initPass) {
+            enc.barrier(afterQueueStages: [.blit, .fragment], beforeStages: [.vertex, .fragment], visibilityOptions: .device)
+            enc.endEncoding()
+        }
+
+        if preserveOld, let oldBacking, backingInitialized, oldW > 0, oldH > 0 {
+            let copyW = min(oldW, w)
+            let copyH = min(oldH, h)
+            if copyW > 0, copyH > 0, let comp = commandBuffer.makeComputeCommandEncoder() {
+                comp.barrier(afterQueueStages: [.fragment, .blit], beforeStages: .blit, visibilityOptions: .device)
+                comp.copy(
+                    sourceTexture: oldBacking,
+                    sourceSlice: 0,
+                    sourceLevel: 0,
+                    sourceOrigin: MTLOriginMake(0, 0, 0),
+                    sourceSize: MTLSizeMake(copyW, copyH, 1),
+                    destinationTexture: newBacking,
+                    destinationSlice: 0,
+                    destinationLevel: 0,
+                    destinationOrigin: MTLOriginMake(0, 0, 0)
+                )
+                comp.endEncoding()
+            }
+        }
+
+        backingInitialized = true
         needsComposite = true
     }
 
     private func stageData(_ bytes: UnsafeRawPointer, count: Int, slot: Int) -> MTLBuffer? {
         guard count > 0 else { return nil }
         let aligned = max(256, (count + 255) & ~255)
-        guard let buf = device.makeBuffer(bytes: bytes, length: aligned, options: .storageModeShared) else {
+        guard let buf = device.makeBuffer(length: aligned, options: .storageModeShared) else {
             return nil
         }
+        memcpy(buf.contents(), bytes, count)
         inFlightStagingBuffers[slot].append(buf)
         residencySet?.addAllocation(buf)
         return buf
+    }
+
+    private func encodeScrollOp(
+        _ op: ScrollOpMirror,
+        snapScale: Float,
+        widthPx: Int,
+        heightPx: Int,
+        backing: MTLTexture,
+        scratch: MTLTexture,
+        comp: MTL4ComputeCommandEncoder
+    ) {
+        let sx0 = Int((op.src_x * snapScale).rounded())
+        let sy0 = Int((op.src_y * snapScale).rounded())
+        let dx0 = Int((op.dst_x * snapScale).rounded())
+        let dy0 = Int((op.dst_y * snapScale).rounded())
+        let rw = Int((op.w * snapScale).rounded())
+        let rh = Int((op.h * snapScale).rounded())
+
+        let clipL = max(0, max(-sx0, -dx0))
+        let clipT = max(0, max(-sy0, -dy0))
+        let sx = sx0 + clipL
+        let sy = sy0 + clipT
+        let dx = dx0 + clipL
+        let dy = dy0 + clipT
+        let sw = min(rw - clipL, min(widthPx - sx, widthPx - dx))
+        let sh = min(rh - clipT, min(heightPx - sy, heightPx - dy))
+
+        guard sw > 0, sh > 0, (sx != dx || sy != dy) else {
+            return
+        }
+
+        comp.copy(
+            sourceTexture: backing,
+            sourceSlice: 0,
+            sourceLevel: 0,
+            sourceOrigin: MTLOriginMake(sx, sy, 0),
+            sourceSize: MTLSizeMake(sw, sh, 1),
+            destinationTexture: scratch,
+            destinationSlice: 0,
+            destinationLevel: 0,
+            destinationOrigin: MTLOriginMake(0, 0, 0)
+        )
+        comp.barrier(afterEncoderStages: .blit, beforeEncoderStages: .blit, visibilityOptions: .device)
+        comp.copy(
+            sourceTexture: scratch,
+            sourceSlice: 0,
+            sourceLevel: 0,
+            sourceOrigin: MTLOriginMake(0, 0, 0),
+            sourceSize: MTLSizeMake(sw, sh, 1),
+            destinationTexture: backing,
+            destinationSlice: 0,
+            destinationLevel: 0,
+            destinationOrigin: MTLOriginMake(dx, dy, 0)
+        )
+        comp.barrier(afterEncoderStages: .blit, beforeEncoderStages: .blit, visibilityOptions: .device)
+    }
+
+    private func encodeQuadRange(
+        _ qRaw: UnsafePointer<QuadPrimitiveMirror>,
+        startIndex: Int,
+        endIndex: Int,
+        qBuf: MTLBuffer,
+        uniBuf: MTLBuffer,
+        enc: MTL4RenderCommandEncoder
+    ) {
+        var i = startIndex
+        while i < endIndex {
+            let q = qRaw[i]
+            if q.kind == 7 || q.kind == 8 {
+                let tex = (q.kind == 7)
+                    ? CoreTextAtlasEngine.shared.imageTexture(for: q.resource_id)
+                    : CoreTextAtlasEngine.shared.fringeTexture(for: Int32(bitPattern: UInt32(truncatingIfNeeded: q.resource_id)))
+                if let tex {
+                    residencySet?.addAllocation(tex)
+                    residencySet?.commit()
+                    argTable.setAddress(uniBuf.gpuAddress, index: 0)
+                    argTable.setAddress(qBuf.gpuAddress + UInt64(i * MemoryLayout<QuadPrimitiveMirror>.stride), index: 1)
+                    argTable.setTexture(tex.gpuResourceID, index: 0)
+                    enc.setRenderPipelineState(quadPipeline)
+                    enc.setArgumentTable(argTable, stages: [.vertex, .fragment])
+                    enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
+                }
+                i += 1
+            } else if q.kind == 5 {
+                var end = i + 1
+                while end < endIndex && qRaw[end].kind == 5 {
+                    end += 1
+                }
+                argTable.setAddress(uniBuf.gpuAddress, index: 0)
+                argTable.setAddress(qBuf.gpuAddress + UInt64(i * MemoryLayout<QuadPrimitiveMirror>.stride), index: 1)
+                enc.setRenderPipelineState(undercurlPipeline)
+                enc.setArgumentTable(argTable, stages: [.vertex, .fragment])
+                enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: end - i)
+                i = end
+            } else {
+                var end = i + 1
+                while end < endIndex && qRaw[end].kind != 5 && qRaw[end].kind != 7 && qRaw[end].kind != 8 {
+                    end += 1
+                }
+                argTable.setAddress(uniBuf.gpuAddress, index: 0)
+                argTable.setAddress(qBuf.gpuAddress + UInt64(i * MemoryLayout<QuadPrimitiveMirror>.stride), index: 1)
+                enc.setRenderPipelineState(quadPipeline)
+                enc.setArgumentTable(argTable, stages: [.vertex, .fragment])
+                enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: end - i)
+                i = end
+            }
+        }
+    }
+
+    private func encodeGlyphRun(
+        _ run: GlyphRunMirror,
+        glyphs: UnsafeBufferPointer<GlyphInstanceMirror>,
+        snapScale: Float,
+        generation: UInt64,
+        uniBuf: MTLBuffer,
+        slot: Int,
+        enc: MTL4RenderCommandEncoder
+    ) {
+        let startIdx = Int(run.glyph_offset)
+        let endIdx = min(glyphs.count, startIdx + Int(run.glyph_count))
+        guard startIdx < endIdx else { return }
+
+        var monoDraws: [GlyphDrawInstanceMirror] = []
+        var colorDraws: [GlyphDrawInstanceMirror] = []
+        let fg = SIMD4<Float>(run.rgba.0, run.rgba.1, run.rgba.2, run.rgba.3)
+
+        for gIdx in startIdx..<endIdx {
+            let inst = glyphs[gIdx]
+            let xPxFloat = inst.pos_x * snapScale
+            let bin = inst.subpixel_bin & 3
+            guard let entry = CoreTextAtlasEngine.shared.lookupOrRasterize(
+                fontHandle: run.font_handle,
+                glyphID: inst.glyph_id,
+                fontSizePt: run.font_size_px,
+                scaleFactor: snapScale,
+                phaseBin: bin,
+                flags: run.flags,
+                generation: generation
+            ) else {
+                continue
+            }
+            let dstX = floor(xPxFloat) + entry.bearingPx.x
+            let dstY = floor(inst.pos_y * snapScale) + entry.bearingPx.y
+            let drawInst = GlyphDrawInstanceMirror(
+                dst_rect_px: SIMD4<Float>(dstX, dstY, entry.sizePx.x, entry.sizePx.y),
+                uv_rect: entry.uvRect,
+                rgba: fg,
+                atlas_kind: entry.atlasKind,
+                flags: run.flags
+            )
+            if entry.atlasKind == 1 {
+                colorDraws.append(drawInst)
+            } else {
+                monoDraws.append(drawInst)
+            }
+        }
+
+        var clipPt = SIMD4<Float>(run.clip_x, run.clip_y, run.clip_w, run.clip_h)
+        let clipBuf = stageData(&clipPt, count: MemoryLayout<SIMD4<Float>>.stride, slot: slot)
+
+        if !monoDraws.isEmpty,
+           let gBuf = stageData(monoDraws, count: monoDraws.count * MemoryLayout<GlyphDrawInstanceMirror>.stride, slot: slot),
+           let clipBuf,
+           let atlas = CoreTextAtlasEngine.shared.monoAtlas {
+            residencySet?.commit()
+            argTable.setAddress(uniBuf.gpuAddress, index: 0)
+            argTable.setAddress(gBuf.gpuAddress, index: 1)
+            argTable.setAddress(clipBuf.gpuAddress, index: 2)
+            argTable.setTexture(atlas.gpuResourceID, index: 0)
+            enc.setRenderPipelineState(glyphMonoPipeline)
+            enc.setArgumentTable(argTable, stages: [.vertex, .fragment])
+            enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: monoDraws.count)
+        }
+        if !colorDraws.isEmpty,
+           let gBuf = stageData(colorDraws, count: colorDraws.count * MemoryLayout<GlyphDrawInstanceMirror>.stride, slot: slot),
+           let clipBuf,
+           let atlas = CoreTextAtlasEngine.shared.colorAtlas {
+            residencySet?.commit()
+            argTable.setAddress(uniBuf.gpuAddress, index: 0)
+            argTable.setAddress(gBuf.gpuAddress, index: 1)
+            argTable.setAddress(clipBuf.gpuAddress, index: 2)
+            argTable.setTexture(atlas.gpuResourceID, index: 0)
+            enc.setRenderPipelineState(glyphColorPipeline)
+            enc.setArgumentTable(argTable, stages: [.vertex, .fragment])
+            enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: colorDraws.count)
+        }
     }
 
     func renderIfNeeded(frameId: UInt64, layer: CAMetalLayer, scaleFactor: CGFloat, edrHeadroom: CGFloat, chromeStore: WorkspaceChromeStore?) {
@@ -355,31 +629,55 @@ final class Metal4Renderer {
             return
         }
 
+        // Pre-seed clearColor before potential backing texture creation on resize.
+        for rawPtr in drained {
+            let snap = rawPtr.assumingMemoryBound(to: RenderFrameSnapshotMirror.self).pointee
+            if snap.header.clear_full != 0 {
+                let bg = snap.header.background_rgba
+                clearColor = MTLClearColor(red: Double(bg.0), green: Double(bg.1), blue: Double(bg.2), alpha: Double(bg.3))
+                hasExplicitClearColor = true
+            }
+        }
+
         let startNs = DispatchTime.now().uptimeNanoseconds
         let drawableSize = layer.drawableSize
         let widthPx = max(1, Int(drawableSize.width.rounded()))
         let heightPx = max(1, Int(drawableSize.height.rounded()))
-        ensureBackingTextures(widthPx: widthPx, heightPx: heightPx)
-
-        guard let backing = backingTexture, let scratch = scrollScratchTexture else {
-            for r in drained { abi_snapshot_release(r) }
-            return
-        }
 
         frameSemaphore.wait()
         let slot = slotIndex
         slotIndex = (slotIndex + 1) % allocators.count
         let allocator = allocators[slot]
         let commandBuffer = commandBuffers[slot]
+
         for oldBuf in inFlightStagingBuffers[slot] {
             residencySet?.removeAllocation(oldBuf)
         }
         inFlightStagingBuffers[slot].removeAll(keepingCapacity: true)
+        for oldTex in retiredTextures[slot] {
+            residencySet?.removeAllocation(oldTex)
+        }
+        retiredTextures[slot].removeAll(keepingCapacity: true)
         allocator.reset()
 
         commandBuffer.beginCommandBuffer(allocator: allocator)
         if let resSet = residencySet {
             commandBuffer.useResidencySet(resSet)
+        }
+
+        ensureBackingTextures(
+            widthPx: widthPx,
+            heightPx: heightPx,
+            commandBuffer: commandBuffer,
+            slot: slot,
+            preserveOld: true
+        )
+
+        guard let backing = backingTexture, let scratch = scrollScratchTexture else {
+            commandBuffer.endCommandBuffer()
+            frameSemaphore.signal()
+            for r in drained { abi_snapshot_release(r) }
+            return
         }
 
         let s = Float(max(scaleFactor, 1.0))
@@ -412,194 +710,125 @@ final class Metal4Renderer {
                 )
             }
 
-            if snap.header.clear_full != 0 {
-                let bg = snap.header.background_rgba
-                clearColor = MTLClearColor(red: Double(bg.0), green: Double(bg.1), blue: Double(bg.2), alpha: Double(bg.3))
-                let pass = MTL4RenderPassDescriptor()
-                pass.colorAttachments[0]?.texture = backing
-                pass.colorAttachments[0]?.loadAction = .clear
-                pass.colorAttachments[0]?.storeAction = .store
-                pass.colorAttachments[0]?.clearColor = clearColor
-                if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
-                    enc.endEncoding()
-                }
+            let qCount = Int(snap.quads.len)
+            let qRaw = snap.quads.ptr?.assumingMemoryBound(to: QuadPrimitiveMirror.self)
+            let qBuf = (qCount > 0 && qRaw != nil)
+                ? stageData(qRaw!, count: qCount * MemoryLayout<QuadPrimitiveMirror>.stride, slot: slot)
+                : nil
+
+            let runsBuf = snap.glyph_runs.ptr.map {
+                UnsafeBufferPointer(start: $0.assumingMemoryBound(to: GlyphRunMirror.self), count: Int(snap.glyph_runs.len))
+            }
+            let glyphsBuf = snap.glyphs.ptr.map {
+                UnsafeBufferPointer(start: $0.assumingMemoryBound(to: GlyphInstanceMirror.self), count: Int(snap.glyphs.len))
+            }
+            let scrollsBuf = snap.scrolls.ptr.map {
+                UnsafeBufferPointer(start: $0.assumingMemoryBound(to: ScrollOpMirror.self), count: Int(snap.scrolls.len))
             }
 
-            // Apply GPU-to-GPU scroll blits cleanly via MTL4ComputeCommandEncoder
-            if snap.scrolls.len > 0, let sPtr = snap.scrolls.ptr {
-                let scrollCount = Int(snap.scrolls.len)
-                let scrolls = UnsafeBufferPointer(start: sPtr.assumingMemoryBound(to: ScrollOpMirror.self), count: scrollCount)
-                for op in scrolls {
-                    let sw = max(0, min(widthPx - Int((op.src_x * snapScale).rounded()), Int((op.w * snapScale).rounded())))
-                    let sh = max(0, min(heightPx - Int((op.src_y * snapScale).rounded()), Int((op.h * snapScale).rounded())))
-                    let sx = max(0, Int((op.src_x * snapScale).rounded()))
-                    let sy = max(0, Int((op.src_y * snapScale).rounded()))
-                    let dx = max(0, min(widthPx - sw, Int((op.dst_x * snapScale).rounded())))
-                    let dy = max(0, min(heightPx - sh, Int((op.dst_y * snapScale).rounded())))
-                    if sw > 0, sh > 0, (sx != dx || sy != dy),
-                       let comp = commandBuffer.makeComputeCommandEncoder() {
-                        comp.copy(
-                            sourceTexture: backing,
-                            sourceSlice: 0,
-                            sourceLevel: 0,
-                            sourceOrigin: MTLOriginMake(sx, sy, 0),
-                            sourceSize: MTLSizeMake(sw, sh, 1),
-                            destinationTexture: scratch,
-                            destinationSlice: 0,
-                            destinationLevel: 0,
-                            destinationOrigin: MTLOriginMake(0, 0, 0)
-                        )
-                        comp.copy(
-                            sourceTexture: scratch,
-                            sourceSlice: 0,
-                            sourceLevel: 0,
-                            sourceOrigin: MTLOriginMake(0, 0, 0),
-                            sourceSize: MTLSizeMake(sw, sh, 1),
-                            destinationTexture: backing,
-                            destinationSlice: 0,
-                            destinationLevel: 0,
-                            destinationOrigin: MTLOriginMake(dx, dy, 0)
-                        )
-                        comp.endEncoding()
-                    }
-                }
+            if qBuf != nil {
+                residencySet?.commit()
             }
 
-            let hasQuads = snap.quads.len > 0
-            let hasRuns = snap.glyph_runs.len > 0
-            if hasQuads || hasRuns {
-                let pass = MTL4RenderPassDescriptor()
-                pass.colorAttachments[0]?.texture = backing
-                pass.colorAttachments[0]?.loadAction = .load
-                pass.colorAttachments[0]?.storeAction = .store
-                if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
-                    enc.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(widthPx), height: Double(heightPx), znear: 0, zfar: 1))
-                    if hasQuads, let qPtr = snap.quads.ptr, let uniBuf {
-                        let qCount = Int(snap.quads.len)
-                        let qRaw = qPtr.assumingMemoryBound(to: QuadPrimitiveMirror.self)
-                        if let qBuf = stageData(qRaw, count: qCount * MemoryLayout<QuadPrimitiveMirror>.stride, slot: slot) {
-                            residencySet?.commit()
-                            var i = 0
-                            while i < qCount {
-                                let q = qRaw[i]
-                                if q.kind == 7 || q.kind == 8 {
-                                    // Textured quad (Image / Fringe mask)
-                                    let tex = (q.kind == 7)
-                                        ? CoreTextAtlasEngine.shared.imageTexture(for: q.resource_id)
-                                        : CoreTextAtlasEngine.shared.fringeTexture(for: Int32(bitPattern: UInt32(truncatingIfNeeded: q.resource_id)))
-                                    if let tex {
-                                        residencySet?.addAllocation(tex)
-                                        residencySet?.commit()
-                                        argTable.setAddress(uniBuf.gpuAddress, index: 0)
-                                        argTable.setAddress(qBuf.gpuAddress + UInt64(i * MemoryLayout<QuadPrimitiveMirror>.stride), index: 1)
-                                        argTable.setTexture(tex.gpuResourceID, index: 0)
-                                        enc.setRenderPipelineState(quadPipeline)
-                                        enc.setArgumentTable(argTable, stages: [.vertex, .fragment])
-                                        enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 1)
-                                    }
-                                    i += 1
-                                } else if q.kind == 5 {
-                                    // Batch consecutive undercurls
-                                    var end = i + 1
-                                    while end < qCount && qRaw[end].kind == 5 { end += 1 }
-                                    argTable.setAddress(uniBuf.gpuAddress, index: 0)
-                                    argTable.setAddress(qBuf.gpuAddress + UInt64(i * MemoryLayout<QuadPrimitiveMirror>.stride), index: 1)
-                                    enc.setRenderPipelineState(undercurlPipeline)
-                                    enc.setArgumentTable(argTable, stages: [.vertex, .fragment])
-                                    enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: end - i)
-                                    i = end
-                                } else {
-                                    // Batch consecutive solid/border/cursor quads
-                                    var end = i + 1
-                                    while end < qCount && qRaw[end].kind != 5 && qRaw[end].kind != 7 && qRaw[end].kind != 8 {
-                                        end += 1
-                                    }
-                                    argTable.setAddress(uniBuf.gpuAddress, index: 0)
-                                    argTable.setAddress(qBuf.gpuAddress + UInt64(i * MemoryLayout<QuadPrimitiveMirror>.stride), index: 1)
-                                    enc.setRenderPipelineState(quadPipeline)
-                                    enc.setArgumentTable(argTable, stages: [.vertex, .fragment])
-                                    enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: end - i)
-                                    i = end
-                                }
-                            }
+            if snap.commands.len > 0, let cmdPtr = snap.commands.ptr {
+                let cmds = UnsafeBufferPointer(
+                    start: cmdPtr.assumingMemoryBound(to: RenderCommandMirror.self),
+                    count: Int(snap.commands.len)
+                )
+                var cmdIdx = 0
+                while cmdIdx < cmds.count {
+                    let cmd = cmds[cmdIdx]
+                    switch cmd.kind {
+                    case 0: // ClearFull
+                        let bg = snap.header.background_rgba
+                        clearColor = MTLClearColor(red: Double(bg.0), green: Double(bg.1), blue: Double(bg.2), alpha: Double(bg.3))
+                        hasExplicitClearColor = true
+                        let pass = MTL4RenderPassDescriptor()
+                        pass.colorAttachments[0]?.texture = backing
+                        pass.colorAttachments[0]?.loadAction = .clear
+                        pass.colorAttachments[0]?.storeAction = .store
+                        pass.colorAttachments[0]?.clearColor = clearColor
+                        if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass) {
+                            enc.barrier(afterQueueStages: [.blit, .fragment], beforeStages: [.vertex, .fragment], visibilityOptions: .device)
+                            enc.endEncoding()
                         }
-                    }
+                        cmdIdx += 1
 
-                    if hasRuns, let runsPtr = snap.glyph_runs.ptr, let glyphsPtr = snap.glyphs.ptr, let uniBuf {
-                        let runs = UnsafeBufferPointer(start: runsPtr.assumingMemoryBound(to: GlyphRunMirror.self), count: Int(snap.glyph_runs.len))
-                        let glyphs = UnsafeBufferPointer(start: glyphsPtr.assumingMemoryBound(to: GlyphInstanceMirror.self), count: Int(snap.glyphs.len))
-
-                        for run in runs {
-                            let startIdx = Int(run.glyph_offset)
-                            let endIdx = min(glyphs.count, startIdx + Int(run.glyph_count))
-                            guard startIdx < endIdx else { continue }
-                            var monoDraws: [GlyphDrawInstanceMirror] = []
-                            var colorDraws: [GlyphDrawInstanceMirror] = []
-                            let fg = SIMD4<Float>(run.rgba.0, run.rgba.1, run.rgba.2, run.rgba.3)
-
-                            for gIdx in startIdx..<endIdx {
-                                let inst = glyphs[gIdx]
-                                let xPxFloat = inst.pos_x * snapScale
-                                let bin = inst.subpixel_bin & 3
-                                guard let entry = CoreTextAtlasEngine.shared.lookupOrRasterize(
-                                    fontHandle: run.font_handle,
-                                    glyphID: inst.glyph_id,
-                                    fontSizePt: run.font_size_px,
-                                    scaleFactor: snapScale,
-                                    phaseBin: bin,
-                                    flags: run.flags,
-                                    generation: generation
-                                ) else {
-                                    continue
-                                }
-                                let dstX = floor(xPxFloat) + entry.bearingPx.x
-                                let dstY = floor(inst.pos_y * snapScale) + entry.bearingPx.y
-                                let drawInst = GlyphDrawInstanceMirror(
-                                    dst_rect_px: SIMD4<Float>(dstX, dstY, entry.sizePx.x, entry.sizePx.y),
-                                    uv_rect: entry.uvRect,
-                                    rgba: fg,
-                                    atlas_kind: entry.atlasKind,
-                                    flags: run.flags
-                                )
-                                if entry.atlasKind == 1 {
-                                    colorDraws.append(drawInst)
-                                } else {
-                                    monoDraws.append(drawInst)
-                                }
-                            }
-
-                            var clipPt = SIMD4<Float>(run.clip_x, run.clip_y, run.clip_w, run.clip_h)
-                            let clipBuf = stageData(&clipPt, count: MemoryLayout<SIMD4<Float>>.stride, slot: slot)
-
-                            if !monoDraws.isEmpty,
-                               let gBuf = stageData(monoDraws, count: monoDraws.count * MemoryLayout<GlyphDrawInstanceMirror>.stride, slot: slot),
-                               let clipBuf,
-                               let atlas = CoreTextAtlasEngine.shared.monoAtlas {
-                                residencySet?.commit()
-                                argTable.setAddress(uniBuf.gpuAddress, index: 0)
-                                argTable.setAddress(gBuf.gpuAddress, index: 1)
-                                argTable.setAddress(clipBuf.gpuAddress, index: 2)
-                                argTable.setTexture(atlas.gpuResourceID, index: 0)
-                                enc.setRenderPipelineState(glyphMonoPipeline)
-                                enc.setArgumentTable(argTable, stages: [.vertex, .fragment])
-                                enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: monoDraws.count)
-                            }
-                            if !colorDraws.isEmpty,
-                               let gBuf = stageData(colorDraws, count: colorDraws.count * MemoryLayout<GlyphDrawInstanceMirror>.stride, slot: slot),
-                               let clipBuf,
-                               let atlas = CoreTextAtlasEngine.shared.colorAtlas {
-                                residencySet?.commit()
-                                argTable.setAddress(uniBuf.gpuAddress, index: 0)
-                                argTable.setAddress(gBuf.gpuAddress, index: 1)
-                                argTable.setAddress(clipBuf.gpuAddress, index: 2)
-                                argTable.setTexture(atlas.gpuResourceID, index: 0)
-                                enc.setRenderPipelineState(glyphColorPipeline)
-                                enc.setArgumentTable(argTable, stages: [.vertex, .fragment])
-                                enc.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: colorDraws.count)
-                            }
+                    case 1: // Scroll
+                        var end = cmdIdx
+                        while end < cmds.count && cmds[end].kind == 1 {
+                            end += 1
                         }
+                        if let scrollsBuf, let comp = commandBuffer.makeComputeCommandEncoder() {
+                            comp.barrier(afterQueueStages: [.fragment, .blit], beforeStages: .blit, visibilityOptions: .device)
+                            for cIdx in cmdIdx..<end {
+                                let opIdx = Int(cmds[cIdx].index)
+                                if opIdx < scrollsBuf.count {
+                                    encodeScrollOp(
+                                        scrollsBuf[opIdx],
+                                        snapScale: snapScale,
+                                        widthPx: widthPx,
+                                        heightPx: heightPx,
+                                        backing: backing,
+                                        scratch: scratch,
+                                        comp: comp
+                                    )
+                                }
+                            }
+                            comp.endEncoding()
+                        }
+                        cmdIdx = end
+
+                    default: // Interleaved Quad (2) / GlyphRun (3) in strict Painter's Order
+                        var end = cmdIdx
+                        while end < cmds.count && (cmds[end].kind == 2 || cmds[end].kind == 3) {
+                            end += 1
+                        }
+                        let pass = MTL4RenderPassDescriptor()
+                        pass.colorAttachments[0]?.texture = backing
+                        pass.colorAttachments[0]?.loadAction = .load
+                        pass.colorAttachments[0]?.storeAction = .store
+                        if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: pass), let uniBuf {
+                            enc.barrier(afterQueueStages: [.blit, .fragment], beforeStages: [.vertex, .fragment], visibilityOptions: .device)
+                            enc.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(widthPx), height: Double(heightPx), znear: 0, zfar: 1))
+                            var cIdx = cmdIdx
+                            while cIdx < end {
+                                let c = cmds[cIdx]
+                                if c.kind == 2 {
+                                    var qEndCmd = cIdx + 1
+                                    var expectedNextIdx = c.index + 1
+                                    while qEndCmd < end && cmds[qEndCmd].kind == 2 && cmds[qEndCmd].index == expectedNextIdx {
+                                        expectedNextIdx += 1
+                                        qEndCmd += 1
+                                    }
+                                    if let qRaw, let qBuf {
+                                        let qStart = Int(c.index)
+                                        let qFinish = min(qCount, qStart + (qEndCmd - cIdx))
+                                        if qStart < qFinish {
+                                            encodeQuadRange(qRaw, startIndex: qStart, endIndex: qFinish, qBuf: qBuf, uniBuf: uniBuf, enc: enc)
+                                        }
+                                    }
+                                    cIdx = qEndCmd
+                                } else {
+                                    let runIdx = Int(c.index)
+                                    if let runsBuf, let glyphsBuf, runIdx < runsBuf.count {
+                                        encodeGlyphRun(
+                                            runsBuf[runIdx],
+                                            glyphs: glyphsBuf,
+                                            snapScale: snapScale,
+                                            generation: generation,
+                                            uniBuf: uniBuf,
+                                            slot: slot,
+                                            enc: enc
+                                        )
+                                    }
+                                    cIdx += 1
+                                }
+                            }
+                            enc.endEncoding()
+                        }
+                        cmdIdx = end
                     }
-                    enc.endEncoding()
                 }
             }
             abi_snapshot_release(rawPtr)
@@ -617,6 +846,7 @@ final class Metal4Renderer {
         presentPass.colorAttachments[0]?.loadAction = .dontCare
         presentPass.colorAttachments[0]?.storeAction = .store
         if let enc = commandBuffer.makeRenderCommandEncoder(descriptor: presentPass) {
+            enc.barrier(afterQueueStages: [.fragment, .blit], beforeStages: .fragment, visibilityOptions: .device)
             enc.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(drawable.texture.width), height: Double(drawable.texture.height), znear: 0, zfar: 1))
             residencySet?.commit()
             argTable.setTexture(backing.gpuResourceID, index: 0)
@@ -641,9 +871,25 @@ final class Metal4Renderer {
 
         commandQueue.waitForDrawable(drawable)
         commandQueue.commit([commandBuffer], options: commitOpts)
-        commandQueue.signalDrawable(drawable)
-        drawable.present()
+        if layer.presentsWithTransaction {
+            if let syncEvent {
+                let val = nextEventValue
+                nextEventValue &+= 1
+                commandQueue.signalEvent(syncEvent, value: val)
+                _ = syncEvent.wait(untilSignaledValue: val, timeoutMS: 16)
+            }
+            drawable.present()
+        } else {
+            commandQueue.signalDrawable(drawable)
+            drawable.present()
+        }
         presentedFrameCount += 1
         needsComposite = false
+        if let chromeStore, presentedFrameCount == 1 || presentedFrameCount % 10 == 0 {
+            chromeStore.updateTelemetry(
+                frameMs: Double(cpuDurationNs) / 1_000_000.0,
+                glyphs: CoreTextAtlasEngine.shared.cachedGlyphCount
+            )
+        }
     }
 }

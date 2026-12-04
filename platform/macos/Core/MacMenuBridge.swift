@@ -1446,7 +1446,7 @@ func update_frame_tool_bar_1(_ f: UnsafeMutableRawPointer?, _ toolbarPtr: Unsafe
     toolbar.setConfiguration(newDict)
   }
 
-  toolbar.isVisible = true
+  toolbar.isVisible = (k > 0)
   unblock_input()
 }
 

@@ -31,6 +31,22 @@ pub enum QuadKind {
     ClearArea = 11,
 }
 
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderCommandKind {
+    ClearFull = 0,
+    Scroll = 1,
+    Quad = 2,
+    GlyphRun = 3,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderCommand {
+    pub kind: u32,
+    pub index: u32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SliceRef<T> {
@@ -205,6 +221,7 @@ pub struct RenderFrameSnapshotView {
     pub glyphs: SliceRef<GlyphInstance>,
     pub chrome: ChromeStateView,
     pub ime_cursor: ImeCandidateRect,
+    pub commands: SliceRef<RenderCommand>,
 }
 
 impl Default for RenderFrameSnapshotView {
@@ -244,6 +261,11 @@ impl Default for RenderFrameSnapshotView {
             },
             chrome: ChromeStateView::default(),
             ime_cursor: ImeCandidateRect::default(),
+            commands: SliceRef {
+                ptr: core::ptr::null(),
+                len: 0,
+                _pad: 0,
+            },
         }
     }
 }
@@ -259,6 +281,7 @@ pub struct RenderFrameArena {
     pub quads: Box<[QuadPrimitive]>,
     pub glyph_runs: Box<[GlyphRun]>,
     pub glyphs: Box<[GlyphInstance]>,
+    pub commands: Box<[RenderCommand]>,
     pub title: Box<[u8]>,
     pub echo: Box<[u8]>,
     pub dirty: u32,
@@ -317,6 +340,11 @@ impl RenderFrameArena {
                 _pad1: 0,
             },
             ime_cursor: self.ime_cursor,
+            commands: SliceRef {
+                ptr: self.commands.as_ptr(),
+                len: u32::try_from(self.commands.len()).unwrap_or(u32::MAX),
+                _pad: 0,
+            },
         }
     }
 }
@@ -337,6 +365,7 @@ struct StagingFrame {
     quads: Vec<QuadPrimitive>,
     glyph_runs: Vec<GlyphRun>,
     glyphs: Vec<GlyphInstance>,
+    commands: Vec<RenderCommand>,
 }
 
 impl StagingFrame {
@@ -348,6 +377,7 @@ impl StagingFrame {
         self.quads.clear();
         self.glyph_runs.clear();
         self.glyphs.clear();
+        self.commands.clear();
     }
 
     fn has_content(&self) -> bool {
@@ -356,6 +386,7 @@ impl StagingFrame {
             || !self.scrolls.is_empty()
             || !self.quads.is_empty()
             || !self.glyph_runs.is_empty()
+            || !self.commands.is_empty()
     }
 }
 
@@ -443,6 +474,7 @@ impl FrameChannel {
             quads: self.staging.quads.split_off(0).into_boxed_slice(),
             glyph_runs: self.staging.glyph_runs.split_off(0).into_boxed_slice(),
             glyphs: self.staging.glyphs.split_off(0).into_boxed_slice(),
+            commands: self.staging.commands.split_off(0).into_boxed_slice(),
             title: self.title.as_bytes().to_vec().into_boxed_slice(),
             echo: self.echo.as_bytes().to_vec().into_boxed_slice(),
             dirty: u32::from(self.dirty),
@@ -517,8 +549,10 @@ impl RenderStore {
             return;
         };
         let ch = map.entry(frame_id).or_default();
-        ch.staging.active = true;
-        ch.staging.reset_keep_viewport();
+        if !ch.staging.active {
+            ch.staging.active = true;
+            ch.staging.reset_keep_viewport();
+        }
         if viewport_w_px > 0 {
             ch.staging.viewport_w_px = viewport_w_px;
         }
@@ -543,6 +577,10 @@ impl RenderStore {
         ch.staging.reset_keep_viewport();
         ch.staging.clear_full = true;
         ch.staging.background_rgba = background_rgba;
+        ch.staging.commands.push(RenderCommand {
+            kind: RenderCommandKind::ClearFull as u32,
+            index: 0,
+        });
     }
 
     pub fn clear_area(
@@ -555,7 +593,12 @@ impl RenderStore {
         };
         let ch = map.entry(frame_id).or_default();
         ch.ensure_staging_active();
+        let idx = u32::try_from(ch.staging.quads.len()).unwrap_or(u32::MAX);
         ch.staging.quads.push(quad);
+        ch.staging.commands.push(RenderCommand {
+            kind: RenderCommandKind::Quad as u32,
+            index: idx,
+        });
         ch.staging.damages.push(DamageRect {
             x: quad.x,
             y: quad.y,
@@ -571,7 +614,12 @@ impl RenderStore {
         };
         let ch = map.entry(frame_id).or_default();
         ch.ensure_staging_active();
+        let idx = u32::try_from(ch.staging.scrolls.len()).unwrap_or(u32::MAX);
         ch.staging.scrolls.push(scroll);
+        ch.staging.commands.push(RenderCommand {
+            kind: RenderCommandKind::Scroll as u32,
+            index: idx,
+        });
         ch.staging.damages.push(DamageRect {
             x: scroll.dst_x,
             y: scroll.dst_y,
@@ -605,7 +653,12 @@ impl RenderStore {
         };
         let ch = map.entry(frame_id).or_default();
         ch.ensure_staging_active();
+        let idx = u32::try_from(ch.staging.quads.len()).unwrap_or(u32::MAX);
         ch.staging.quads.push(quad);
+        ch.staging.commands.push(RenderCommand {
+            kind: RenderCommandKind::Quad as u32,
+            index: idx,
+        });
     }
 
     pub fn push_glyph_run(
@@ -622,12 +675,17 @@ impl RenderStore {
         };
         let ch = map.entry(frame_id).or_default();
         ch.ensure_staging_active();
+        let run_idx = u32::try_from(ch.staging.glyph_runs.len()).unwrap_or(u32::MAX);
         let offset = u32::try_from(ch.staging.glyphs.len()).unwrap_or(u32::MAX);
         let count = u32::try_from(instances.len()).unwrap_or(u32::MAX);
         run.glyph_offset = offset;
         run.glyph_count = count;
         ch.staging.glyphs.extend_from_slice(instances);
         ch.staging.glyph_runs.push(run);
+        ch.staging.commands.push(RenderCommand {
+            kind: RenderCommandKind::GlyphRun as u32,
+            index: run_idx,
+        });
     }
 
     pub fn set_chrome(
@@ -731,7 +789,8 @@ const _: () = assert!(core::mem::size_of::<GlyphRun>() == 64);
 const _: () = assert!(core::mem::size_of::<GlyphInstance>() == 24);
 const _: () = assert!(core::mem::size_of::<ChromeStateView>() == 48);
 const _: () = assert!(core::mem::size_of::<ImeCandidateRect>() == 24);
-const _: () = assert!(core::mem::size_of::<RenderFrameSnapshotView>() == 232);
+const _: () = assert!(core::mem::size_of::<RenderFrameSnapshotView>() == 248);
+const _: () = assert!(core::mem::size_of::<RenderCommand>() == 8);
 
 #[cfg(test)]
 mod tests {
@@ -753,7 +812,8 @@ mod tests {
         assert_eq!(core::mem::size_of::<GlyphInstance>(), 24);
         assert_eq!(core::mem::size_of::<ChromeStateView>(), 48);
         assert_eq!(core::mem::size_of::<ImeCandidateRect>(), 24);
-        assert_eq!(core::mem::size_of::<RenderFrameSnapshotView>(), 232);
+        assert_eq!(core::mem::size_of::<RenderCommand>(), 8);
+        assert_eq!(core::mem::size_of::<RenderFrameSnapshotView>(), 248);
     }
 
     #[test]
@@ -780,12 +840,87 @@ mod tests {
         while let Some(arena) = store.drain_next_snapshot(fid) {
             seen.push(arena.header.generation);
             assert_eq!(arena.quads.len(), 1);
+            assert_eq!(arena.commands.len(), 1);
         }
         assert_eq!(seen, vec![1, 2, 3]);
         assert!(store.drain_next_snapshot(fid).is_none());
         assert_eq!(store.latest_snapshot(fid).unwrap().header.generation, 3);
         store.destroy_frame(fid);
         assert!(store.latest_snapshot(fid).is_none());
+    }
+
+    #[test]
+    fn render_commands_preserve_painters_order_and_nested_begin_frame() {
+        let store = RenderStore::default();
+        let fid = 77u64;
+        store.begin_frame(fid, 1000, 800, 2.0, 2.0, ColorSpace::ExtendedLinearDisplayP3 as u32);
+        store.clear_frame(fid, [1.0, 1.0, 1.0, 1.0]);
+        // Nested begin_frame (e.g., update_window_frame inside expose) must keep pending ClearFull.
+        store.begin_frame(fid, 1000, 800, 2.0, 2.0, ColorSpace::ExtendedLinearDisplayP3 as u32);
+        store.push_quad(
+            fid,
+            QuadPrimitive {
+                kind: QuadKind::Background as u32,
+                ..QuadPrimitive::default()
+            },
+        );
+        store.push_scroll(
+            fid,
+            ScrollOp {
+                src_x: 0.0,
+                src_y: 20.0,
+                w: 800.0,
+                h: 400.0,
+                dst_x: 0.0,
+                dst_y: 0.0,
+            },
+        );
+        store.push_glyph_run(
+            fid,
+            GlyphRun::default(),
+            &[GlyphInstance {
+                glyph_id: 65,
+                ..GlyphInstance::default()
+            }],
+        );
+        store.push_quad(
+            fid,
+            QuadPrimitive {
+                kind: QuadKind::Cursor as u32,
+                ..QuadPrimitive::default()
+            },
+        );
+
+        let gen_id = store.commit_frame(fid).unwrap();
+        assert_eq!(gen_id, 1);
+        let snap = store.drain_next_snapshot(fid).unwrap();
+        assert_eq!(snap.header.clear_full, 1);
+        assert_eq!(
+            snap.commands.as_ref(),
+            &[
+                RenderCommand {
+                    kind: RenderCommandKind::ClearFull as u32,
+                    index: 0,
+                },
+                RenderCommand {
+                    kind: RenderCommandKind::Quad as u32,
+                    index: 0,
+                },
+                RenderCommand {
+                    kind: RenderCommandKind::Scroll as u32,
+                    index: 0,
+                },
+                RenderCommand {
+                    kind: RenderCommandKind::GlyphRun as u32,
+                    index: 0,
+                },
+                RenderCommand {
+                    kind: RenderCommandKind::Quad as u32,
+                    index: 1,
+                },
+            ]
+        );
+        store.destroy_frame(fid);
     }
 
     #[test]

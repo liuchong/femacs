@@ -169,8 +169,19 @@ fileprivate struct FeImeCandidateRect {
   var _pad: UInt32 = 0
 }
 
-fileprivate var feClipRects: [NSRect] = []
+internal var feClipRects: [NSRect] = []
 fileprivate var feActiveColor: NSColor? = nil
+
+@_cdecl("fe_active_clip_count")
+func fe_active_clip_count() -> Int32 {
+  Int32(feClipRects.count)
+}
+
+@_cdecl("fe_active_clip_rect")
+func fe_active_clip_rect(_ index: Int32, _ outRect: UnsafeMutablePointer<NSRect>?) {
+  guard let outRect, index >= 0, Int(index) < feClipRects.count else { return }
+  outRect.pointee = feClipRects[Int(index)]
+}
 
 fileprivate let feLinearDisplayP3Space: NSColorSpace? =
   CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3).flatMap { NSColorSpace(cgColorSpace: $0) }
@@ -3492,11 +3503,6 @@ func ns_clear_frame(_ f: UnsafeMutableRawPointer?) {
                         UInt32(max(1, Int((r.height * CGFloat(scale)).rounded()))),
                         scale, headroom, 2)
   fe_render_clear_frame(fid, bg.x, bg.y, bg.z, bg.w)
-  if f != ns_updating_frame {
-    if fe_render_commit_frame(fid) != 0 {
-      fe_metal_request_present(fid)
-    }
-  }
   unblock_input()
 }
 
@@ -7246,6 +7252,9 @@ class EmacsWindow: NSWindow {
 
     /* toolbar support */
     createToolbar_definition(self, f)                       // C 9863 (a deferred entry, below)
+    if #available(macOS 11.0, *) {
+      self.toolbarStyle = .unifiedCompact
+    }
 
     /* macOS Sierra automatically enables tabbed windows.  We can't
        allow this to be enabled until it's available on a Free system.

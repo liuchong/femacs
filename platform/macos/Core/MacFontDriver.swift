@@ -4515,6 +4515,25 @@ fileprivate func mf_push_quad(_ frameId: UInt64, _ quad: UnsafeRawPointer?)
 @_silgen_name("femacs_render_push_glyph_run")
 fileprivate func mf_push_glyph_run(_ frameId: UInt64, _ run: UnsafeRawPointer?,
                                    _ instances: UnsafeRawPointer?, _ count: UInt32)
+@_silgen_name("fe_active_clip_count")
+fileprivate func mf_active_clip_count() -> Int32
+@_silgen_name("fe_active_clip_rect")
+fileprivate func mf_active_clip_rect(_ index: Int32, _ outRect: UnsafeMutablePointer<NSRect>?)
+
+fileprivate func mf_current_clips() -> [NSRect?] {
+  let n = mf_active_clip_count()
+  if n <= 0 {
+    return [nil]
+  }
+  var out: [NSRect?] = []
+  out.reserveCapacity(Int(n))
+  for i in 0..<n {
+    var r = NSRect.zero
+    mf_active_clip_rect(i, &r)
+    out.append(r)
+  }
+  return out
+}
 
 fileprivate struct MFQuadPrimitive {
   var rgba: SIMD4<Float> = SIMD4<Float>(0, 0, 0, 1)
@@ -4603,14 +4622,23 @@ fileprivate func macfont_draw(_ s: UnsafeMutablePointer<glyph_string>?,
     } else {
       bgColor = mf_color_from_ulong(NS_FACE_BACKGROUND(face))
     }
-    var q = MFQuadPrimitive()
-    q.kind = 0
-    q.x = Float(x)
-    q.y = Float(y) - Float(FONT_BASE(s!.pointee.font))
-    q.w = Float(s!.pointee.width)
-    q.h = Float(FONT_HEIGHT(s!.pointee.font))
-    q.rgba = mf_color_to_linear_p3(bgColor)
-    withUnsafePointer(to: &q) { mf_push_quad(fid, $0) }
+    let clips = mf_current_clips()
+    for clip in clips {
+      var q = MFQuadPrimitive()
+      q.kind = 0
+      q.x = Float(x)
+      q.y = Float(y) - Float(FONT_BASE(s!.pointee.font))
+      q.w = Float(s!.pointee.width)
+      q.h = Float(FONT_HEIGHT(s!.pointee.font))
+      if let clip {
+        q.clip_x = Float(clip.origin.x)
+        q.clip_y = Float(clip.origin.y)
+        q.clip_w = Float(max(0, clip.size.width))
+        q.clip_h = Float(max(0, clip.size.height))
+      }
+      q.rgba = mf_color_to_linear_p3(bgColor)
+      withUnsafePointer(to: &q) { mf_push_quad(fid, $0) }
+    }
   }
 
   if len > 0, let macfont = macfont_info.pointee.macfont {
@@ -4659,23 +4687,26 @@ fileprivate func macfont_draw(_ s: UnsafeMutablePointer<glyph_string>?,
       | ((synthetic_bold_p(macfont_info) && !no_antialias_p) ? 8 : 0)
 
     let fgVec = mf_color_to_linear_p3(fgColor)
-    var run = MFGlyphRun(
-      font_handle: fontHandle,
-      font_size_px: Float(font_size),
-      scale_factor: scale,
-      rgba: (fgVec.x, fgVec.y, fgVec.z, fgVec.w),
-      clip_x: -1,
-      clip_y: -1,
-      clip_w: 0,
-      clip_h: 0,
-      flags: runFlags,
-      glyph_offset: 0,
-      glyph_count: UInt32(instances.count),
-      pad: 0
-    )
-    withUnsafePointer(to: &run) { runPtr in
-      instances.withUnsafeBufferPointer { bufPtr in
-        mf_push_glyph_run(fid, runPtr, bufPtr.baseAddress, UInt32(instances.count))
+    let clips = mf_current_clips()
+    for clip in clips {
+      var run = MFGlyphRun(
+        font_handle: fontHandle,
+        font_size_px: Float(font_size),
+        scale_factor: scale,
+        rgba: (fgVec.x, fgVec.y, fgVec.z, fgVec.w),
+        clip_x: clip.map { Float($0.origin.x) } ?? -1,
+        clip_y: clip.map { Float($0.origin.y) } ?? -1,
+        clip_w: clip.map { Float(max(0, $0.size.width)) } ?? 0,
+        clip_h: clip.map { Float(max(0, $0.size.height)) } ?? 0,
+        flags: runFlags,
+        glyph_offset: 0,
+        glyph_count: UInt32(instances.count),
+        pad: 0
+      )
+      withUnsafePointer(to: &run) { runPtr in
+        instances.withUnsafeBufferPointer { bufPtr in
+          mf_push_glyph_run(fid, runPtr, bufPtr.baseAddress, UInt32(instances.count))
+        }
       }
     }
   }

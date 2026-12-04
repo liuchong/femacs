@@ -47,6 +47,13 @@ private struct DiagImeCandidateRect {
 }
 
 @MainActor
+private final class PassthroughHostingView<Content: View>: NSHostingView<Content> {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
+@MainActor
 final class FemacsMetalSurfaceHost: NSObject {
     let frameId: UInt64
     weak var ownerView: NSView?
@@ -54,7 +61,7 @@ final class FemacsMetalSurfaceHost: NSObject {
     let chromeStore = WorkspaceChromeStore()
     private var renderer: Metal4Renderer?
     private var displayLink: CADisplayLink?
-    private var chromeHostingView: NSHostingView<LiquidGlassChromeOverlay>?
+    private var chromeHostingView: PassthroughHostingView<LiquidGlassChromeOverlay>?
     private var liveResize = false
     private var liveResizeSeen = false
     private var presentsWithTransactionUsed = false
@@ -77,7 +84,15 @@ final class FemacsMetalSurfaceHost: NSObject {
         metalLayer.framebufferOnly = true
         metalLayer.isOpaque = true
         metalLayer.presentsWithTransaction = false
+        metalLayer.zPosition = -10
+        metalLayer.contentsGravity = .topLeft
         metalLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        metalLayer.actions = [
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "frame": NSNull(),
+            "contentsScale": NSNull(),
+        ]
 
         let sub = ownerView.bounds
         let scale = ownerView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
@@ -91,9 +106,11 @@ final class FemacsMetalSurfaceHost: NSObject {
             ownerView.layer = metalLayer
         }
 
-        let overlay = NSHostingView(rootView: LiquidGlassChromeOverlay(store: chromeStore))
+        let overlay = PassthroughHostingView(rootView: LiquidGlassChromeOverlay(store: chromeStore))
         overlay.translatesAutoresizingMaskIntoConstraints = false
-        ownerView.addSubview(overlay)
+        overlay.wantsLayer = true
+        overlay.layer?.backgroundColor = NSColor.clear.cgColor
+        ownerView.addSubview(overlay, positioned: .above, relativeTo: nil)
         NSLayoutConstraint.activate([
             overlay.leadingAnchor.constraint(equalTo: ownerView.leadingAnchor),
             overlay.trailingAnchor.constraint(equalTo: ownerView.trailingAnchor),
@@ -162,6 +179,9 @@ final class FemacsMetalSurfaceHost: NSObject {
             edrHeadroom: headroom,
             chromeStore: chromeStore
         )
+        if let bg = renderer?.lastClearCGColor, ownerView.layer?.backgroundColor != bg {
+            ownerView.layer?.backgroundColor = bg
+        }
         if let count = renderer?.presentedFrameCount, count == 1 || count % 10 == 0 {
             flushDiagnostics(force: false)
         }

@@ -59,12 +59,14 @@ private struct ShelfAllocator {
 final class CoreTextAtlasEngine {
     static let shared = CoreTextAtlasEngine()
 
-    private let atlasDim = 2048
+    private let atlasDim = 4096
     private var device: MTLDevice?
+    private weak var residencySet: MTLResidencySet?
     private(set) var monoAtlas: MTLTexture?
     private(set) var colorAtlas: MTLTexture?
-    private var monoShelf = ShelfAllocator(width: 2048, height: 2048)
-    private var colorShelf = ShelfAllocator(width: 2048, height: 2048)
+    private var retiredAtlases: [MTLTexture] = []
+    private var monoShelf = ShelfAllocator(width: 4096, height: 4096)
+    private var colorShelf = ShelfAllocator(width: 4096, height: 4096)
 
     private(set) var evictionCount = 0
     var cachedGlyphCount: Int { glyphCache.count }
@@ -78,44 +80,45 @@ final class CoreTextAtlasEngine {
 
     private init() {}
 
+    private func makeAtlasTexture(device: MTLDevice, pixelFormat: MTLPixelFormat, label: String) -> MTLTexture? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: pixelFormat,
+            width: atlasDim,
+            height: atlasDim,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        let tex = device.makeTexture(descriptor: desc)
+        tex?.label = label
+        if let tex {
+            residencySet?.addAllocation(tex)
+            residencySet?.commit()
+        }
+        return tex
+    }
+
     func configure(device: MTLDevice, residencySet: MTLResidencySet?) {
         if self.device === device, monoAtlas != nil, colorAtlas != nil {
+            if self.residencySet !== residencySet {
+                self.residencySet = residencySet
+                if let mono = monoAtlas { residencySet?.addAllocation(mono) }
+                if let color = colorAtlas { residencySet?.addAllocation(color) }
+                residencySet?.commit()
+            }
             return
         }
         self.device = device
+        self.residencySet = residencySet
         glyphCache.removeAll()
         imageTextures.removeAll()
         fringeTextures.removeAll()
+        retiredAtlases.removeAll()
         monoShelf.reset()
         colorShelf.reset()
 
-        let monoDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .r8Unorm,
-            width: atlasDim,
-            height: atlasDim,
-            mipmapped: false
-        )
-        monoDesc.usage = [.shaderRead]
-        monoDesc.storageMode = .shared
-        monoAtlas = device.makeTexture(descriptor: monoDesc)
-        monoAtlas?.label = "FemacsMonoGlyphAtlas"
-
-        let colorDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm_srgb,
-            width: atlasDim,
-            height: atlasDim,
-            mipmapped: false
-        )
-        colorDesc.usage = [.shaderRead]
-        colorDesc.storageMode = .shared
-        colorAtlas = device.makeTexture(descriptor: colorDesc)
-        colorAtlas?.label = "FemacsColorGlyphAtlas"
-
-        if let mono = monoAtlas, let color = colorAtlas {
-            residencySet?.addAllocation(mono)
-            residencySet?.addAllocation(color)
-            residencySet?.commit()
-        }
+        monoAtlas = makeAtlasTexture(device: device, pixelFormat: .r8Unorm, label: "FemacsMonoGlyphAtlas")
+        colorAtlas = makeAtlasTexture(device: device, pixelFormat: .bgra8Unorm_srgb, label: "FemacsColorGlyphAtlas")
     }
 
     func registerFont(_ ctFontPtr: UnsafeRawPointer?) -> UInt64 {
@@ -407,11 +410,31 @@ final class CoreTextAtlasEngine {
         let kind: UInt32 = colorOnly ? 1 : 0
         if colorOnly {
             colorShelf.reset()
+            if let old = colorAtlas {
+                retiredAtlases.append(old)
+            }
+            if let device {
+                colorAtlas = makeAtlasTexture(device: device, pixelFormat: .bgra8Unorm_srgb, label: "FemacsColorGlyphAtlas")
+            }
         } else {
             monoShelf.reset()
+            if let old = monoAtlas {
+                retiredAtlases.append(old)
+            }
+            if let device {
+                monoAtlas = makeAtlasTexture(device: device, pixelFormat: .r8Unorm, label: "FemacsMonoGlyphAtlas")
+            }
+        }
+        if retiredAtlases.count > 6 {
+            let excess = retiredAtlases.count - 6
+            for i in 0..<excess {
+                residencySet?.removeAllocation(retiredAtlases[i])
+            }
+            residencySet?.commit()
+            retiredAtlases.removeFirst(excess)
         }
         evictionCount += 1
-        // Reset whole shelf so newly missing glyphs re-populate cleanly without fragmentation.
+        // Reset cache entries for the swapped atlas so missing glyphs re-populate onto the fresh texture.
         glyphCache = glyphCache.filter { $0.value.atlasKind != kind }
     }
 }
