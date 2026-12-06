@@ -901,7 +901,12 @@ pub(crate) unsafe fn teardown_isolate_terminals ()
   unsafe {
     while !(*terminal_list.as_ptr ()).is_null () {
       let term = *terminal_list.as_ptr ();
+      if !(*term).name.is_null () {
+        xfree ((*term).name as *mut c_void);
+        (*term).name = std::ptr::null_mut ();
+      }
       delete_terminal_internal (term);
     }
+    *initial_terminal.as_mut_ptr () = std::ptr::null_mut ();
   }
 }

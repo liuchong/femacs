@@ -15,7 +15,6 @@ pub mod runtime;
 use core::ffi::c_void;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::common::*;
 
@@ -43,11 +42,6 @@ impl BytecodeCallIcEntry {
         kind: 0,
     };
 }
-
-// Background AOT worker threads (`worker_pool.rs`) compile off-isolate and record totals atomically.
-static JIT_AOT_UNITS: AtomicU64 = AtomicU64::new(0);
-static JIT_AOT_BYTES: AtomicU64 = AtomicU64::new(0);
-static JIT_AOT_COMPILE_NS: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
 fn env_jit_enabled() -> bool {
@@ -95,6 +89,9 @@ pub(crate) struct IsolateJitState {
     pub(crate) compiles: u64,
     pub(crate) bailouts: u64,
     pub(crate) compile_ns: u64,
+    pub(crate) aot_units: u64,
+    pub(crate) aot_bytes: u64,
+    pub(crate) aot_compile_ns: u64,
     pub(crate) bytecode_ics: Box<[BytecodeCallIcEntry; 1024]>,
     #[cfg(feature = "cranelift_jit")]
     pub(crate) slab: mem::JitCodeSlab,
@@ -126,6 +123,9 @@ impl IsolateJitState {
             compiles: 0,
             bailouts: 0,
             compile_ns: 0,
+            aot_units: 0,
+            aot_bytes: 0,
+            aot_compile_ns: 0,
             bytecode_ics: Box::new([BytecodeCallIcEntry::EMPTY; 1024]),
             #[cfg(feature = "cranelift_jit")]
             slab: mem::JitCodeSlab::new(),
@@ -556,6 +556,7 @@ pub unsafe fn compile_closure_aot_bytes(
             let ptr =
                 fam_base(core::ptr::addr_of_mut!((*XVECTOR(vector)).contents)) as *const u64;
             let constants_raw = core::slice::from_raw_parts(ptr, const_len);
+            let t0 = std::time::Instant::now();
             let bytes = compiler::compile_bytecode_to_object(
                 sym_name,
                 code_slice,
@@ -565,8 +566,7 @@ pub unsafe fn compile_closure_aot_bytes(
                 max_stack,
                 sym_hint.map(|s| s as u64),
             )?;
-            JIT_AOT_UNITS.fetch_add(1, Ordering::Relaxed);
-            JIT_AOT_BYTES.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            record_aot_stats(bytes.len(), t0.elapsed().as_nanos() as u64);
             Ok(bytes)
         }
     }
@@ -606,9 +606,13 @@ pub unsafe fn extract_aot_inputs(
 }
 
 pub fn record_aot_stats(bytes_len: usize, compile_ns: u64) {
-    JIT_AOT_UNITS.fetch_add(1, Ordering::Relaxed);
-    JIT_AOT_BYTES.fetch_add(bytes_len as u64, Ordering::Relaxed);
-    JIT_AOT_COMPILE_NS.fetch_add(compile_ns, Ordering::Relaxed);
+    // SAFETY: Caller invokes on the owning isolate/VM thread (sync AOT or worker-poll drain).
+    unsafe {
+        let jit = &mut *current_jit_ptr();
+        jit.aot_units = jit.aot_units.saturating_add(1);
+        jit.aot_bytes = jit.aot_bytes.saturating_add(bytes_len as u64);
+        jit.aot_compile_ns = jit.aot_compile_ns.saturating_add(compile_ns);
+    }
 }
 
 unsafe fn resolve_fn_arg(arg: Lisp_Object) -> (Lisp_Object, Option<Lisp_Object>, String) {
@@ -640,7 +644,7 @@ DEFUN!(
     doc: "Return pure-Rust Cranelift JIT and Tier-2 AOT runtime statistics.",
     (),
     {
-        let (cached, compiles, hits, bailouts, compile_ns, enabled, thresh) = {
+        let (cached, compiles, hits, bailouts, compile_ns, aot_units, aot_bytes, enabled, thresh) = {
             // SAFETY: Short-scoped snapshot copy before calling Lisp object allocators.
             let jit = unsafe { &*current_jit_ptr() };
             #[cfg(feature = "cranelift_jit")]
@@ -654,7 +658,9 @@ DEFUN!(
                 jit.compiles,
                 jit.hits,
                 jit.bailouts,
-                jit.compile_ns.saturating_add(JIT_AOT_COMPILE_NS.load(Ordering::Relaxed)),
+                jit.compile_ns.saturating_add(jit.aot_compile_ns),
+                jit.aot_units,
+                jit.aot_bytes,
                 enabled,
                 thresh,
             )
@@ -675,9 +681,9 @@ DEFUN!(
             intern_c_string(c":bailouts".as_ptr()),
             make_int(bailouts as intmax_t),
             intern_c_string(c":aot-units".as_ptr()),
-            make_int(JIT_AOT_UNITS.load(Ordering::Relaxed) as intmax_t),
+            make_int(aot_units as intmax_t),
             intern_c_string(c":aot-bytes".as_ptr()),
-            make_int(JIT_AOT_BYTES.load(Ordering::Relaxed) as intmax_t),
+            make_int(aot_bytes as intmax_t),
             intern_c_string(c":compile-us".as_ptr()),
             make_int((compile_ns / 1000) as intmax_t),
         ];
@@ -820,12 +826,29 @@ mod tests {
                 bytecode_call_ic_lookup(0x100, 0x200, 2).map(|e| e.target),
                 Some(0x300)
             );
+            record_aot_stats(512, 12_000);
+            // SAFETY: Short-scoped snapshot verifying AOT telemetry isolation inside `ctx_a`.
+            unsafe {
+                let jit_a = &*current_jit_ptr();
+                assert_eq!(
+                    (jit_a.aot_units, jit_a.aot_bytes, jit_a.aot_compile_ns),
+                    (1, 512, 12_000)
+                );
+            }
         }
 
         {
             // SAFETY: `ctx_b` is uniquely owned and pinned for the guard's lifetime.
             let _guard_b =
                 unsafe { crate::sys::isolate::IsolateScopeGuard::enter(&raw mut *ctx_b) };
+            // SAFETY: Short-scoped snapshot verifying `ctx_b` sees zero AOT stats from `ctx_a`.
+            unsafe {
+                let jit_b = &*current_jit_ptr();
+                assert_eq!(
+                    (jit_b.aot_units, jit_b.aot_bytes, jit_b.aot_compile_ns),
+                    (0, 0, 0)
+                );
+            }
             assert_eq!(current_function_def_epoch(), 1);
             assert!(bytecode_call_ic_lookup(0x100, 0x200, 1).is_none());
             bump_function_def_epoch();

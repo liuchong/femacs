@@ -685,6 +685,27 @@ fn case_engine_nogil_8thread_gc_jit_isolation() {
         }
         let gc_nb = eval_int(&mut eng_a, "(plist-get (femacs-gc-stats) :nursery-bytes)");
         assert!(gc_nb > 0, "expected positive nursery-bytes, got {gc_nb}");
+
+        let b_compile_us_before = eval_int(&mut eng_b, "(plist-get (femacs-jit-status) :compile-us)");
+        let aot_obj_path = resolve_cache_root(None).join(format!("a01-iso-{}.o", std::process::id()));
+        let _ = fs::remove_file(&aot_obj_path);
+        let aot_bytes = eval_int(
+            &mut eng_a,
+            &format!(
+                "(femacs-jit-compile-aot 'iso-fn \"{}\")",
+                aot_obj_path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"")
+            ),
+        );
+        let _ = fs::remove_file(&aot_obj_path);
+        assert!(aot_bytes > 64, "expected AOT object bytes > 64, got {aot_bytes}");
+        assert_eq!(eval_int(&mut eng_a, "(plist-get (femacs-jit-status) :aot-units)"), 1);
+        assert_eq!(eval_int(&mut eng_a, "(plist-get (femacs-jit-status) :aot-bytes)"), aot_bytes);
+        assert_eq!(eval_int(&mut eng_b, "(plist-get (femacs-jit-status) :aot-units)"), 0);
+        assert_eq!(eval_int(&mut eng_b, "(plist-get (femacs-jit-status) :aot-bytes)"), 0);
+        assert_eq!(
+            eval_int(&mut eng_b, "(plist-get (femacs-jit-status) :compile-us)"),
+            b_compile_us_before
+        );
     }
 
     // 2. 8-thread concurrent NoGil GC + JIT + fset isolation stress (A01).
@@ -805,7 +826,7 @@ fn case_engine_nogil_4core_scaling() {
 
     let speedup = serial_dur.as_secs_f64() / parallel_dur.as_secs_f64().max(1e-9);
     println!(
-        "[A02] serial_ms={:.2} parallel_ms={:.2} speedup={:.2}x (debug={})",
+        "[A02-direct] serial_ms={:.2} parallel_ms={:.2} speedup={:.2}x (debug={})",
         serial_dur.as_secs_f64() * 1000.0,
         parallel_dur.as_secs_f64() * 1000.0,
         speedup,
@@ -814,33 +835,79 @@ fn case_engine_nogil_4core_scaling() {
     let min_speedup = if cfg!(debug_assertions) { 2.0 } else { 3.0 };
     assert!(
         speedup >= min_speedup,
-        "4-core NoGil scaling below threshold: {speedup:.2}x < {min_speedup:.2}x"
+        "4-core NoGil direct scaling below threshold: {speedup:.2}x < {min_speedup:.2}x"
     );
 
-    // Also verify `std-task-parallel-map` end-to-end with cons + funcall workload.
+    // Ensure warm `.pdmp` exists so `std-task-parallel-map` workers isolate cleanly without 4x cold boot cost.
+    let cache_root = resolve_cache_root(None);
+    let layout = ensure_unpacked(&cache_root).expect("unpack stdlib cache for A02");
+    if !layout.pdmp_path.is_file() {
+        let mut cold_builder = Engine::init(
+            EngineConfig::cold_stdlib()
+                .with_cache_dir(&cache_root)
+                .with_concurrency(ConcurrencyMode::NoGil),
+        )
+        .expect("cold init to warm pdmp for A02");
+        let _ = cold_builder.eval("(+ 1 2)").expect("cold pre-dump eval for A02");
+        cold_builder
+            .dump_image(&layout.pdmp_path)
+            .expect("dump warm pdmp for A02");
+    }
+
+    // Real A02 entry: time `std-task-parallel-map` with 1 worker vs 4 workers on identical hot
+    // byte-compiled `funcall` + `cons` + JIT workload across 16 work-stealing chunks and assert
+    // exact numeric outputs.
+    let pmap_items: usize = 16;
+    let pmap_iters: i64 = if cfg!(debug_assertions) { 80_000 } else { 1_000_000 };
+    // Per iteration: (i+3) + (i+5) + (i+6) + (i+10) = 4*i + 24 => sum = 2*n*(n-1) + 24*n = 2*n*n + 22*n.
+    let pmap_expected = 2 * pmap_iters * pmap_iters + 22 * pmap_iters;
     let mut pool_eng = Engine::new().expect("init std-task scaling engine");
-    let mapped = pool_eng
+    pool_eng
         .eval(
             "(progn
+               (setq lexical-binding t)
                (require 'std/task)
-               (defun a02-map-item (n)
-                 (let ((i 0) (s 0))
+               (defun a02-map-hot (n)
+                 (let ((f (lambda (x) (+ x 3)))
+                       (g (lambda (x) (+ x 5)))
+                       (i 0)
+                       (acc 0))
                    (while (< i n)
-                     (let ((c (cons i s)))
-                       (setq s (+ (car c) (cdr c))))
+                     (let ((c (cons (funcall f i) (funcall g i))))
+                       (setq acc (+ acc (car c) (cdr c) (funcall f (car c)) (funcall g (cdr c)))))
                      (setq i (1+ i)))
-                   s))
-               (std-task-parallel-map #'a02-map-item '(10 20 30 40) 4))",
+                   acc))
+               (byte-compile 'a02-map-hot))",
         )
-        .expect("std-task-parallel-map");
-    assert_eq!(
-        mapped,
-        Value::List(vec![
-            Value::Int(45),
-            Value::Int(190),
-            Value::Int(435),
-            Value::Int(780),
-        ])
+        .expect("setup a02-map-hot");
+
+    let items_form = format!("(make-list {pmap_items} {pmap_iters})");
+    let t0_w1 = Instant::now();
+    let res_w1 = pool_eng
+        .eval(&format!("(std-task-parallel-map #'a02-map-hot {items_form} 1)"))
+        .expect("std-task-parallel-map 1 worker");
+    let dur_w1 = t0_w1.elapsed();
+    let expected_vec = vec![Value::Int(pmap_expected); pmap_items];
+    assert_eq!(res_w1, Value::List(expected_vec.clone()), "1-worker result mismatch");
+
+    let t0_w4 = Instant::now();
+    let res_w4 = pool_eng
+        .eval(&format!("(std-task-parallel-map #'a02-map-hot {items_form} 4)"))
+        .expect("std-task-parallel-map 4 workers");
+    let dur_w4 = t0_w4.elapsed();
+    assert_eq!(res_w4, Value::List(expected_vec), "4-worker result mismatch");
+
+    let pmap_speedup = dur_w1.as_secs_f64() / dur_w4.as_secs_f64().max(1e-9);
+    println!(
+        "[A02] std-task-parallel-map w1_ms={:.2} w4_ms={:.2} speedup={:.2}x (debug={})",
+        dur_w1.as_secs_f64() * 1000.0,
+        dur_w4.as_secs_f64() * 1000.0,
+        pmap_speedup,
+        cfg!(debug_assertions),
+    );
+    assert!(
+        pmap_speedup >= min_speedup,
+        "4-core NoGil std-task-parallel-map scaling below threshold: {pmap_speedup:.2}x < {min_speedup:.2}x"
     );
 }
 

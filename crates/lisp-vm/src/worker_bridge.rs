@@ -278,10 +278,14 @@ DEFUN!(
                     sym_name,
                     out_path,
                     bytes_written,
+                    compile_ns,
                     elapsed_us,
                     worker_id,
                     error,
                 } => {
+                    if error.is_none() {
+                        crate::jit::record_aot_stats(bytes_written, compile_ns);
+                    }
                     let err_obj = match error {
                         Some(msg) => build_utf8_str(&msg),
                         None => Qnil(),

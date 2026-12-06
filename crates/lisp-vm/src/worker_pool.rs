@@ -81,6 +81,7 @@ pub enum WorkerOutcome {
         sym_name: String,
         out_path: PathBuf,
         bytes_written: usize,
+        compile_ns: u64,
         elapsed_us: u64,
         worker_id: usize,
         error: Option<String>,
@@ -559,11 +560,10 @@ fn worker_loop(worker_id: usize, pool: Arc<EditorWorkerPool>) {
                     );
                     Err("cranelift_jit disabled".into())
                 };
+                let compile_ns = t0.elapsed().as_nanos() as u64;
                 let (bytes_written, error) = match res {
                     Ok(n) => {
                         pool.aot_compiled.fetch_add(1, Ordering::Relaxed);
-                        #[cfg(feature = "cranelift_jit")]
-                        crate::jit::record_aot_stats(n, t0.elapsed().as_nanos() as u64);
                         (n, None)
                     }
                     Err(e) => (0, Some(e)),
@@ -573,7 +573,8 @@ fn worker_loop(worker_id: usize, pool: Arc<EditorWorkerPool>) {
                     sym_name,
                     out_path,
                     bytes_written,
-                    elapsed_us: t0.elapsed().as_micros() as u64,
+                    compile_ns,
+                    elapsed_us: compile_ns / 1000,
                     worker_id,
                     error,
                 }

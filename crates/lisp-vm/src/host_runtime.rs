@@ -1225,19 +1225,19 @@ fn resolve_abs_path(path: &Path) -> Result<PathBuf, VmHostError> {
 #[cfg(not(feature = "isolate_vm"))]
 fn init_headless_host_with_isolate(
     config: &HostInitConfig,
-) -> Result<(GcContext, ()), VmHostError> {
+) -> Result<(GcContext, (), CString), VmHostError> {
     if config.concurrency == ConcurrencyMode::NoGil {
         return Err(VmHostError::InitFailed(
             "NoGil concurrency requires the lisp-vm `isolate_vm` feature".to_string(),
         ));
     }
-    init_headless_host_gil(config).map(|ctx| (ctx, ()))
+    init_headless_host_gil(config).map(|(ctx, argv0_c)| (ctx, (), argv0_c))
 }
 
 #[cfg(feature = "isolate_vm")]
 fn init_headless_host_with_isolate(
     config: &HostInitConfig,
-) -> Result<(GcContext, Box<crate::sys::isolate::IsolateContext>), VmHostError> {
+) -> Result<(GcContext, Box<crate::sys::isolate::IsolateContext>, CString), VmHostError> {
     let gil_mode = config.concurrency == ConcurrencyMode::Gil;
     if gil_mode
         && HOST_INIT_STATE
@@ -1253,7 +1253,7 @@ fn init_headless_host_with_isolate(
     let _tls = crate::roots::enter_isolate_os_thread();
 
     match init_headless_host_inner(config, gil_mode) {
-        Ok(ctx) => Ok((ctx, isolate)),
+        Ok((ctx, argv0)) => Ok((ctx, isolate, argv0)),
         Err(err) => {
             if gil_mode {
                 HOST_INIT_STATE.store(2, Ordering::Release);
@@ -1264,7 +1264,7 @@ fn init_headless_host_with_isolate(
 }
 
 #[cfg(not(feature = "isolate_vm"))]
-fn init_headless_host_gil(config: &HostInitConfig) -> Result<GcContext, VmHostError> {
+fn init_headless_host_gil(config: &HostInitConfig) -> Result<(GcContext, CString), VmHostError> {
     if HOST_INIT_STATE
         .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
@@ -1277,7 +1277,7 @@ fn init_headless_host_gil(config: &HostInitConfig) -> Result<GcContext, VmHostEr
 fn init_headless_host_inner(
     config: &HostInitConfig,
     mark_gil_state_on_fail: bool,
-) -> Result<GcContext, VmHostError> {
+) -> Result<(GcContext, CString), VmHostError> {
     let exe_str = std::env::current_exe()
         .ok()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1287,7 +1287,7 @@ fn init_headless_host_inner(
         Ok(c) => c,
         Err(_) => CString::new("femacs-host").unwrap(),
     };
-    let argv0_raw = argv0_c.into_raw();
+    let argv0_raw = argv0_c.as_ptr() as *mut c_char;
 
     let (dump_c, allow_dump_fallback) = match &config.bootstrap {
         HostBootstrap::DumpFile(path) => (Some(path), false),
@@ -1302,8 +1302,6 @@ fn init_headless_host_inner(
             match CString::new(path_s.as_ref()) {
                 Ok(c) => Some(c),
                 Err(_) => {
-                    // SAFETY: Reclaims leaked `argv0_raw` allocated above before returning early.
-                    unsafe { drop(CString::from_raw(argv0_raw)) };
                     if mark_gil_state_on_fail {
                         HOST_INIT_STATE.store(2, Ordering::Release);
                     }
@@ -1324,8 +1322,6 @@ fn init_headless_host_inner(
             match CString::new(dir_s.as_ref()) {
                 Ok(c) => Some(c),
                 Err(_) => {
-                    // SAFETY: Reclaims leaked `argv0_raw` allocated above before returning early.
-                    unsafe { drop(CString::from_raw(argv0_raw)) };
                     if mark_gil_state_on_fail {
                         HOST_INIT_STATE.store(2, Ordering::Release);
                     }
@@ -1342,7 +1338,8 @@ fn init_headless_host_inner(
 
     hr_intercept_kill_emacs().store(true, Ordering::Release);
     // SAFETY: Single-init enforced by `HOST_INIT_STATE` CAS in `Gil` mode or isolated per
-    // `IsolateContext` in `NoGil` mode; `argv0_raw` intentionally stays live for `initial_argv0`.
+    // `IsolateContext` in `NoGil` mode; `argv0_c` remains owned by Rust across the entire VM
+    // lifetime and is dropped strictly after `shutdown_headless_host` clears `initial_argv0`.
     let mut init_res = unsafe { crate::emacs::init_headless_vm_body(argv0_raw, dump_ptr, data_ptr) };
     if init_res.is_err() && allow_dump_fallback && !dump_ptr.is_null() {
         // SAFETY: `init_headless_vm_body` only errors on `pdumper_load` before initializing VM
@@ -1359,6 +1356,9 @@ fn init_headless_host_inner(
             crate::u_lib_getrandom::close_isolate_random_fds();
             crate::alloc::teardown_isolate_heap();
             crate::pdumper::pdumper_release_isolate_mapping();
+        }
+        unsafe {
+            *crate::emacs::initial_argv0.as_mut_ptr() = core::ptr::null_mut();
         }
         if current_thread_key() != 0 {
             // SAFETY: Best-effort lock unbind on early bootstrap error while on owner thread.
@@ -1378,6 +1378,10 @@ fn init_headless_host_inner(
             crate::u_lib_getrandom::close_isolate_random_fds();
             crate::alloc::teardown_isolate_heap();
             crate::pdumper::pdumper_release_isolate_mapping();
+        }
+        // SAFETY: Clears `initial_argv0` before `argv0_c` drops on early return.
+        unsafe {
+            *crate::emacs::initial_argv0.as_mut_ptr() = core::ptr::null_mut();
         }
         if mark_gil_state_on_fail {
             HOST_INIT_STATE.store(2, Ordering::Release);
@@ -1519,7 +1523,7 @@ fn init_headless_host_inner(
         }
     }
 
-    Ok(ctx)
+    Ok((ctx, argv0_c))
 }
 
 /// Shut down the headless host, flushing output streams and releasing isolate heap & pdump maps.
@@ -1531,7 +1535,7 @@ fn shutdown_headless_host(ctx: GcContext, mark_gil_state: bool) {
     drop(ctx);
     // SAFETY: Ownership of the sole `GcContext` was released by `drop(ctx)` above, so zero active
     // VM/root borrows remain on this OS thread; drains the self-pipe, clears `Vquit_flag`, flushes
-    // stdio, releases per-isolate heap/pdump memory, and unbinds VM lock ownership.
+    // stdio, releases per-isolate heap/pdump memory, clears `initial_argv0`, and unbinds VM lock ownership.
     unsafe {
         if current_thread_key() != 0 {
             crate::process::drain_host_exit_io_wakeup();
@@ -1544,6 +1548,7 @@ fn shutdown_headless_host(ctx: GcContext, mark_gil_state: bool) {
             crate::alloc::teardown_isolate_heap();
             crate::pdumper::pdumper_release_isolate_mapping();
         }
+        *crate::emacs::initial_argv0.as_mut_ptr() = core::ptr::null_mut();
         if current_thread_key() != 0 {
             unbind_vm_lock_owner();
         }
@@ -1811,6 +1816,7 @@ pub struct HeadlessVm {
     ctx: Option<GcContext>,
     #[cfg(feature = "isolate_vm")]
     isolate: Option<Box<crate::sys::isolate::IsolateContext>>,
+    _argv0: Option<CString>,
     concurrency: ConcurrencyMode,
     _not_send_sync: PhantomData<*mut ()>,
 }
@@ -1826,19 +1832,21 @@ impl HeadlessVm {
     pub fn init(config: &HostInitConfig) -> Result<Self, VmHostError> {
         #[cfg(feature = "isolate_vm")]
         {
-            let (ctx, isolate) = init_headless_host_with_isolate(config)?;
+            let (ctx, isolate, argv0_c) = init_headless_host_with_isolate(config)?;
             Ok(Self {
                 ctx: Some(ctx),
                 isolate: Some(isolate),
+                _argv0: Some(argv0_c),
                 concurrency: config.concurrency,
                 _not_send_sync: PhantomData,
             })
         }
         #[cfg(not(feature = "isolate_vm"))]
         {
-            let (ctx, ()) = init_headless_host_with_isolate(config)?;
+            let (ctx, (), argv0_c) = init_headless_host_with_isolate(config)?;
             Ok(Self {
                 ctx: Some(ctx),
+                _argv0: Some(argv0_c),
                 concurrency: config.concurrency,
                 _not_send_sync: PhantomData,
             })
@@ -2451,6 +2459,7 @@ impl Drop for HeadlessVm {
                 drop(self.isolate.take());
             }
         }
+        drop(self._argv0.take());
     }
 }
 

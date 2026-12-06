@@ -7,7 +7,9 @@
 
 #![deny(static_mut_refs, unsafe_op_in_unsafe_fn)]
 
-use core::ffi::{c_int, c_long, c_void};
+#[cfg(unix)]
+use core::ffi::{c_int, c_long};
+use core::ffi::c_void;
 use std::ptr::NonNull;
 
 #[cfg(unix)]
@@ -51,6 +53,42 @@ const SC_PAGESIZE: c_int = 30;
 #[cfg(unix)]
 const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
 
+#[cfg(windows)]
+const MEM_COMMIT: u32 = 0x1000;
+#[cfg(windows)]
+const MEM_RESERVE: u32 = 0x2000;
+#[cfg(windows)]
+const MEM_RELEASE: u32 = 0x8000;
+#[cfg(windows)]
+const PAGE_READWRITE: u32 = 0x04;
+#[cfg(windows)]
+const PAGE_EXECUTE_READ: u32 = 0x20;
+
+#[cfg(windows)]
+#[repr(C)]
+struct SystemInfo {
+    dw_oem_id: u32,
+    dw_page_size: u32,
+    lp_minimum_application_address: *mut c_void,
+    lp_maximum_application_address: *mut c_void,
+    dw_active_processor_mask: usize,
+    dw_number_of_processors: u32,
+    dw_processor_type: u32,
+    dw_allocation_granularity: u32,
+    w_processor_level: u16,
+    w_processor_revision: u16,
+}
+
+#[cfg(windows)]
+unsafe extern "system" {
+    fn VirtualAlloc(lpAddress: *mut c_void, dwSize: usize, flAllocationType: u32, flProtect: u32) -> *mut c_void;
+    fn VirtualProtect(lpAddress: *mut c_void, dwSize: usize, flNewProtect: u32, lpflOldProtect: *mut u32) -> i32;
+    fn VirtualFree(lpAddress: *mut c_void, dwSize: usize, dwFreeType: u32) -> i32;
+    fn GetCurrentProcess() -> *mut c_void;
+    fn FlushInstructionCache(hProcess: *mut c_void, lpBaseAddress: *const c_void, dwSize: usize) -> i32;
+    fn GetSystemInfo(lpSystemInfo: *mut SystemInfo);
+}
+
 /// Default slab chunk size (256 KiB) for per-isolate contiguous JIT code emission.
 const DEFAULT_SLAB_BYTES: usize = 256 * 1024;
 #[cfg(target_os = "macos")]
@@ -80,6 +118,12 @@ impl JitCodeRegion {
     pub fn code_len(&self) -> usize {
         self.code_len
     }
+
+    /// OS-reserved mapping size backing this region.
+    #[inline]
+    pub fn map_len(&self) -> usize {
+        self.map_len
+    }
 }
 
 impl Drop for JitCodeRegion {
@@ -93,7 +137,10 @@ impl Drop for JitCodeRegion {
         }
         #[cfg(windows)]
         {
-            // Allocated fallback not freed unless VirtualFree; see `allocate_executable` below.
+            // SAFETY: `self.ptr` was allocated with `VirtualAlloc(..., MEM_COMMIT | MEM_RESERVE, ...)`.
+            unsafe {
+                let _ = VirtualFree(self.ptr.as_ptr() as *mut c_void, 0, MEM_RELEASE);
+            }
         }
     }
 }
@@ -165,7 +212,14 @@ impl JitCodeSlab {
                 munmap(chunk.ptr.as_ptr() as *mut c_void, chunk.map_len);
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        for chunk in self.chunks.drain(..) {
+            // SAFETY: Each chunk base pointer was allocated via `VirtualAlloc(..., MEM_RESERVE | MEM_COMMIT, ...)`.
+            unsafe {
+                let _ = VirtualFree(chunk.ptr.as_ptr() as *mut c_void, 0, MEM_RELEASE);
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             self.chunks.clear();
         }
@@ -289,7 +343,75 @@ impl JitCodeSlab {
             }
         }
 
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            let publish_len = code.len().div_ceil(page_size) * page_size;
+            if let Some(last) = self.chunks.last_mut() {
+                debug_assert_eq!(last.cursor % page_size, 0);
+                if last.cursor.saturating_add(publish_len) <= last.map_len {
+                    // SAFETY: Trailing `[cursor .. cursor + publish_len)` pages remain unsealed RW
+                    // and are sealed monotonically `RW -> RX` via `VirtualProtect`.
+                    unsafe {
+                        let dst = last.ptr.as_ptr().add(last.cursor);
+                        core::ptr::copy_nonoverlapping(code.as_ptr(), dst, code.len());
+                        let mut old_protect: u32 = 0;
+                        if VirtualProtect(
+                            dst as *mut c_void,
+                            publish_len,
+                            PAGE_EXECUTE_READ,
+                            &raw mut old_protect,
+                        ) == 0
+                        {
+                            return Err("VirtualProtect(RX) failed on slab pages".into());
+                        }
+                        let _ = FlushInstructionCache(
+                            GetCurrentProcess(),
+                            dst as *const c_void,
+                            code.len(),
+                        );
+                        last.cursor += publish_len;
+                        self.total_used_bytes += code.len();
+                        return Ok(dst as *const u8);
+                    }
+                }
+            }
+
+            let map_len = publish_len.max(DEFAULT_SLAB_BYTES).div_ceil(page_size) * page_size;
+            // SAFETY: Allocates unsealed RW pages via `VirtualAlloc` and seals only the published
+            // prefix monotonically to `PAGE_EXECUTE_READ`, leaving trailing pages RW for future entries.
+            unsafe {
+                let mem = VirtualAlloc(
+                    core::ptr::null_mut(),
+                    map_len,
+                    MEM_COMMIT | MEM_RESERVE,
+                    PAGE_READWRITE,
+                );
+                let Some(non_null) = NonNull::new(mem as *mut u8) else {
+                    return Err(format!("VirtualAlloc(RW, {map_len}) failed"));
+                };
+                core::ptr::copy_nonoverlapping(code.as_ptr(), non_null.as_ptr(), code.len());
+                let mut old_protect: u32 = 0;
+                if VirtualProtect(mem, publish_len, PAGE_EXECUTE_READ, &raw mut old_protect) == 0 {
+                    let _ = VirtualFree(mem, 0, MEM_RELEASE);
+                    return Err("VirtualProtect(RX) failed".into());
+                }
+                let _ = FlushInstructionCache(
+                    GetCurrentProcess(),
+                    non_null.as_ptr() as *const c_void,
+                    code.len(),
+                );
+                self.chunks.push(SlabChunk {
+                    ptr: non_null,
+                    map_len,
+                    cursor: publish_len,
+                });
+                self.total_mapped_bytes += map_len;
+                self.total_used_bytes += code.len();
+                Ok(non_null.as_ptr() as *const u8)
+            }
+        }
+
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = page_size;
             Err("JIT executable allocator unsupported on this target".into())
@@ -311,7 +433,17 @@ fn os_page_size() -> usize {
         let p = unsafe { sysconf(SC_PAGESIZE) };
         if p > 0 { p as usize } else { 16_384 }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // SAFETY: `GetSystemInfo` populates `SystemInfo` with OS page size.
+        let p = unsafe {
+            let mut info: SystemInfo = core::mem::zeroed();
+            GetSystemInfo(&raw mut info);
+            info.dw_page_size as usize
+        };
+        if p > 0 { p } else { 4096 }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         4096
     }
@@ -388,7 +520,40 @@ pub fn allocate_executable(code: &[u8]) -> Result<JitCodeRegion, String> {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // SAFETY: Allocates RW pages with `VirtualAlloc`, copies code, transitions strictly to
+        // `PAGE_EXECUTE_READ` via `VirtualProtect`, flushes I-cache, and frees via `VirtualFree` on error.
+        unsafe {
+            let mem = VirtualAlloc(
+                core::ptr::null_mut(),
+                map_len,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            );
+            let Some(non_null) = NonNull::new(mem as *mut u8) else {
+                return Err(format!("VirtualAlloc(RW, {map_len}) failed"));
+            };
+            core::ptr::copy_nonoverlapping(code.as_ptr(), non_null.as_ptr(), code.len());
+            let mut old_protect: u32 = 0;
+            if VirtualProtect(mem, map_len, PAGE_EXECUTE_READ, &raw mut old_protect) == 0 {
+                let _ = VirtualFree(mem, 0, MEM_RELEASE);
+                return Err("VirtualProtect(RX) failed".into());
+            }
+            let _ = FlushInstructionCache(
+                GetCurrentProcess(),
+                non_null.as_ptr() as *const c_void,
+                code.len(),
+            );
+            Ok(JitCodeRegion {
+                ptr: non_null,
+                map_len,
+                code_len: code.len(),
+            })
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = map_len;
         Err("JIT executable allocator unsupported on this target".into())
@@ -426,7 +591,7 @@ mod tests {
         assert_eq!(slab.chunk_count(), 0);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn jit_code_slab_alignment_chunk_growth_and_clear_unmaps() {
         let mut slab = JitCodeSlab::new();
@@ -443,6 +608,7 @@ mod tests {
             let page_size = os_page_size();
             assert_eq!((p1 as usize) % page_size, 0);
             assert_eq!((p2 as usize) % page_size, 0);
+            assert!((p2 as usize).abs_diff(p1 as usize) >= page_size);
         }
 
         // Exceed a single 256 KiB slab chunk so multiple OS chunks are mapped.
@@ -457,6 +623,31 @@ mod tests {
         assert_eq!(slab.total_mapped_bytes(), 0);
         assert_eq!(slab.total_used_bytes(), 0);
         assert_eq!(slab.chunk_count(), 0);
+    }
+
+    #[cfg(all(any(windows, all(unix, not(target_os = "macos"))), target_arch = "x86_64"))]
+    #[test]
+    fn x86_64_ret_region_and_slab_execute_and_unmap_cleanly() {
+        let ret_insn = [0xc3u8];
+        let region = allocate_executable(&ret_insn).expect("x86_64 JIT page allocation failed");
+        // SAFETY: `region` holds a valid 1-byte x86_64 `ret` instruction sealed `RX`.
+        let region_fn: extern "C" fn() = unsafe { core::mem::transmute(region.as_ptr()) };
+        region_fn();
+        drop(region);
+
+        let mut slab = JitCodeSlab::new();
+        let p1 = slab.allocate(&ret_insn).expect("x86_64 slab alloc 1");
+        let p2 = slab.allocate(&ret_insn).expect("x86_64 slab alloc 2");
+        assert_ne!(p1, p2);
+        // SAFETY: `p1` and `p2` are separate page-sealed RX x86_64 `ret` stubs.
+        unsafe {
+            let f1: extern "C" fn() = core::mem::transmute(p1);
+            let f2: extern "C" fn() = core::mem::transmute(p2);
+            f1();
+            f2();
+        }
+        slab.clear();
+        assert_eq!(slab.total_mapped_bytes(), 0);
     }
 
     #[cfg(all(unix, target_arch = "aarch64"))]

@@ -252,7 +252,7 @@ impl IsolateContext {
             );
             return ptr;
         }
-        {
+        let next_idx = {
             let req_end = key
                 .checked_add(size)
                 .expect("isolate_vm: static address overflow");
@@ -276,7 +276,8 @@ impl IsolateContext {
                     next.static_start, next.static_end
                 );
             }
-        }
+            next_idx
+        };
         let layout = Layout::from_size_align(size, align.max(1))
             .expect("invalid VmGlobal layout for isolate allocation");
         // SAFETY: `layout.size() > 0` and `layout.align()` is valid and power-of-two.
@@ -293,12 +294,14 @@ impl IsolateContext {
             ptr: non_null,
             layout,
         });
-        self.intervals.push(IntervalEntry {
-            static_start: key,
-            static_end: key.saturating_add(size),
-            isolate_start: non_null.as_ptr() as usize,
-        });
-        self.intervals_sorted = false;
+        self.intervals.insert(
+            next_idx,
+            IntervalEntry {
+                static_start: key,
+                static_end: key.saturating_add(size),
+                isolate_start: non_null.as_ptr() as usize,
+            },
+        );
         self.reverse_intervals.push(ReverseIntervalEntry {
             isolate_start: non_null.as_ptr() as usize,
             isolate_end: (non_null.as_ptr() as usize).saturating_add(size),

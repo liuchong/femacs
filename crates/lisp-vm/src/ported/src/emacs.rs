@@ -2698,6 +2698,7 @@ pub(crate) unsafe fn teardown_isolate_emacs_strings ()
         xfree (tty as *mut c_void);
       }
     *dev_tty.as_mut_ptr () = std::ptr::null_mut ();
+    *initial_argv0.as_mut_ptr () = std::ptr::null_mut ();
   }
 }
 
