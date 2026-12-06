@@ -64,6 +64,8 @@ pub struct IsolateContext {
     pub(crate) nonlocal: crate::nonlocal::IsolateNonLocalState,
     pub(crate) vm_state: crate::state::IsolateVmState,
     pub(crate) host_flags: crate::host_runtime::IsolateHostFlags,
+    pub(crate) gc: Box<crate::gc_engine::IsolateGcState>,
+    pub(crate) jit: Box<crate::jit::IsolateJitState>,
 }
 
 // SAFETY: Every allocation in `owned_allocs` and every slot pointer belongs exclusively to
@@ -122,6 +124,8 @@ impl IsolateContext {
             nonlocal: crate::nonlocal::IsolateNonLocalState::default(),
             vm_state: crate::state::IsolateVmState::default(),
             host_flags: crate::host_runtime::IsolateHostFlags::default(),
+            gc: Box::new(crate::gc_engine::IsolateGcState::new()),
+            jit: Box::new(crate::jit::IsolateJitState::new()),
         })
     }
 
@@ -440,6 +444,12 @@ impl Default for IsolateContext {
 
 impl Drop for IsolateContext {
     fn drop(&mut self) {
+        self.jit.teardown();
+        // SAFETY: Idempotently releases isolate-owned nursery arena before clearing `CURRENT_ISOLATE`
+        // and freeing VM global allocations.
+        unsafe {
+            crate::gc_engine::teardown_isolate_gc(&mut self.gc);
+        }
         let self_ptr = self as *mut IsolateContext;
         CURRENT_ISOLATE.with(|cell| {
             if cell.get() == self_ptr {
@@ -453,12 +463,38 @@ impl Drop for IsolateContext {
                 dealloc(alloc_rec.ptr.as_ptr(), alloc_rec.layout);
             }
         }
+        #[cfg(target_os = "macos")]
+        crate::gc_engine::release_os_malloc_pressure();
     }
 }
 
 #[inline(always)]
 pub(crate) fn current_isolate_ptr() -> *mut IsolateContext {
     CURRENT_ISOLATE.with(|cell| cell.get())
+}
+
+#[inline(always)]
+pub(crate) unsafe fn current_isolate_gc_ptr() -> Option<*mut crate::gc_engine::IsolateGcState> {
+    let ctx = current_isolate_ptr();
+    if ctx.is_null() {
+        None
+    } else {
+        // SAFETY: `ctx` points to this thread's active `IsolateContext`; callers keep borrows short
+        // and never hold `&mut IsolateGcState` across re-entrant Lisp/JIT/GC callbacks.
+        Some(unsafe { &raw mut *(*ctx).gc })
+    }
+}
+
+#[inline(always)]
+pub(crate) unsafe fn current_isolate_jit_ptr() -> Option<*mut crate::jit::IsolateJitState> {
+    let ctx = current_isolate_ptr();
+    if ctx.is_null() {
+        None
+    } else {
+        // SAFETY: `ctx` points to this thread's active `IsolateContext`; callers keep borrows short
+        // and never hold `&mut IsolateJitState` across re-entrant Lisp/JIT/GC callbacks.
+        Some(unsafe { &raw mut *(*ctx).jit })
+    }
 }
 
 #[inline(always)]

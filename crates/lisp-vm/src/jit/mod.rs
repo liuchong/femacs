@@ -12,42 +12,45 @@ pub mod mem;
 #[cfg(feature = "cranelift_jit")]
 pub mod runtime;
 
-use core::ffi::{c_char, c_void};
+use core::ffi::c_void;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::common::*;
 
-#[cfg(not(feature = "cranelift_jit"))]
-pub static FUNCTION_DEF_EPOCH: AtomicU64 = AtomicU64::new(1);
-
-#[cfg(not(feature = "cranelift_jit"))]
-#[inline(always)]
-pub fn bump_function_def_epoch() {
-    FUNCTION_DEF_EPOCH.fetch_add(1, Ordering::Release);
-}
-
-#[cfg(not(feature = "cranelift_jit"))]
-#[inline(always)]
-pub fn current_function_def_epoch() -> u64 {
-    FUNCTION_DEF_EPOCH.load(Ordering::Acquire)
-}
-
 #[cfg(feature = "cranelift_jit")]
-pub use runtime::{JitEntryFn, bump_function_def_epoch, current_function_def_epoch};
+pub use runtime::JitEntryFn;
 
-static JIT_ENABLED: AtomicBool = AtomicBool::new(true);
-static JIT_THRESHOLD_OVERRIDE: AtomicU64 = AtomicU64::new(0);
-static JIT_HITS: AtomicU64 = AtomicU64::new(0);
-static JIT_COMPILES: AtomicU64 = AtomicU64::new(0);
-static JIT_BAILOUTS: AtomicU64 = AtomicU64::new(0);
+/// Monotonic slot in [`IsolateJitState`] entry table for bytecode call-site inline caching.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BytecodeCallIcEntry {
+    pub pc: usize,
+    pub sym: usize,
+    pub epoch: u64,
+    pub target: usize,
+    pub template: isize,
+    pub kind: u8,
+}
+
+impl BytecodeCallIcEntry {
+    pub(crate) const EMPTY: Self = Self {
+        pc: 0,
+        sym: 0,
+        epoch: 0,
+        target: 0,
+        template: 0,
+        kind: 0,
+    };
+}
+
+// Background AOT worker threads (`worker_pool.rs`) compile off-isolate and record totals atomically.
 static JIT_AOT_UNITS: AtomicU64 = AtomicU64::new(0);
 static JIT_AOT_BYTES: AtomicU64 = AtomicU64::new(0);
-static JIT_COMPILE_NS: AtomicU64 = AtomicU64::new(0);
+static JIT_AOT_COMPILE_NS: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
-pub fn is_jit_enabled() -> bool {
+fn env_jit_enabled() -> bool {
     #[cfg(not(feature = "cranelift_jit"))]
     {
         false
@@ -55,20 +58,15 @@ pub fn is_jit_enabled() -> bool {
     #[cfg(feature = "cranelift_jit")]
     {
         static ENV_INIT: OnceLock<bool> = OnceLock::new();
-        let env_ok = *ENV_INIT.get_or_init(|| match std::env::var("FEMACS_JIT") {
+        *ENV_INIT.get_or_init(|| match std::env::var("FEMACS_JIT") {
             Ok(val) if val == "0" || val.eq_ignore_ascii_case("false") => false,
             _ => true,
-        });
-        env_ok && JIT_ENABLED.load(Ordering::Relaxed)
+        })
     }
 }
 
 #[inline]
-fn hot_threshold() -> u64 {
-    let ovr = JIT_THRESHOLD_OVERRIDE.load(Ordering::Relaxed);
-    if ovr > 0 {
-        return ovr;
-    }
+fn env_hot_threshold() -> u64 {
     static ENV_THRESH: OnceLock<u64> = OnceLock::new();
     *ENV_THRESH.get_or_init(|| {
         std::env::var("FEMACS_JIT_THRESHOLD")
@@ -88,21 +86,205 @@ struct JitCacheKey {
     code_hash: u64,
 }
 
-#[cfg(feature = "cranelift_jit")]
-#[derive(Default)]
-struct JitCache {
+/// Per-isolate JIT state: isolated epoch, inline caches, dispatch tables, counters, and W^X slab.
+pub(crate) struct IsolateJitState {
+    pub(crate) function_def_epoch: u64,
+    pub(crate) enabled: bool,
+    pub(crate) threshold_override: u64,
+    pub(crate) hits: u64,
+    pub(crate) compiles: u64,
+    pub(crate) bailouts: u64,
+    pub(crate) compile_ns: u64,
+    pub(crate) bytecode_ics: Box<[BytecodeCallIcEntry; 1024]>,
+    #[cfg(feature = "cranelift_jit")]
+    pub(crate) slab: mem::JitCodeSlab,
+    #[cfg(feature = "cranelift_jit")]
     counts: HashMap<JitCacheKey, u64>,
-    compiled: HashMap<JitCacheKey, (Arc<mem::JitCodeRegion>, usize)>,
+    #[cfg(feature = "cranelift_jit")]
+    compiled: HashMap<JitCacheKey, (*const u8, usize)>,
+    #[cfg(feature = "cranelift_jit")]
     rejected: HashSet<JitCacheKey>,
 }
 
-#[cfg(feature = "cranelift_jit")]
-static JIT_CACHE: OnceLock<Mutex<JitCache>> = OnceLock::new();
+// SAFETY: All `JitCodeSlab` executable pointers and caches belong exclusively to this isolate;
+// an `IsolateContext` is entered on at most one OS thread at a time via `IsolateScopeGuard`.
+unsafe impl Send for IsolateJitState {}
 
-#[cfg(feature = "cranelift_jit")]
+impl Default for IsolateJitState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl IsolateJitState {
+    pub(crate) fn new() -> Self {
+        Self {
+            function_def_epoch: 1,
+            enabled: env_jit_enabled(),
+            threshold_override: 0,
+            hits: 0,
+            compiles: 0,
+            bailouts: 0,
+            compile_ns: 0,
+            bytecode_ics: Box::new([BytecodeCallIcEntry::EMPTY; 1024]),
+            #[cfg(feature = "cranelift_jit")]
+            slab: mem::JitCodeSlab::new(),
+            #[cfg(feature = "cranelift_jit")]
+            counts: HashMap::new(),
+            #[cfg(feature = "cranelift_jit")]
+            compiled: HashMap::new(),
+            #[cfg(feature = "cranelift_jit")]
+            rejected: HashSet::new(),
+        }
+    }
+
+    /// Idempotently tear down compiled caches, ICs, and mapped executable W^X slabs.
+    pub(crate) fn teardown(&mut self) {
+        self.bytecode_ics.fill(BytecodeCallIcEntry::EMPTY);
+        self.function_def_epoch = self.function_def_epoch.saturating_add(1);
+        #[cfg(feature = "cranelift_jit")]
+        {
+            self.counts.clear();
+            self.compiled.clear();
+            self.rejected.clear();
+            self.slab.clear();
+        }
+    }
+}
+
+impl Drop for IsolateJitState {
+    fn drop(&mut self) {
+        self.teardown();
+    }
+}
+
+#[cfg(feature = "isolate_vm")]
+#[inline(always)]
+pub(crate) unsafe fn current_jit_ptr() -> *mut IsolateJitState {
+    // SAFETY: Fast path reads active `IsolateContext.jit`; falls back to TLS box when unit tests
+    // invoke helpers without an active `IsolateScopeGuard`.
+    if let Some(ptr) = unsafe { crate::sys::isolate::current_isolate_jit_ptr() } {
+        return ptr;
+    }
+    std::thread_local! {
+        static FALLBACK_JIT: core::cell::UnsafeCell<Option<Box<IsolateJitState>>> =
+            const { core::cell::UnsafeCell::new(None) };
+    }
+    FALLBACK_JIT.with(|cell| unsafe {
+        let opt = &mut *cell.get();
+        let boxed = opt.get_or_insert_with(|| Box::new(IsolateJitState::new()));
+        &raw mut **boxed
+    })
+}
+
+#[cfg(not(feature = "isolate_vm"))]
+#[inline(always)]
+pub(crate) unsafe fn current_jit_ptr() -> *mut IsolateJitState {
+    struct VmJitCell(core::cell::UnsafeCell<IsolateJitState>);
+    // SAFETY: Non-`isolate_vm` editor builds share one heap/JIT state across Lisp threads under
+    // the VM global lock.
+    unsafe impl Sync for VmJitCell {}
+    static GLOBAL_JIT: OnceLock<VmJitCell> = OnceLock::new();
+    GLOBAL_JIT
+        .get_or_init(|| VmJitCell(core::cell::UnsafeCell::new(IsolateJitState::new())))
+        .0
+        .get()
+}
+
+/// Idempotently tear down the active isolate's JIT code slabs and inline caches.
+pub(crate) unsafe fn teardown_current_isolate_jit() {
+    // SAFETY: Caller is tearing down the current isolate before pdump unmapping.
+    unsafe {
+        (*current_jit_ptr()).teardown();
+    }
+}
+
+/// Bump the active isolate's monotonic function definition epoch (`O(1)` IC invalidation).
+#[inline(always)]
+pub fn bump_function_def_epoch() {
+    // SAFETY: Mutates only the active isolate's (or VM's) epoch counter.
+    unsafe {
+        let ep = &raw mut (*current_jit_ptr()).function_def_epoch;
+        *ep = (*ep).wrapping_add(1);
+    }
+}
+
+/// Read the active isolate's current function definition epoch.
+#[inline(always)]
+pub fn current_function_def_epoch() -> u64 {
+    // SAFETY: Reads the active isolate's (or VM's) epoch counter without cross-isolate locking.
+    unsafe { (*current_jit_ptr()).function_def_epoch }
+}
+
+/// Return a stable pointer to the active isolate's `function_def_epoch` field.
+#[inline(always)]
+pub(crate) fn function_def_epoch_ptr() -> *const u64 {
+    // SAFETY: `IsolateJitState` lives on heap in `Box` (or static `OnceLock`), giving a stable field pointer.
+    unsafe { &raw const (*current_jit_ptr()).function_def_epoch }
+}
+
+/// Look up an entry in the active isolate's bytecode call-site inline cache.
+#[inline(always)]
+pub(crate) fn bytecode_call_ic_lookup(
+    pc: usize,
+    sym: usize,
+    epoch: u64,
+) -> Option<BytecodeCallIcEntry> {
+    let idx = (pc >> 2) & 1023;
+    // SAFETY: Short-scoped indexed read from the active isolate's IC table.
+    let entry = unsafe { (*current_jit_ptr()).bytecode_ics[idx] };
+    if entry.kind != 0 && entry.epoch == epoch && entry.pc == pc && entry.sym == sym {
+        Some(entry)
+    } else {
+        None
+    }
+}
+
+/// Store a resolved target into the active isolate's bytecode call-site inline cache.
+#[inline(always)]
+pub(crate) fn bytecode_call_ic_store(
+    pc: usize,
+    sym: usize,
+    epoch: u64,
+    kind: u8,
+    target: usize,
+    template: isize,
+) {
+    let idx = (pc >> 2) & 1023;
+    // SAFETY: Short-scoped indexed write into the active isolate's IC table (`idx < 1024`).
+    unsafe {
+        (*current_jit_ptr()).bytecode_ics[idx] = BytecodeCallIcEntry {
+            pc,
+            sym,
+            epoch,
+            target,
+            template,
+            kind,
+        };
+    }
+}
+
 #[inline]
-fn jit_cache() -> &'static Mutex<JitCache> {
-    JIT_CACHE.get_or_init(|| Mutex::new(JitCache::default()))
+pub fn is_jit_enabled() -> bool {
+    #[cfg(not(feature = "cranelift_jit"))]
+    {
+        false
+    }
+    #[cfg(feature = "cranelift_jit")]
+    {
+        // SAFETY: Short-scoped read of the active isolate's JIT enable flag.
+        env_jit_enabled() && unsafe { (*current_jit_ptr()).enabled }
+    }
+}
+
+#[inline]
+fn hot_threshold() -> u64 {
+    // SAFETY: Short-scoped read of the active isolate's threshold override.
+    let ovr = unsafe { (*current_jit_ptr()).threshold_override };
+    if ovr > 0 {
+        return ovr;
+    }
+    env_hot_threshold()
 }
 
 #[inline]
@@ -145,6 +327,7 @@ pub unsafe fn try_execute_closure(
             return None;
         }
         // SAFETY: Caller supplies a valid lexical closure `CLOSUREP(fun)` on active Lisp thread.
+        // Every mutable borrow of `IsolateJitState` ends before compiling or invoking machine code.
         unsafe {
             let bytestr = AREF(fun, CLOSURE_CODE as isize);
             let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
@@ -159,25 +342,48 @@ pub unsafe fn try_execute_closure(
                 code_hash: hash_bytes(code_slice, args_template),
             };
 
-            let compiled_entry = {
-                let mut cache = jit_cache().lock().expect("jit cache lock");
-                if let Some((region, _len)) = cache.compiled.get(&key) {
-                    Some(region.as_ptr())
-                } else if cache.rejected.contains(&key) {
-                    return None;
+            enum LookupAction {
+                Hit(*const u8),
+                NeedCompile,
+                Skip,
+            }
+
+            let thresh = hot_threshold();
+            let action = {
+                let jit = &mut *current_jit_ptr();
+                if let Some(&(ptr, _len)) = jit.compiled.get(&key) {
+                    jit.hits += 1;
+                    LookupAction::Hit(ptr)
+                } else if jit.rejected.contains(&key) {
+                    LookupAction::Skip
                 } else {
-                    let count = cache.counts.entry(key).or_insert(0);
+                    let count = jit.counts.entry(key).or_insert(0);
                     *count += 1;
-                    if *count < hot_threshold() {
-                        return None;
+                    if *count < thresh {
+                        LookupAction::Skip
+                    } else {
+                        LookupAction::NeedCompile
                     }
-                    drop(cache);
-                    compile_and_cache(key, code_slice, vector, max_args as usize, max_stack, sym_hint)
                 }
             };
 
-            let entry_ptr = compiled_entry?;
-            JIT_HITS.fetch_add(1, Ordering::Relaxed);
+            let entry_ptr = match action {
+                LookupAction::Hit(ptr) => ptr,
+                LookupAction::Skip => return None,
+                LookupAction::NeedCompile => {
+                    let ptr = compile_and_cache(
+                        key,
+                        code_slice,
+                        vector,
+                        max_args as usize,
+                        max_stack,
+                        sym_hint,
+                    )?;
+                    (*current_jit_ptr()).hits += 1;
+                    ptr
+                }
+            };
+
             let entry: JitEntryFn = core::mem::transmute(entry_ptr);
             Some(runtime::invoke_jit_entry(
                 entry,
@@ -201,7 +407,8 @@ unsafe fn compile_and_cache(
     sym_hint: Option<Lisp_Object>,
 ) -> Option<*const u8> {
     let t0 = std::time::Instant::now();
-    // SAFETY: `vector` is a live `Lisp_Vector` on the active Lisp thread.
+    // SAFETY: `vector` is a live `Lisp_Vector` on the active Lisp thread; no `IsolateJitState`
+    // borrow is active while compiling.
     let (const_len, constants_raw): (usize, Vec<u64>) = unsafe {
         let len = ASIZE(vector) as usize;
         let ptr = fam_base(core::ptr::addr_of_mut!((*XVECTOR(vector)).contents)) as *const u64;
@@ -216,33 +423,31 @@ unsafe fn compile_and_cache(
         sym_hint.map(|s| s as u64),
     );
     let elapsed_ns = t0.elapsed().as_nanos() as u64;
-    JIT_COMPILE_NS.fetch_add(elapsed_ns, Ordering::Relaxed);
+
+    let jit = unsafe { &mut *current_jit_ptr() };
+    jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
 
     let artifact = match res {
         Ok(art) => art,
         Err(_err) => {
-            JIT_BAILOUTS.fetch_add(1, Ordering::Relaxed);
-            let mut cache = jit_cache().lock().expect("jit cache lock");
-            cache.rejected.insert(key);
+            jit.bailouts += 1;
+            jit.rejected.insert(key);
             return None;
         }
     };
 
-    let region = match mem::allocate_executable(&artifact.code) {
-        Ok(reg) => Arc::new(reg),
+    let code_len = artifact.code.len();
+    let ptr = match jit.slab.allocate(&artifact.code) {
+        Ok(p) => p,
         Err(_err) => {
-            JIT_BAILOUTS.fetch_add(1, Ordering::Relaxed);
-            let mut cache = jit_cache().lock().expect("jit cache lock");
-            cache.rejected.insert(key);
+            jit.bailouts += 1;
+            jit.rejected.insert(key);
             return None;
         }
     };
 
-    let ptr = region.as_ptr();
-    let len = region.code_len();
-    JIT_COMPILES.fetch_add(1, Ordering::Relaxed);
-    let mut cache = jit_cache().lock().expect("jit cache lock");
-    cache.compiled.insert(key, (region, len));
+    jit.compiles += 1;
+    jit.compiled.insert(key, (ptr, code_len));
     Some(ptr)
 }
 
@@ -283,9 +488,9 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
                 code_hash: hash_bytes(code_slice, args_template),
             };
             {
-                let cache = jit_cache().lock().expect("jit cache lock");
-                if let Some((_reg, len)) = cache.compiled.get(&key) {
-                    return Ok(*len);
+                let jit = &*current_jit_ptr();
+                if let Some(&(_ptr, len)) = jit.compiled.get(&key) {
+                    return Ok(len);
                 }
             }
             let const_len = ASIZE(vector) as usize;
@@ -301,12 +506,13 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
                 max_stack,
                 sym_hint.map(|s| s as u64),
             )?;
+            let elapsed_ns = t0.elapsed().as_nanos() as u64;
             let code_size = artifact.code.len();
-            let region = Arc::new(mem::allocate_executable(&artifact.code)?);
-            JIT_COMPILE_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-            JIT_COMPILES.fetch_add(1, Ordering::Relaxed);
-            let mut cache = jit_cache().lock().expect("jit cache lock");
-            cache.compiled.insert(key, (region, code_size));
+            let jit = &mut *current_jit_ptr();
+            jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
+            let exec_ptr = jit.slab.allocate(&artifact.code)?;
+            jit.compiles += 1;
+            jit.compiled.insert(key, (exec_ptr, code_size));
             Ok(code_size)
         }
     }
@@ -402,7 +608,7 @@ pub unsafe fn extract_aot_inputs(
 pub fn record_aot_stats(bytes_len: usize, compile_ns: u64) {
     JIT_AOT_UNITS.fetch_add(1, Ordering::Relaxed);
     JIT_AOT_BYTES.fetch_add(bytes_len as u64, Ordering::Relaxed);
-    JIT_COMPILE_NS.fetch_add(compile_ns, Ordering::Relaxed);
+    JIT_AOT_COMPILE_NS.fetch_add(compile_ns, Ordering::Relaxed);
 }
 
 unsafe fn resolve_fn_arg(arg: Lisp_Object) -> (Lisp_Object, Option<Lisp_Object>, String) {
@@ -434,37 +640,46 @@ DEFUN!(
     doc: "Return pure-Rust Cranelift JIT and Tier-2 AOT runtime statistics.",
     (),
     {
-        let cached = {
+        let (cached, compiles, hits, bailouts, compile_ns, enabled, thresh) = {
+            // SAFETY: Short-scoped snapshot copy before calling Lisp object allocators.
+            let jit = unsafe { &*current_jit_ptr() };
             #[cfg(feature = "cranelift_jit")]
-            {
-                jit_cache().lock().expect("jit cache lock").compiled.len() as intmax_t
-            }
+            let cached = jit.compiled.len() as intmax_t;
             #[cfg(not(feature = "cranelift_jit"))]
-            {
-                0
-            }
+            let cached = 0 as intmax_t;
+            let enabled = is_jit_enabled();
+            let thresh = hot_threshold();
+            (
+                cached,
+                jit.compiles,
+                jit.hits,
+                jit.bailouts,
+                jit.compile_ns.saturating_add(JIT_AOT_COMPILE_NS.load(Ordering::Relaxed)),
+                enabled,
+                thresh,
+            )
         };
         let mut items = [
             intern_c_string(c":backend".as_ptr()),
             build_utf8_str("cranelift-0.128"),
             intern_c_string(c":enabled".as_ptr()),
-            if is_jit_enabled() { Qt() } else { Qnil() },
+            if enabled { Qt() } else { Qnil() },
             intern_c_string(c":threshold".as_ptr()),
-            make_int(hot_threshold() as intmax_t),
+            make_int(thresh as intmax_t),
             intern_c_string(c":cached".as_ptr()),
             make_int(cached),
             intern_c_string(c":compiles".as_ptr()),
-            make_int(JIT_COMPILES.load(Ordering::Relaxed) as intmax_t),
+            make_int(compiles as intmax_t),
             intern_c_string(c":hits".as_ptr()),
-            make_int(JIT_HITS.load(Ordering::Relaxed) as intmax_t),
+            make_int(hits as intmax_t),
             intern_c_string(c":bailouts".as_ptr()),
-            make_int(JIT_BAILOUTS.load(Ordering::Relaxed) as intmax_t),
+            make_int(bailouts as intmax_t),
             intern_c_string(c":aot-units".as_ptr()),
             make_int(JIT_AOT_UNITS.load(Ordering::Relaxed) as intmax_t),
             intern_c_string(c":aot-bytes".as_ptr()),
             make_int(JIT_AOT_BYTES.load(Ordering::Relaxed) as intmax_t),
             intern_c_string(c":compile-us".as_ptr()),
-            make_int((JIT_COMPILE_NS.load(Ordering::Relaxed) / 1000) as intmax_t),
+            make_int((compile_ns / 1000) as intmax_t),
         ];
         crate::common::Flist(items.len() as ptrdiff_t, items.as_mut_ptr())
     }
@@ -480,7 +695,13 @@ DEFUN!(
     doc: "Enable or disable Cranelift Tier-1 JIT execution and return previous state.",
     (enabled: Lisp_Object),
     {
-        let prev = JIT_ENABLED.swap(!NILP(enabled), Ordering::SeqCst);
+        // SAFETY: Short-scoped mutation of active isolate's JIT enable flag.
+        let prev = unsafe {
+            let jit = &mut *current_jit_ptr();
+            let prev = jit.enabled;
+            jit.enabled = !NILP(enabled);
+            prev
+        };
         if prev { Qt() } else { Qnil() }
     }
 );
@@ -551,14 +772,18 @@ DEFUN!(
     doc: "Reset Cranelift JIT compile counters and bailout table.",
     (),
     {
-        #[cfg(feature = "cranelift_jit")]
-        {
-            let mut cache = jit_cache().lock().expect("jit cache lock");
-            cache.counts.clear();
-            cache.rejected.clear();
+        // SAFETY: Resets active isolate's JIT profiling counters and bailout table while keeping
+        // live compiled slabs intact until teardown.
+        unsafe {
+            let jit = &mut *current_jit_ptr();
+            #[cfg(feature = "cranelift_jit")]
+            {
+                jit.counts.clear();
+                jit.rejected.clear();
+            }
+            jit.hits = 0;
+            jit.bailouts = 0;
         }
-        JIT_HITS.store(0, Ordering::Relaxed);
-        JIT_BAILOUTS.store(0, Ordering::Relaxed);
         Qnil()
     }
 );
@@ -571,4 +796,63 @@ pub unsafe extern "C-unwind" fn syms_of_jit() {
     defsubr_global(&Sfemacs_jit_compile);
     defsubr_global(&Sfemacs_jit_compile_aot);
     defsubr_global(&Sfemacs_jit_clear_cache);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "isolate_vm")]
+    #[test]
+    fn dual_isolate_same_thread_epoch_and_ic_isolation() {
+        let mut ctx_a = crate::sys::isolate::IsolateContext::new();
+        let mut ctx_b = crate::sys::isolate::IsolateContext::new();
+
+        {
+            // SAFETY: `ctx_a` is uniquely owned and pinned for the guard's lifetime.
+            let _guard_a =
+                unsafe { crate::sys::isolate::IsolateScopeGuard::enter(&raw mut *ctx_a) };
+            assert_eq!(current_function_def_epoch(), 1);
+            bump_function_def_epoch();
+            assert_eq!(current_function_def_epoch(), 2);
+            bytecode_call_ic_store(0x100, 0x200, 2, 1, 0x300, 1);
+            assert_eq!(
+                bytecode_call_ic_lookup(0x100, 0x200, 2).map(|e| e.target),
+                Some(0x300)
+            );
+        }
+
+        {
+            // SAFETY: `ctx_b` is uniquely owned and pinned for the guard's lifetime.
+            let _guard_b =
+                unsafe { crate::sys::isolate::IsolateScopeGuard::enter(&raw mut *ctx_b) };
+            assert_eq!(current_function_def_epoch(), 1);
+            assert!(bytecode_call_ic_lookup(0x100, 0x200, 1).is_none());
+            bump_function_def_epoch();
+            bump_function_def_epoch();
+            assert_eq!(current_function_def_epoch(), 3);
+            bytecode_call_ic_store(0x100, 0x200, 3, 1, 0x400, 2);
+            assert_eq!(
+                bytecode_call_ic_lookup(0x100, 0x200, 3).map(|e| e.target),
+                Some(0x400)
+            );
+        }
+
+        {
+            // SAFETY: Re-entering `ctx_a` on the same thread preserves its epoch and IC state.
+            let _guard_a =
+                unsafe { crate::sys::isolate::IsolateScopeGuard::enter(&raw mut *ctx_a) };
+            assert_eq!(current_function_def_epoch(), 2);
+            assert_eq!(
+                bytecode_call_ic_lookup(0x100, 0x200, 2).map(|e| (e.target, e.template)),
+                Some((0x300, 1))
+            );
+            // SAFETY: Single-owner teardown is safe and must remain idempotent across repeat calls.
+            unsafe {
+                teardown_current_isolate_jit();
+                teardown_current_isolate_jit();
+            }
+            assert!(bytecode_call_ic_lookup(0x100, 0x200, 2).is_none());
+        }
+    }
 }

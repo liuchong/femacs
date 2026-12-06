@@ -9944,11 +9944,115 @@ unsafe fn free_mem_tree_nodes (node: *mut mem_node, sentinel: *mut mem_node)
 }
 
 #[cfg (feature = "isolate_vm")]
+pub(crate) unsafe fn teardown_cleanup_vector (vector: *mut Lisp_Vector)
+{
+  // SAFETY: Isolate teardown runs single-owner after all Lisp execution has halted; frees
+  // off-heap storage owned by live vectorlike objects without triggering GC assertions.
+  unsafe {
+    let hdr = (*vector).header.size & !ARRAY_MARK_FLAG;
+    if (hdr & PSEUDOVECTOR_FLAG) == 0 {
+      return;
+    }
+    match PSEUDOVECTOR_TYPE (vector) {
+      pvec_type::PVEC_HASH_TABLE => {
+        let h = PSEUDOVEC_STRUCT! (vector, Lisp_Hash_Table);
+        if (*h).table_size > 0 {
+          if (*h).index_bits > 0
+            && !(*h).index.is_null ()
+            && !pdumper_object_p ((*h).index as *const c_void)
+          {
+            xfree ((*h).index as *mut c_void);
+          }
+          if !(*h).key_and_value.is_null () && !pdumper_object_p ((*h).key_and_value as *const c_void) {
+            xfree ((*h).key_and_value as *mut c_void);
+          }
+          if !(*h).next.is_null () && !pdumper_object_p ((*h).next as *const c_void) {
+            xfree ((*h).next as *mut c_void);
+          }
+          if !(*h).hash.is_null () && !pdumper_object_p ((*h).hash as *const c_void) {
+            xfree ((*h).hash as *mut c_void);
+          }
+          (*h).index = std::ptr::null_mut ();
+          (*h).key_and_value = std::ptr::null_mut ();
+          (*h).next = std::ptr::null_mut ();
+          (*h).hash = std::ptr::null_mut ();
+          (*h).index_bits = 0;
+          (*h).table_size = 0;
+        }
+      }
+      pvec_type::PVEC_OBARRAY => {
+        let o = PSEUDOVEC_STRUCT! (vector, Lisp_Obarray);
+        if !(*o).buckets.is_null () && !pdumper_object_p ((*o).buckets as *const c_void) {
+          xfree ((*o).buckets as *mut c_void);
+          (*o).buckets = std::ptr::null_mut ();
+        }
+      }
+      pvec_type::PVEC_BIGNUM => {
+        mpz_clear ((*(PSEUDOVEC_STRUCT! (vector, Lisp_Bignum))).value.as_mut_ptr ());
+      }
+      pvec_type::PVEC_OVERLAY => {
+        let ol = PSEUDOVEC_STRUCT! (vector, Lisp_Overlay);
+        if !(*ol).interval.is_null () && !pdumper_object_p ((*ol).interval as *const c_void) {
+          xfree ((*ol).interval as *mut c_void);
+          (*ol).interval = std::ptr::null_mut ();
+        }
+      }
+      pvec_type::PVEC_BUFFER => {
+        let b = PSEUDOVEC_STRUCT! (vector, buffer);
+        if (*b).text == std::ptr::addr_of_mut! ((*b).own_text) {
+          crate::rope::drop_buffer_rope ((*b).text);
+          let beg = (*b).own_text.beg;
+          if !beg.is_null () && !pdumper_object_p (beg as *const c_void) {
+            xfree (beg as *mut c_void);
+          }
+          (*b).own_text.beg = std::ptr::null_mut ();
+        }
+      }
+      pvec_type::PVEC_USER_PTR => {
+        let uptr = PSEUDOVEC_STRUCT! (vector, Lisp_User_Ptr);
+        if (*uptr).finalizer.is_some () {
+          ((*uptr).finalizer.unwrap ()) ((*uptr).p);
+        }
+      }
+      pvec_type::PVEC_TS_PARSER => {
+        #[cfg (feature = "have_tree_sitter")]
+        {
+          treesit_delete_parser (PSEUDOVEC_STRUCT! (vector, Lisp_TS_Parser));
+        }
+      }
+      pvec_type::PVEC_TS_COMPILED_QUERY => {
+        #[cfg (feature = "have_tree_sitter")]
+        {
+          treesit_delete_query (PSEUDOVEC_STRUCT! (vector, Lisp_TS_Query));
+        }
+      }
+      pvec_type::PVEC_MODULE_FUNCTION => {
+        #[cfg (feature = "have_modules")]
+        {
+          let function = vector as *mut Lisp_Module_Function;
+          module_finalize_function (function as *const c_void);
+        }
+      }
+      _ => {}
+    }
+  }
+}
+
+#[cfg (feature = "isolate_vm")]
 pub(crate) fn teardown_isolate_heap ()
 {
   // SAFETY: Runs during single-owner isolate shutdown with no live Lisp execution or GC borrows;
   // releases per-isolate heap blocks, strings, vectors, symbols, thread stacks, and RB nodes.
   unsafe {
+    crate::pdumper::teardown_isolate_pdumper_hashes ();
+    crate::frame::teardown_isolate_frame_glyphs ();
+    crate::terminal::teardown_isolate_terminals ();
+    crate::eval::teardown_isolate_handlers ();
+    crate::search::teardown_isolate_search ();
+    crate::lread::teardown_isolate_lread ();
+
+    let saved_sym_lim = *symbol_block_index.as_ptr ();
+
     // Clear free-lists first.
     *cons_free_list.as_mut_ptr () = std::ptr::null_mut ();
     *cons_block_index.as_mut_ptr () = CONS_BLOCK_SIZE as c_int;
@@ -9982,11 +10086,35 @@ pub(crate) fn teardown_isolate_heap ()
       fb = next;
     }
 
-    // 2. Symbol & interval block lists (`lisp_malloc`).
+    // 2. Symbol (`blv` + `symbol_block`) & interval block lists (`lisp_malloc`).
+    for sym in (*lispsym.as_mut_ptr ()).iter_mut () {
+      if (((*sym).u.s.bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT) == SYMBOL_LOCALIZED {
+        let blv = SYMBOL_BLV (sym);
+        if !blv.is_null () && !pdumper_object_p (blv as *const c_void) {
+          xfree (blv);
+        }
+        (*sym).u.s.bits = ((*sym).u.s.bits & !SYMBOL_REDIRECT_MASK)
+          | ((SYMBOL_PLAINVAL << SYMBOL_REDIRECT_SHIFT) & SYMBOL_REDIRECT_MASK);
+      }
+    }
     let mut sb = *symbol_block.as_ptr ();
     *symbol_block.as_mut_ptr () = std::ptr::null_mut ();
+    let mut sym_lim = saved_sym_lim.clamp (0, SYMBOL_BLOCK_SIZE as c_int);
     while !sb.is_null () {
       let next = (*sb).next;
+      let syms = std::ptr::addr_of_mut! ((*sb).symbols) as *mut Lisp_Symbol;
+      for i in 0..sym_lim {
+        let sym = syms.offset (i as isize);
+        if (((*sym).u.s.bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT) == SYMBOL_LOCALIZED {
+          let blv = SYMBOL_BLV (sym);
+          if !blv.is_null () && !pdumper_object_p (blv as *const c_void) {
+            xfree (blv);
+          }
+          (*sym).u.s.bits = ((*sym).u.s.bits & !SYMBOL_REDIRECT_MASK)
+            | ((SYMBOL_PLAINVAL << SYMBOL_REDIRECT_SHIFT) & SYMBOL_REDIRECT_MASK);
+        }
+      }
+      sym_lim = SYMBOL_BLOCK_SIZE as c_int;
       lisp_free (sb as *mut c_void);
       sb = next;
     }
@@ -9999,12 +10127,34 @@ pub(crate) fn teardown_isolate_heap ()
       ib = next;
     }
 
-    // 3. Vector blocks (`xmalloc`) & large vectors (`lisp_malloc`).
+    // 3. Vector blocks (`xmalloc`) & large vectors (`lisp_malloc`), cleaning off-heap allocations first.
+    if OBARRAYP (*Vobarray.as_ptr ()) {
+      let oa = XOBARRAY (*Vobarray.as_ptr ());
+      if pdumper_object_p (oa as *const c_void)
+        && !(*oa).buckets.is_null ()
+        && !pdumper_object_p ((*oa).buckets as *const c_void)
+      {
+        xfree ((*oa).buckets as *mut c_void);
+        (*oa).buckets = std::ptr::null_mut ();
+      }
+    }
+
     let mut vb = *vector_blocks.as_ptr ();
     *vector_blocks.as_mut_ptr () = std::ptr::null_mut ();
     while !vb.is_null () {
       let next = (*vb).next;
       if !pdumper_object_p (vb as *const c_void) {
+        ASAN_UNPOISON_VECTOR_BLOCK! (vb);
+        let mut vec = std::ptr::addr_of_mut! ((*vb).data) as *mut Lisp_Vector;
+        while VECTOR_IN_BLOCK! (vec, vb) {
+          (*vec).header.size &= !ARRAY_MARK_FLAG;
+          teardown_cleanup_vector (vec);
+          let nbytes = vector_nbytes (vec);
+          if nbytes <= 0 {
+            break;
+          }
+          vec = ADVANCE (vec, nbytes);
+        }
         mem_delete (mem_find (std::ptr::addr_of_mut! ((*vb).data) as *mut c_void));
         xfree (vb as *mut c_void);
       }
@@ -10015,6 +10165,9 @@ pub(crate) fn teardown_isolate_heap ()
     *large_vectors.as_mut_ptr () = std::ptr::null_mut ();
     while !lv.is_null () {
       let next = (*lv).next;
+      let vec = large_vector_vec (lv);
+      (*vec).header.size &= !ARRAY_MARK_FLAG;
+      teardown_cleanup_vector (vec);
       lisp_free (lv as *mut c_void);
       lv = next;
     }
@@ -10045,7 +10198,7 @@ pub(crate) fn teardown_isolate_heap ()
       lsb = next;
     }
 
-    // 5. Spare memory (`[0]=malloc`, `[1..=4]=lisp_align_malloc`, `[5..=6]=lisp_malloc`) & stack copy.
+    // 5. Spare memory, stack copy, mark stack, and safe_alloca chains.
     let spares = spare_memory.as_mut_ptr ();
     for (idx, slot) in (*spares).iter_mut ().enumerate () {
       let ptr = *slot;
@@ -10065,6 +10218,41 @@ pub(crate) fn teardown_isolate_heap ()
       *stack_copy.as_mut_ptr () = std::ptr::null_mut ();
       *stack_copy_size.as_mut_ptr () = 0;
     }
+
+    let ms = mark_stk.as_mut_ptr ();
+    if !(*ms).stack.is_null () {
+      xfree ((*ms).stack as *mut c_void);
+      (*ms).stack = std::ptr::null_mut ();
+    }
+    (*ms).size = 0;
+    (*ms).sp = 0;
+
+    let mut sat = *sa_stack_top.as_ptr ();
+    *sa_stack_top.as_mut_ptr () = std::ptr::null_mut ();
+    while !sat.is_null () {
+      let next = (*sat).next;
+      if !(*sat).base.is_null () {
+        rpl_free ((*sat).base as *mut c_void);
+      }
+      xfree (sat as *mut c_void);
+      sat = next;
+    }
+    let mut saf = *sa_stack_free.as_ptr ();
+    *sa_stack_free.as_mut_ptr () = std::ptr::null_mut ();
+    while !saf.is_null () {
+      let next = (*saf).next_free;
+      if !(*saf).base.is_null () {
+        rpl_free ((*saf).base as *mut c_void);
+      }
+      xfree (saf as *mut c_void);
+      saf = next;
+    }
+    *sa_stack_count.as_mut_ptr () = 0;
+    *sa_stack_dirty_free.as_mut_ptr () = 0;
+    *sa_frame_depth.as_mut_ptr () = 0;
+
+    crate::charset::teardown_isolate_charset ();
+    crate::emacs::teardown_isolate_emacs_strings ();
 
     // 5. Main/current thread specpdl & bytecode stack.
     let mut thr = *all_threads.as_ptr ();
@@ -10092,7 +10280,11 @@ pub(crate) fn teardown_isolate_heap ()
       thr = next;
     }
 
-    // 6. Remaining RB-tree metadata nodes if any.
+    // 6. Release per-isolate JIT slabs and nursery heap before deleting `mem_root` & pdump maps.
+    crate::jit::teardown_current_isolate_jit ();
+    crate::gc_engine::teardown_current_isolate_gc ();
+
+    // 7. Remaining RB-tree metadata nodes if any.
     let root = *mem_root.as_ptr ();
     *mem_root.as_mut_ptr () = MEM_NIL! ();
     free_mem_tree_nodes (root, MEM_NIL! ());

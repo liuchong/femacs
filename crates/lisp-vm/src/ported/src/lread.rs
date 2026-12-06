@@ -7329,3 +7329,19 @@ pub unsafe extern "C-unwind" fn syms_of_lread ()
 
   }
 }
+
+#[cfg (feature = "isolate_vm")]
+pub(crate) unsafe fn teardown_isolate_lread ()
+{
+  // SAFETY: Single-owner isolate shutdown after Lisp execution stops; frees the isolate's
+  // dynamic `read_stack` buffer.
+  unsafe {
+    let rs = rdstack.as_mut_ptr ();
+    if !(*rs).stack.is_null () && !pdumper_object_p ((*rs).stack as *const c_void) {
+      xfree ((*rs).stack as *mut c_void);
+    }
+    (*rs).stack = std::ptr::null_mut ();
+    (*rs).size = 0;
+    (*rs).sp = 0;
+  }
+}

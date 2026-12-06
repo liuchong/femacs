@@ -61,62 +61,14 @@ use crate::common::*;
 
 const _: () = ();
 
-#[derive(Clone, Copy)]
-struct BytecodeCallIcEntry {
-    pc: usize,
-    sym: usize,
-    epoch: u64,
-    target: usize,
-    template: isize,
-    kind: u8,
-}
-
-impl BytecodeCallIcEntry {
-    const EMPTY: Self = Self {
-        pc: 0,
-        sym: 0,
-        epoch: 0,
-        target: 0,
-        template: 0,
-        kind: 0,
-    };
-}
-
-std::thread_local! {
-    static BYTECODE_CALL_IC: core::cell::UnsafeCell<[BytecodeCallIcEntry; 1024]> =
-        const { core::cell::UnsafeCell::new([BytecodeCallIcEntry::EMPTY; 1024]) };
-}
-
 #[inline(always)]
-fn call_ic_lookup(pc: usize, sym: usize, epoch: u64) -> Option<BytecodeCallIcEntry> {
-    let idx = (pc >> 2) & 1023;
-    BYTECODE_CALL_IC.with(|cell| {
-        // SAFETY: Thread-local IC array accessed only on the owning thread with non-reentrant slot reads.
-        let entry = unsafe { (*cell.get())[idx] };
-        if entry.kind != 0 && entry.epoch == epoch && entry.pc == pc && entry.sym == sym {
-            Some(entry)
-        } else {
-            None
-        }
-    })
+fn call_ic_lookup(pc: usize, sym: usize, epoch: u64) -> Option<crate::jit::BytecodeCallIcEntry> {
+    crate::jit::bytecode_call_ic_lookup(pc, sym, epoch)
 }
 
 #[inline(always)]
 fn call_ic_store(pc: usize, sym: usize, epoch: u64, kind: u8, target: usize, template: isize) {
-    let idx = (pc >> 2) & 1023;
-    BYTECODE_CALL_IC.with(|cell| {
-        // SAFETY: Thread-local IC array accessed only on the owning thread with bounded index `< 1024`.
-        unsafe {
-            (*cell.get())[idx] = BytecodeCallIcEntry {
-                pc,
-                sym,
-                epoch,
-                target,
-                template,
-                kind,
-            };
-        }
-    });
+    crate::jit::bytecode_call_ic_store(pc, sym, epoch, kind, target, template)
 }
 // [U1] ../lib/include/stdio.rs imported via common
 // [U1] ../lib/include/string.rs imported via common

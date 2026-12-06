@@ -2672,6 +2672,35 @@ pub(crate) unsafe fn init_headless_vm_body (
   }
 }
 
+#[cfg (feature = "isolate_vm")]
+pub(crate) unsafe fn teardown_isolate_emacs_strings ()
+{
+  // SAFETY: Runs on single-owner isolate shutdown after Lisp execution stops; frees isolate-owned
+  // C strings allocated during `init_headless_vm_body` if not backed by pdumper memory.
+  unsafe {
+    let exe = *initial_emacs_executable.as_ptr ();
+    if !exe.is_null () && !pdumper_object_p (exe as *const c_void)
+      {
+        xfree (exe as *mut c_void);
+      }
+    *initial_emacs_executable.as_mut_ptr () = std::ptr::null_mut ();
+
+    let wd = *emacs_wd.as_ptr ();
+    if !wd.is_null () && !pdumper_object_p (wd as *const c_void)
+      {
+        crate::sys_common::rpl_free (wd as *mut c_void);
+      }
+    *emacs_wd.as_mut_ptr () = std::ptr::null ();
+
+    let tty = *dev_tty.as_ptr ();
+    if !tty.is_null () && !pdumper_object_p (tty as *const c_void)
+      {
+        xfree (tty as *mut c_void);
+      }
+    *dev_tty.as_mut_ptr () = std::ptr::null_mut ();
+  }
+}
+
 /* -----------------------------------------------------------------------------------------
    C 2639-2772.  The standard-option table.  C defines `struct standard_args` in this file,
    so the port declares it too, and its layout is pinned with clang-measured assertions:

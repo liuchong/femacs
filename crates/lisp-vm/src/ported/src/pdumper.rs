@@ -6557,6 +6557,31 @@ pub(crate) fn pre_register_pdumper_globals ()
 }
 
 #[cfg (feature = "isolate_vm")]
+pub(crate) unsafe fn teardown_isolate_pdumper_hashes ()
+{
+  // SAFETY: Single-owner isolate shutdown before `.pdmp` mapping is unmapped; frees heap arrays
+  // allocated by `hash_table_thaw` for pdumped hash tables without reading expired stack locals.
+  unsafe {
+    if !dump_loaded_p () {
+      return;
+    }
+    let start = (*dump_public.as_ptr ()).start;
+    let end = (*dump_public.as_ptr ()).end;
+    let hash_list_off = (*dump_private.as_ptr ()).header.hash_list;
+    if start != 0 && end > start && hash_list_off != 0 && (hash_list_off as uintptr_t) < (end - start) {
+      let hash_tables_vec = (start + hash_list_off as uintptr_t) as *mut Lisp_Vector;
+      let hash_tables = make_lisp_ptr (hash_tables_vec as *mut c_void, Lisp_Type::Lisp_Vectorlike);
+      for i in 0 .. ASIZE (hash_tables) {
+        let ht_obj = AREF (hash_tables, i);
+        if HASH_TABLE_P (ht_obj) {
+          crate::alloc::teardown_cleanup_vector (XVECTOR (ht_obj));
+        }
+      }
+    }
+  }
+}
+
+#[cfg (feature = "isolate_vm")]
 pub(crate) fn pdumper_release_isolate_mapping ()
 {
   // SAFETY: Releases per-isolate `.pdmp` virtual mapping, mark bitsets, and filename during teardown.

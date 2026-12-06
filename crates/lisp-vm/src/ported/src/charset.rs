@@ -2806,3 +2806,27 @@ pub(crate) fn pre_register_charset_globals ()
   crate::sys::isolate::pre_register_global (&iso_charset_table);
   crate::sys::isolate::pre_register_global (&Vcharset_non_preferred_head);
 }
+
+#[cfg (feature = "isolate_vm")]
+pub(crate) unsafe fn teardown_isolate_charset ()
+{
+  // SAFETY: Single-owner isolate shutdown after all Lisp execution has stopped; releases
+  // heap-allocated charset tables not backed by pdumper memory.
+  unsafe {
+    let ct = charset_table.as_mut_ptr ();
+    if !(*ct).start.is_null () && !pdumper_object_p ((*ct).start as *const c_void)
+      {
+        xfree ((*ct).start as *mut c_void);
+      }
+    (*ct).start = std::ptr::null_mut ();
+    (*ct).size = 0;
+    (*ct).used = 0;
+
+    let tw = *temp_charset_work.as_ptr ();
+    if !tw.is_null () && !pdumper_object_p (tw as *const c_void)
+      {
+        xfree (tw as *mut c_void);
+      }
+    *temp_charset_work.as_mut_ptr () = std::ptr::null_mut ();
+  }
+}

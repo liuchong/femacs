@@ -3769,3 +3769,25 @@ pub(crate) fn pre_register_search_globals ()
   crate::sys::isolate::pre_register_global (&searchbufs);
   crate::sys::isolate::pre_register_global (&searchbuf_head);
 }
+
+#[cfg (feature = "isolate_vm")]
+pub(crate) unsafe fn teardown_isolate_search ()
+{
+  // SAFETY: Single-owner isolate shutdown after Lisp execution stops; releases compiled regexp
+  // buffers owned by this isolate's `searchbufs` ring.
+  unsafe {
+    let mut cp = *searchbuf_head.as_ptr ();
+    *searchbuf_head.as_mut_ptr () = std::ptr::null_mut ();
+    let mut guard = 0usize;
+    while !cp.is_null () && guard < 1024 {
+      if !(*cp).buf.buffer.is_null () && !pdumper_object_p ((*cp).buf.buffer as *const c_void) {
+        xfree ((*cp).buf.buffer as *mut c_void);
+      }
+      (*cp).buf.buffer = std::ptr::null_mut ();
+      (*cp).buf.allocated = 0;
+      (*cp).buf.used = 0;
+      cp = (*cp).next;
+      guard += 1;
+    }
+  }
+}

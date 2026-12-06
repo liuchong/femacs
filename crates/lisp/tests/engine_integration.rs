@@ -9,7 +9,9 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Arc, Barrier};
 use std::thread;
+use std::time::Instant;
 
 use lisp::prelude::{BootstrapMode, ConcurrencyMode, Engine, EngineConfig, Error, Value};
 use lisp::rpc::{DEFAULT_MAX_FRAME_BYTES, serve_http_rpc};
@@ -37,6 +39,12 @@ fn spawn_child_case(case: &str, cache_dir: &Path) {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr),
         );
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for line in stdout.lines() {
+        if line.contains("[A0") {
+            println!("{line}");
+        }
     }
 }
 
@@ -512,6 +520,459 @@ fn case_engine_gil_mode_preserves_single_init() {
     );
 }
 
+#[cfg(target_os = "macos")]
+fn parse_vmmap_size_kib(tok: &str) -> Option<f64> {
+    if let Some(v) = tok.strip_suffix('G') {
+        v.parse::<f64>().ok().map(|n| n * 1024.0 * 1024.0)
+    } else if let Some(v) = tok.strip_suffix('M') {
+        v.parse::<f64>().ok().map(|n| n * 1024.0)
+    } else if let Some(v) = tok.strip_suffix('K') {
+        v.parse::<f64>().ok()
+    } else {
+        tok.parse::<f64>().ok().map(|n| n / 1024.0)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn current_macos_live_malloc_kib() -> Option<f64> {
+    let out = Command::new("vmmap")
+        .args(["-summary", &std::process::id().to_string()])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut in_zones = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("MALLOC ZONE") {
+            in_zones = true;
+            continue;
+        }
+        if in_zones && trimmed.starts_with("TOTAL") {
+            let cols: Vec<&str> = trimmed.split_whitespace().collect();
+            if cols.len() >= 10 {
+                return parse_vmmap_size_kib(cols[6]);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn assert_macos_mappings_reclaimed() {
+    let pid = std::process::id().to_string();
+    let summary_out = Command::new("vmmap")
+        .args(["-summary", &pid])
+        .output()
+        .expect("run vmmap -summary");
+    assert!(summary_out.status.success(), "vmmap -summary failed");
+    let summary_text = String::from_utf8_lossy(&summary_out.stdout);
+    let jit_lines: Vec<&str> = summary_text
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("JS JIT") || trimmed.starts_with("JIT ")
+        })
+        .collect();
+    assert!(
+        jit_lines.is_empty(),
+        "expected all MAP_JIT regions unmapped after isolate drops, found: {jit_lines:?}"
+    );
+
+    let full_out = Command::new("vmmap").arg(&pid).output().expect("run vmmap");
+    assert!(full_out.status.success(), "vmmap failed");
+    let full_text = String::from_utf8_lossy(&full_out.stdout);
+    let pdmp_lines: Vec<&str> = full_text
+        .lines()
+        .filter(|line| line.contains(".pdmp"))
+        .collect();
+    assert!(
+        pdmp_lines.is_empty(),
+        "expected all .pdmp mappings unmapped after isolate drops, found: {pdmp_lines:?}"
+    );
+
+    let live_malloc_kib = current_macos_live_malloc_kib().expect("read final live malloc KiB");
+    println!(
+        "[A03] post_drop_verify live_malloc_kib={live_malloc_kib:.1} pdmp_mappings=0 jit_regions=0"
+    );
+    assert!(
+        live_malloc_kib < 4096.0,
+        "expected post-drop live malloc < 4096 KiB, got {live_malloc_kib:.1} KiB"
+    );
+}
+
+fn current_rss_kib() -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let out = Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok()
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+fn eval_int(eng: &mut Engine, code: &str) -> i64 {
+    eng.eval(code)
+        .unwrap_or_else(|e| panic!("eval failed for `{code}`: {e:?}"))
+        .as_int()
+        .unwrap_or_else(|| panic!("expected int result for `{code}`"))
+}
+
+fn case_engine_nogil_8thread_gc_jit_isolation() {
+    // 1. Interleaved dual-isolate check on the SAME OS thread (per Codex Phase 1 review):
+    // verifies per-isolate JIT cache, bytecode IC, function_def_epoch, and GC stats stay isolated.
+    {
+        let mut eng_a = Engine::new().expect("init eng_a");
+        let mut eng_b = Engine::new().expect("init eng_b");
+        eng_a
+            .eval(
+                "(progn
+                   (defun iso-fn (x) (+ x 100))
+                   (byte-compile 'iso-fn)
+                   (defun iso-loop (n)
+                     (let ((i 0) (s 0))
+                       (while (< i n)
+                         (setq s (+ s (iso-fn i)) i (1+ i)))
+                       s))
+                   (byte-compile 'iso-loop))",
+            )
+            .expect("setup eng_a");
+        eng_b
+            .eval(
+                "(progn
+                   (defun iso-fn (x) (+ x 200))
+                   (byte-compile 'iso-fn)
+                   (defun iso-loop (n)
+                     (let ((i 0) (s 0))
+                       (while (< i n)
+                         (setq s (+ s (iso-fn i)) i (1+ i)))
+                       s))
+                   (byte-compile 'iso-loop))",
+            )
+            .expect("setup eng_b");
+
+        assert_eq!(eval_int(&mut eng_a, "(iso-loop 100)"), 4950 + 100 * 100);
+        assert_eq!(eval_int(&mut eng_b, "(iso-loop 100)"), 4950 + 100 * 200);
+
+        // Redefine `iso-fn` ONLY inside eng_a; eng_b's epoch/IC/cache must stay unaffected.
+        eng_a
+            .eval("(fset 'iso-fn (byte-compile (lambda (x) (+ x 500))))")
+            .expect("redefine iso-fn in eng_a");
+
+        assert_eq!(eval_int(&mut eng_a, "(iso-loop 100)"), 4950 + 100 * 500);
+        assert_eq!(eval_int(&mut eng_b, "(iso-loop 100)"), 4950 + 100 * 200);
+        let jit_a = eng_a
+            .eval("(let ((st (femacs-jit-status))) (list (plist-get st :compiles) (plist-get st :hits)))")
+            .expect("jit status a");
+        let jit_b = eng_b
+            .eval("(let ((st (femacs-jit-status))) (list (plist-get st :compiles) (plist-get st :hits)))")
+            .expect("jit status b");
+        if let (Value::List(a), Value::List(b)) = (&jit_a, &jit_b) {
+            assert!(a[0].as_int().unwrap_or(0) > 0 && a[1].as_int().unwrap_or(0) > 0, "jit_a={jit_a:?}");
+            assert!(b[0].as_int().unwrap_or(0) > 0 && b[1].as_int().unwrap_or(0) > 0, "jit_b={jit_b:?}");
+        } else {
+            panic!("unexpected jit stats: a={jit_a:?} b={jit_b:?}");
+        }
+        let gc_nb = eval_int(&mut eng_a, "(plist-get (femacs-gc-stats) :nursery-bytes)");
+        assert!(gc_nb > 0, "expected positive nursery-bytes, got {gc_nb}");
+    }
+
+    // 2. 8-thread concurrent NoGil GC + JIT + fset isolation stress (A01).
+    let barrier = Arc::new(Barrier::new(8));
+    let mut handles = Vec::with_capacity(8);
+    for tid in 0..8_i64 {
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            let mut eng = Engine::new().expect("init NoGil thread engine");
+            let offset = (tid + 1) * 100;
+            eng.eval(&format!(
+                "(progn
+                   (setq lexical-binding t)
+                   (defun p1-target (x) (+ x {offset}))
+                   (byte-compile 'p1-target)
+                   (defun p1-driver (n)
+                     (let ((i 0) (acc 0) (clos (lambda (y) (+ y {offset}))))
+                       (while (< i n)
+                         (let ((cell (cons i acc)))
+                           (setq acc (+ (cdr cell) (car cell) (p1-target i) (funcall clos 1))))
+                         (setq i (1+ i)))
+                       acc))
+                   (byte-compile 'p1-driver))"
+            ))
+            .expect("compile thread functions");
+
+            b.wait();
+            // Sum of i + (i + offset) + (1 + offset) for i in 0..n
+            // = n*(n-1) + n*(2*offset + 1)
+            let n = 1_500_i64;
+            let expected_initial = n * (n - 1) + n * (2 * offset + 1);
+            for round in 0..4 {
+                let got = eval_int(&mut eng, &format!("(p1-driver {n})"));
+                assert_eq!(got, expected_initial, "tid={tid} round={round}");
+                if round == 1 {
+                    eng.eval("(garbage-collect)").expect("explicit gc");
+                }
+            }
+
+            let new_offset = offset + 17;
+            eng.eval(&format!(
+                "(fset 'p1-target (byte-compile (lambda (x) (+ x {new_offset}))))"
+            ))
+            .expect("redefine p1-target");
+            let expected_updated = n * (n - 1) + n * (offset + new_offset + 1);
+            for round in 0..3 {
+                let got = eval_int(&mut eng, &format!("(p1-driver {n})"));
+                assert_eq!(got, expected_updated, "tid={tid} post-redef round={round}");
+            }
+
+            let compiles = eval_int(&mut eng, "(plist-get (femacs-jit-status) :compiles)");
+            let hits = eval_int(&mut eng, "(plist-get (femacs-jit-status) :hits)");
+            let nursery_bytes = eval_int(&mut eng, "(plist-get (femacs-gc-stats) :nursery-bytes)");
+            assert!(compiles > 0 && hits > 0, "tid={tid} compiles={compiles} hits={hits}");
+            assert!(nursery_bytes > 0, "tid={tid} nursery_bytes={nursery_bytes}");
+            tid
+        }));
+    }
+    let mut tids: Vec<i64> = handles.into_iter().map(|h| h.join().expect("join a01 thread")).collect();
+    tids.sort_unstable();
+    assert_eq!(tids, (0..8).collect::<Vec<_>>());
+    println!("[A01] 8-thread + dual-isolate interleaved GC+JIT+fset isolation passed");
+}
+
+fn case_engine_nogil_4core_scaling() {
+    let workload_src = "(progn
+      (setq lexical-binding t)
+      (defun a02-leaf (x) (+ x 3))
+      (byte-compile 'a02-leaf)
+      (defun a02-run (n)
+        (let ((i 0) (acc 0) (f (symbol-function 'a02-leaf)))
+          (while (< i n)
+            (let ((pair (cons i acc)))
+              (setq acc (+ (cdr pair) (car pair) (funcall f i))))
+            (setq i (1+ i)))
+          acc))
+      (byte-compile 'a02-run)
+      (a02-run 64))";
+
+    let iters: i64 = if cfg!(debug_assertions) { 400_000 } else { 2_000_000 };
+    let expected = iters * (iters - 1) + 3 * iters;
+
+    let mut engines = Vec::with_capacity(4);
+    for _ in 0..4 {
+        let mut eng = Engine::new().expect("init scaling engine");
+        let warm = eval_int(&mut eng, workload_src);
+        assert_eq!(warm, 64 * 63 + 3 * 64);
+        engines.push(eng);
+    }
+
+    // 1-thread serial across 4 pre-warmed independent isolates
+    let form = format!("(a02-run {iters})");
+    let t0_serial = Instant::now();
+    for eng in &mut engines {
+        let got = eval_int(eng, &form);
+        assert_eq!(got, expected);
+    }
+    let serial_dur = t0_serial.elapsed();
+
+    // 4-thread parallel across the same 4 independent isolates
+    let barrier = Arc::new(Barrier::new(5));
+    let mut handles = Vec::with_capacity(4);
+    for mut eng in engines {
+        let b = Arc::clone(&barrier);
+        let f = form.clone();
+        handles.push(thread::spawn(move || {
+            b.wait();
+            eval_int(&mut eng, &f)
+        }));
+    }
+    let t0_parallel = Instant::now();
+    barrier.wait();
+    for h in handles {
+        let got = h.join().expect("join scaling worker");
+        assert_eq!(got, expected);
+    }
+    let parallel_dur = t0_parallel.elapsed();
+
+    let speedup = serial_dur.as_secs_f64() / parallel_dur.as_secs_f64().max(1e-9);
+    println!(
+        "[A02] serial_ms={:.2} parallel_ms={:.2} speedup={:.2}x (debug={})",
+        serial_dur.as_secs_f64() * 1000.0,
+        parallel_dur.as_secs_f64() * 1000.0,
+        speedup,
+        cfg!(debug_assertions),
+    );
+    let min_speedup = if cfg!(debug_assertions) { 2.0 } else { 3.0 };
+    assert!(
+        speedup >= min_speedup,
+        "4-core NoGil scaling below threshold: {speedup:.2}x < {min_speedup:.2}x"
+    );
+
+    // Also verify `std-task-parallel-map` end-to-end with cons + funcall workload.
+    let mut pool_eng = Engine::new().expect("init std-task scaling engine");
+    let mapped = pool_eng
+        .eval(
+            "(progn
+               (require 'std/task)
+               (defun a02-map-item (n)
+                 (let ((i 0) (s 0))
+                   (while (< i n)
+                     (let ((c (cons i s)))
+                       (setq s (+ (car c) (cdr c))))
+                     (setq i (1+ i)))
+                   s))
+               (std-task-parallel-map #'a02-map-item '(10 20 30 40) 4))",
+        )
+        .expect("std-task-parallel-map");
+    assert_eq!(
+        mapped,
+        Value::List(vec![
+            Value::Int(45),
+            Value::Int(190),
+            Value::Int(435),
+            Value::Int(780),
+        ])
+    );
+}
+
+fn case_engine_nogil_200_lifecycle_zero_leak() {
+    let run_one_round = "(progn
+      (let ((f (byte-compile (lambda (x) (+ x 7))))
+            (i 0)
+            (s 0))
+        (while (< i 3000)
+          (let ((c (cons i s)))
+            (setq s (+ (cdr c) (car c) (funcall f i))))
+          (setq i (1+ i)))
+        (list s
+              (plist-get (femacs-jit-status) :compiles)
+              (plist-get (femacs-gc-stats) :nursery-bytes))))";
+
+    // Step 1: Ensure a warm `.pdmp` exists in cache so 200-round lifecycle covers warm `.pdmp`
+    // mapping + teardown cleanly without paying 200x cold bootstrap time.
+    let cache_root = resolve_cache_root(None);
+    let layout = ensure_unpacked(&cache_root).expect("unpack stdlib cache for A03");
+    if !layout.pdmp_path.is_file() {
+        let mut cold_builder = Engine::init(
+            EngineConfig::cold_stdlib()
+                .with_cache_dir(&cache_root)
+                .with_concurrency(ConcurrencyMode::NoGil),
+        )
+        .expect("cold init to warm pdmp for A03");
+        let _ = cold_builder.eval("(+ 1 2)").expect("cold pre-dump eval");
+        cold_builder
+            .dump_image(&layout.pdmp_path)
+            .expect("dump warm pdmp for A03");
+    }
+
+    // Warmup 5 rounds on warm `.pdmp`.
+    for _ in 0..5 {
+        let mut eng = Engine::new().expect("warmup lifecycle engine");
+        assert_eq!(eng.booted_from_dump(), Ok(true), "expected warm pdmp boot");
+        let _ = eng.eval(run_one_round).expect("warmup eval");
+    }
+
+    let mut mid_rss = Vec::new();
+    let mut tail_rss = Vec::new();
+    for round in 0..200_usize {
+        {
+            let mut eng = Engine::new().expect("lifecycle 200 engine");
+            let res = eng.eval(run_one_round).expect("lifecycle eval");
+            if round == 0 {
+                assert_eq!(eng.booted_from_dump(), Ok(true));
+                if let Value::List(items) = &res {
+                    assert!(items[1].as_int().unwrap_or(0) > 0, "JIT must compile in round 0");
+                    assert!(items[2].as_int().unwrap_or(0) > 0, "Nursery must init in round 0");
+                }
+            }
+        }
+        if round >= 100 {
+            if let Some(rss) = current_rss_kib() {
+                if round < 150 {
+                    mid_rss.push(rss);
+                } else {
+                    tail_rss.push(rss);
+                }
+                if round % 25 == 0 || round == 199 {
+                    println!("[A03-warm] round={round} rss_kib={rss}");
+                }
+            }
+        } else if round % 50 == 0 {
+            if let Some(rss) = current_rss_kib() {
+                println!("[A03-warm] round={round} rss_kib={rss}");
+            }
+        }
+    }
+
+    if !mid_rss.is_empty() && !tail_rss.is_empty() {
+        let avg_mid = mid_rss.iter().sum::<u64>() as f64 / mid_rss.len() as f64;
+        let avg_tail = tail_rss.iter().sum::<u64>() as f64 / tail_rss.len() as f64;
+        let growth_kib = avg_tail - avg_mid;
+        println!(
+            "[A03] warm_200 avg_100_150={avg_mid:.1} KiB avg_150_200={avg_tail:.1} KiB growth={growth_kib:.1} KiB"
+        );
+        assert!(
+            growth_kib < 2048.0,
+            "200-round warm Engine lifecycle leaked >= 2 MiB: growth={growth_kib:.1} KiB"
+        );
+    }
+
+    // Step 2: Also verify 12-round cold-boot Engine create/JIT/GC/drop lifecycle stability.
+    let mut cold_first: Vec<f64> = Vec::new();
+    let mut cold_second: Vec<f64> = Vec::new();
+    for round in 0..12_usize {
+        {
+            let mut eng = Engine::init(
+                EngineConfig::cold_stdlib()
+                    .with_cache_dir(&cache_root)
+                    .with_concurrency(ConcurrencyMode::NoGil),
+            )
+            .expect("cold lifecycle engine");
+            assert_eq!(eng.booted_from_dump(), Ok(false));
+            let _ = eng.eval(run_one_round).expect("cold lifecycle eval");
+        }
+        #[cfg(target_os = "macos")]
+        let sample_kib = current_macos_live_malloc_kib();
+        #[cfg(not(target_os = "macos"))]
+        let sample_kib = current_rss_kib().map(|v| v as f64);
+        if let Some(val) = sample_kib {
+            if round < 6 {
+                cold_first.push(val);
+            } else {
+                cold_second.push(val);
+            }
+        }
+    }
+    if !cold_first.is_empty() && !cold_second.is_empty() {
+        let avg_a = cold_first.iter().sum::<f64>() / cold_first.len() as f64;
+        let avg_b = cold_second.iter().sum::<f64>() / cold_second.len() as f64;
+        let cold_growth_kib = avg_b - avg_a;
+        #[cfg(target_os = "macos")]
+        println!(
+            "[A03] cold_12 live_malloc avg_0_6={avg_a:.1} KiB avg_6_12={avg_b:.1} KiB growth={cold_growth_kib:.1} KiB"
+        );
+        #[cfg(not(target_os = "macos"))]
+        println!(
+            "[A03] cold_12 avg_0_6={avg_a:.1} KiB avg_6_12={avg_b:.1} KiB growth={cold_growth_kib:.1} KiB"
+        );
+        assert!(
+            cold_growth_kib < 2048.0,
+            "12-round cold Engine lifecycle leaked >= 2 MiB: growth={cold_growth_kib:.1} KiB"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    assert_macos_mappings_reclaimed();
+}
+
 fn main() {
     if let Ok(case) = env::var(TEST_ENV_KEY) {
         match case.as_str() {
@@ -537,6 +998,9 @@ fn main() {
             "engine_nogil_std_task_chan_sync" => case_engine_nogil_std_task_chan_sync(),
             "engine_nogil_lifecycle_no_fd_leak" => case_engine_nogil_lifecycle_no_fd_leak(),
             "engine_gil_mode_preserves_single_init" => case_engine_gil_mode_preserves_single_init(),
+            "engine_nogil_8thread_gc_jit_isolation" => case_engine_nogil_8thread_gc_jit_isolation(),
+            "engine_nogil_4core_scaling" => case_engine_nogil_4core_scaling(),
+            "engine_nogil_200_lifecycle_zero_leak" => case_engine_nogil_200_lifecycle_zero_leak(),
             other => panic!("unknown integration test case: {other}"),
         }
         return;
@@ -562,6 +1026,9 @@ fn main() {
         "engine_nogil_std_task_chan_sync",
         "engine_nogil_lifecycle_no_fd_leak",
         "engine_gil_mode_preserves_single_init",
+        "engine_nogil_8thread_gc_jit_isolation",
+        "engine_nogil_4core_scaling",
+        "engine_nogil_200_lifecycle_zero_leak",
     ] {
         println!("running integration subprocess case: {case}");
         spawn_child_case(case, &cache_dir);

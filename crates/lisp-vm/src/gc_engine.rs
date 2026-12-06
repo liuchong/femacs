@@ -1,28 +1,33 @@
 //! Generational Bump-Allocated Nursery + Tri-Color Write-Barrier Incremental Major GC (`C17`).
 //!
 //! Architecture & mutator-safety invariants:
-//! 1. **Young Nursery (`NurseryArena`, 512 KiB = 16 contiguous 32 KiB `cons_block`s)**:
+//! 1. **Per-Isolate `IsolateGcState` (No-GIL ownership)**:
+//!    - Under `feature = "isolate_vm"`, every `IsolateContext` owns its own `IsolateGcState`
+//!      (`nursery`, `major`, `stats`, phase flags, and `NURSERY_FAST_*` pointers), enabling
+//!      zero-lock parallel execution across OS threads without cross-isolate interference.
+//!    - Non-`isolate_vm` builds share one VM-lock-owned `IsolateGcState` across threads.
+//! 2. **Young Nursery (`NurseryArena`, 512 KiB = 16 contiguous 32 KiB `cons_block`s)**:
 //!    - Registered per-block in `alloc.rs`'s `mem_root` as `MEM_TYPE_CONS`, kept separate from
 //!      the old-gen `cons_block` linked list. Unused/swept cells always hold `car = dead_object()`
 //!      so conservative stack scans (`live_cons_holding`) remain 100% accurate.
-//!    - `is_nursery_cons(ptr)` is a 2-instruction unsigned range subtraction against `NURSERY_BASE`.
+//!    - `is_nursery_cons(ptr)` is a 2-instruction unsigned range subtraction against `nursery_base`.
 //!    - Minor GC runs only at safepoints (`maybe_garbage_collect`) when `MajorGcPhase::Idle`
 //!      and reclaims dead young conses in `< 0.3 ms` P99 without walking old-gen blocks.
-//! 2. **Tri-Color Incremental Major GC (`MajorGcPhase::{Idle, Marking, Sweeping}`)**:
+//! 3. **Tri-Color Incremental Major GC (`MajorGcPhase::{Idle, Marking, Sweeping}`)**:
 //!    - Never mutates `ARRAY_MARK_FLAG` on live `Lisp_String` / `Lisp_Vector` headers between
 //!      incremental slices (avoiding `SCHARS` negative-length panics in the mutator). Instead,
 //!      incremental marking sets out-of-line bits in `cons_block.gcmarkbits` for conses and
 //!      records visited non-cons objects in an out-of-band `HashSet<usize>`.
-//!    - Runs bounded `600 µs` mark and sweep slices at safepoints, finishing with a fast Atomic
+//!    - Runs bounded `400 µs` mark and sweep slices at safepoints, finishing with a fast Atomic
 //!      Remark + native non-cons sweep (`< 1.0 ms` P99 slice) and explicit synchronous drain on
 //!      `(garbage-collect)` and `dump-emacs-portable`.
 
 #![deny(static_mut_refs, unsafe_op_in_unsafe_fn)]
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
+#[cfg(not(feature = "isolate_vm"))]
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::alloc::{BLOCK_ALIGN, CONS_BLOCK_SIZE, cons_block, deadp, object_ct};
@@ -42,26 +47,19 @@ pub enum MajorGcPhase {
     Remark = 3,
 }
 
-static MAJOR_PHASE: AtomicU8 = AtomicU8::new(0);
-static MINOR_PENDING: AtomicBool = AtomicBool::new(false);
-static INTERCEPT_ACTIVE: AtomicBool = AtomicBool::new(false);
-static NURSERY_BASE: AtomicUsize = AtomicUsize::new(0);
-static NURSERY_END: AtomicUsize = AtomicUsize::new(0);
-
-// Lock-free per-VM-lock Nursery fast-path freelist and counters (mutator-exclusive when Idle).
-static NURSERY_FAST_FREE: VmGlobal<*mut Lisp_Cons> = VmGlobal::new(core::ptr::null_mut());
-static NURSERY_FAST_ALLOCS: VmGlobal<usize> = VmGlobal::new(0);
-static NURSERY_FAST_LIVE_DELTA: VmGlobal<isize> = VmGlobal::new(0);
-
 #[cfg(unix)]
 unsafe extern "C" {
     fn posix_memalign(memptr: *mut *mut c_void, alignment: usize, size: usize) -> core::ffi::c_int;
+    fn free(ptr: *mut c_void);
+    #[cfg(all(feature = "isolate_vm", target_os = "macos"))]
+    fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
 }
 
 /// Fast lock-free phase query (`Idle = 0`, `Marking = 1`, `Sweeping = 2`, `Remark = 3`).
 #[inline(always)]
 pub fn major_phase() -> MajorGcPhase {
-    match MAJOR_PHASE.load(Ordering::Acquire) {
+    // SAFETY: Short-scoped read of active isolate's (or VM's) GC phase.
+    match unsafe { (*current_gc_ptr()).major_phase } {
         1 => MajorGcPhase::Marking,
         2 => MajorGcPhase::Sweeping,
         3 => MajorGcPhase::Remark,
@@ -72,7 +70,8 @@ pub fn major_phase() -> MajorGcPhase {
 /// Two-instruction lock-free check whether raw pointer `ptr` lies inside `NurseryArena`.
 #[inline(always)]
 pub fn is_nursery_ptr(ptr: *const c_void) -> bool {
-    let base = NURSERY_BASE.load(Ordering::Relaxed);
+    // SAFETY: Short-scoped read of active isolate's (or VM's) nursery base address.
+    let base = unsafe { (*current_gc_ptr()).nursery_base };
     base != 0 && (ptr as usize).wrapping_sub(base) < NURSERY_SPAN_BYTES
 }
 
@@ -98,11 +97,11 @@ struct NurseryState {
     minor_queue: Vec<*mut Lisp_Cons>,
 }
 
-// SAFETY: VM holds single active Lisp thread ownership or mutex synchronization when accessing GC state.
+// SAFETY: Every pointer inside `NurseryState` is exclusively owned by its owning `IsolateGcState`.
 unsafe impl Send for NurseryState {}
 
 impl NurseryState {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             initialized: false,
             fast_published: false,
@@ -125,36 +124,30 @@ impl NurseryState {
 }
 
 #[inline]
-unsafe fn publish_nursery_fast_list(n: &mut NurseryState) {
-    // SAFETY: Caller holds `engine()` lock while VM lock is held; exposes freelist to mutator.
-    unsafe {
-        *NURSERY_FAST_FREE.as_mut_ptr() = n.free_list;
-        *NURSERY_FAST_ALLOCS.as_mut_ptr() = 0;
-        *NURSERY_FAST_LIVE_DELTA.as_mut_ptr() = 0;
-        n.allocs_since_minor = 0;
-        n.fast_published = true;
-    }
+unsafe fn publish_nursery_fast_list(gc: &mut IsolateGcState) {
+    gc.fast_free = gc.nursery.free_list;
+    gc.fast_allocs = 0;
+    gc.fast_live_delta = 0;
+    gc.nursery.allocs_since_minor = 0;
+    gc.nursery.fast_published = true;
 }
 
 #[inline]
-unsafe fn sync_nursery_fast_list_to_state(n: &mut NurseryState) {
-    // SAFETY: Caller holds `engine()` lock while VM lock is held; reclaims mutator fast freelist.
-    unsafe {
-        if n.fast_published {
-            n.free_list = *NURSERY_FAST_FREE.as_mut_ptr();
-            *NURSERY_FAST_FREE.as_mut_ptr() = core::ptr::null_mut();
-            let allocs = *NURSERY_FAST_ALLOCS.as_mut_ptr();
-            *NURSERY_FAST_ALLOCS.as_mut_ptr() = 0;
-            n.allocs_since_minor = n.allocs_since_minor.saturating_add(allocs);
-            let delta = *NURSERY_FAST_LIVE_DELTA.as_mut_ptr();
-            *NURSERY_FAST_LIVE_DELTA.as_mut_ptr() = 0;
-            if delta >= 0 {
-                n.live_conses = n.live_conses.saturating_add(delta as usize);
-            } else {
-                n.live_conses = n.live_conses.saturating_sub((-delta) as usize);
-            }
-            n.fast_published = false;
+unsafe fn sync_nursery_fast_list_to_state(gc: &mut IsolateGcState) {
+    if gc.nursery.fast_published {
+        gc.nursery.free_list = gc.fast_free;
+        gc.fast_free = core::ptr::null_mut();
+        let allocs = gc.fast_allocs;
+        gc.fast_allocs = 0;
+        gc.nursery.allocs_since_minor = gc.nursery.allocs_since_minor.saturating_add(allocs);
+        let delta = gc.fast_live_delta;
+        gc.fast_live_delta = 0;
+        if delta >= 0 {
+            gc.nursery.live_conses = gc.nursery.live_conses.saturating_add(delta as usize);
+        } else {
+            gc.nursery.live_conses = gc.nursery.live_conses.saturating_sub((-delta) as usize);
         }
+        gc.nursery.fast_published = false;
     }
 }
 
@@ -173,7 +166,7 @@ struct MajorState {
     incr_budget_consed: EMACS_INT,
 }
 
-// SAFETY: Synchronized under GC_ENGINE mutex and active VM lock.
+// SAFETY: Synchronized via single-owner `IsolateContext` (or active VM global lock).
 unsafe impl Send for MajorState {}
 
 impl MajorState {
@@ -207,53 +200,181 @@ struct GcStats {
     major_slice_durations_us: Vec<u64>,
 }
 
-struct GcEngine {
+/// Per-isolate generational nursery + incremental major GC engine state.
+pub(crate) struct IsolateGcState {
+    major_phase: u8,
+    minor_pending: bool,
+    intercept_active: bool,
+    nursery_base: usize,
+    nursery_end: usize,
+    fast_free: *mut Lisp_Cons,
+    fast_allocs: usize,
+    fast_live_delta: isize,
     nursery: NurseryState,
     major: MajorState,
     stats: GcStats,
 }
 
-static GC_ENGINE: OnceLock<Mutex<GcEngine>> = OnceLock::new();
+// SAFETY: Every pointer and nursery block in `IsolateGcState` belongs exclusively to this isolate;
+// an `IsolateContext` is entered on at most one OS thread at a time via `IsolateScopeGuard`.
+unsafe impl Send for IsolateGcState {}
 
-#[inline]
-fn engine() -> &'static Mutex<GcEngine> {
-    GC_ENGINE.get_or_init(|| {
-        Mutex::new(GcEngine {
+impl Default for IsolateGcState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl IsolateGcState {
+    pub(crate) fn new() -> Self {
+        Self {
+            major_phase: MajorGcPhase::Idle as u8,
+            minor_pending: false,
+            intercept_active: false,
+            nursery_base: 0,
+            nursery_end: 0,
+            fast_free: core::ptr::null_mut(),
+            fast_allocs: 0,
+            fast_live_delta: 0,
             nursery: NurseryState::new(),
             major: MajorState::new(),
             stats: GcStats::default(),
-        })
+        }
+    }
+}
+
+impl Drop for IsolateGcState {
+    fn drop(&mut self) {
+        // SAFETY: Idempotently frees any remaining nursery OS blocks when this state drops.
+        unsafe {
+            teardown_isolate_gc(self);
+        }
+    }
+}
+
+#[cfg(feature = "isolate_vm")]
+#[inline(always)]
+unsafe fn current_gc_ptr() -> *mut IsolateGcState {
+    // SAFETY: Fast path reads active `IsolateContext.gc`; falls back to TLS box when unit tests
+    // exercise predicates outside an `IsolateScopeGuard`.
+    if let Some(ptr) = unsafe { crate::sys::isolate::current_isolate_gc_ptr() } {
+        return ptr;
+    }
+    std::thread_local! {
+        static FALLBACK_GC: core::cell::UnsafeCell<Option<Box<IsolateGcState>>> =
+            const { core::cell::UnsafeCell::new(None) };
+    }
+    FALLBACK_GC.with(|cell| unsafe {
+        let opt = &mut *cell.get();
+        let boxed = opt.get_or_insert_with(|| Box::new(IsolateGcState::new()));
+        &raw mut **boxed
     })
+}
+
+#[cfg(not(feature = "isolate_vm"))]
+#[inline(always)]
+unsafe fn current_gc_ptr() -> *mut IsolateGcState {
+    struct VmGcCell(core::cell::UnsafeCell<IsolateGcState>);
+    // SAFETY: Non-`isolate_vm` editor builds share one heap/GC engine across Lisp threads under
+    // the VM global lock.
+    unsafe impl Sync for VmGcCell {}
+    static GLOBAL_GC: OnceLock<VmGcCell> = OnceLock::new();
+    GLOBAL_GC
+        .get_or_init(|| VmGcCell(core::cell::UnsafeCell::new(IsolateGcState::new())))
+        .0
+        .get()
+}
+
+/// Idempotently release an isolate's nursery arena and reset GC state to uninitialized.
+pub(crate) unsafe fn teardown_isolate_gc(gc: &mut IsolateGcState) {
+    gc.fast_free = core::ptr::null_mut();
+    gc.fast_allocs = 0;
+    gc.fast_live_delta = 0;
+    gc.major_phase = MajorGcPhase::Idle as u8;
+    gc.minor_pending = false;
+    gc.intercept_active = false;
+    gc.nursery_base = 0;
+    gc.nursery_end = 0;
+
+    gc.major = MajorState::new();
+    gc.stats = GcStats::default();
+
+    let base = gc.nursery.base;
+    gc.nursery.base = 0;
+    gc.nursery.initialized = false;
+    gc.nursery.fast_published = false;
+    gc.nursery.blocks.fill(core::ptr::null_mut());
+    gc.nursery.oldbits.fill([0; 32]);
+    gc.nursery.free_list = core::ptr::null_mut();
+    gc.nursery.bump_block = 0;
+    gc.nursery.bump_idx = 0;
+    gc.nursery.allocs_since_minor = 0;
+    gc.nursery.live_conses = 0;
+    gc.nursery.remembered_nursery.clear();
+    gc.nursery.dirty_old_conses.clear();
+    gc.nursery.young_vectors.clear();
+    gc.nursery.minor_filter_active = false;
+    gc.nursery.minor_queue.clear();
+
+    #[cfg(unix)]
+    if base != 0 {
+        // SAFETY: `base` came from `posix_memalign` in `ensure_nursery_initialized`.
+        unsafe {
+            free(base as *mut c_void);
+        }
+    }
+}
+
+/// Idempotently tear down the currently entered isolate's nursery arena before pdump unmapping.
+pub(crate) unsafe fn teardown_current_isolate_gc() {
+    // SAFETY: Caller is tearing down the current isolate before releasing pdump mappings.
+    unsafe {
+        teardown_isolate_gc(&mut *current_gc_ptr());
+    }
+}
+
+/// Ask macOS `libsystem_malloc` to release empty deferred-reclaim magazines after isolate drop.
+#[cfg(all(feature = "isolate_vm", target_os = "macos"))]
+pub(crate) fn release_os_malloc_pressure() {
+    // SAFETY: Passing NULL flushes empty deferred-reclaim magazines across all macOS malloc
+    // zones without affecting any live allocation; thread-safe per libsystem_malloc contract.
+    unsafe {
+        let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
+    }
 }
 
 /// Reset GC engine metadata on fresh VM startup (`init_alloc`).
 pub unsafe fn reset_state() {
-    // SAFETY: Runs during single-threaded `init_alloc`.
+    // SAFETY: Runs during single-owner isolate `init_alloc`; releases any stale nursery blocks first.
     unsafe {
-        *NURSERY_FAST_FREE.as_mut_ptr() = core::ptr::null_mut();
-        *NURSERY_FAST_ALLOCS.as_mut_ptr() = 0;
-        *NURSERY_FAST_LIVE_DELTA.as_mut_ptr() = 0;
+        let gc = &mut *current_gc_ptr();
+        if gc.nursery.initialized || gc.nursery.base != 0 {
+            teardown_isolate_gc(gc);
+        } else {
+            gc.fast_free = core::ptr::null_mut();
+            gc.fast_allocs = 0;
+            gc.fast_live_delta = 0;
+            gc.major = MajorState::new();
+            gc.major_phase = MajorGcPhase::Idle as u8;
+            gc.minor_pending = false;
+            gc.intercept_active = false;
+            gc.nursery.fast_published = false;
+            gc.nursery.remembered_nursery.clear();
+            gc.nursery.dirty_old_conses.clear();
+            gc.nursery.young_vectors.clear();
+            gc.nursery.minor_queue.clear();
+            gc.nursery.minor_filter_active = false;
+            gc.stats = GcStats::default();
+        }
     }
-    let mut g = engine().lock().expect("gc engine lock");
-    g.major = MajorState::new();
-    MAJOR_PHASE.store(MajorGcPhase::Idle as u8, Ordering::Release);
-    MINOR_PENDING.store(false, Ordering::Release);
-    INTERCEPT_ACTIVE.store(false, Ordering::Release);
-    g.nursery.fast_published = false;
-    g.nursery.remembered_nursery.clear();
-    g.nursery.dirty_old_conses.clear();
-    g.nursery.young_vectors.clear();
-    g.nursery.minor_queue.clear();
-    g.nursery.minor_filter_active = false;
-    g.stats = GcStats::default();
 }
 
-unsafe fn ensure_nursery_initialized(n: &mut NurseryState) -> bool {
-    if n.initialized {
-        return true;
-    }
+unsafe fn ensure_nursery_initialized() -> bool {
     // SAFETY: Caller is on active Lisp thread after VM init (`!NILP(Vpurify_flag)` is skipped).
     unsafe {
+        if (*current_gc_ptr()).nursery.initialized {
+            return true;
+        }
         if !*initialized.as_mut_ptr() || !NILP(*Vpurify_flag.as_mut_ptr()) {
             return false;
         }
@@ -266,10 +387,11 @@ unsafe fn ensure_nursery_initialized(n: &mut NurseryState) -> bool {
             core::ptr::write_bytes(raw as *mut u8, 0, NURSERY_SPAN_BYTES);
             let base = raw as usize;
             let blk_size = core::mem::size_of::<cons_block>();
+            let mut blocks: [*mut cons_block; NURSERY_BLOCKS] = [core::ptr::null_mut(); NURSERY_BLOCKS];
             let mut free_head: *mut Lisp_Cons = core::ptr::null_mut();
             for b in (0..NURSERY_BLOCKS).rev() {
                 let blk_ptr = (base + b * BLOCK_ALIGN) as *mut cons_block;
-                n.blocks[b] = blk_ptr;
+                blocks[b] = blk_ptr;
                 for c in (0..CONS_BLOCK_SIZE).rev() {
                     let cell = &raw mut (*blk_ptr).conses[c];
                     (*cell).u.s.car = dead_object();
@@ -278,16 +400,18 @@ unsafe fn ensure_nursery_initialized(n: &mut NurseryState) -> bool {
                 }
                 crate::alloc::gc_register_nursery_block(blk_ptr as *mut c_void, blk_size);
             }
-            n.base = base;
-            n.initialized = true;
-            n.bump_block = NURSERY_BLOCKS;
-            n.bump_idx = 0;
-            n.free_list = free_head;
-            n.live_conses = 0;
-            n.allocs_since_minor = 0;
-            NURSERY_BASE.store(base, Ordering::Release);
-            NURSERY_END.store(base + NURSERY_SPAN_BYTES, Ordering::Release);
-            publish_nursery_fast_list(n);
+            let gc = &mut *current_gc_ptr();
+            gc.nursery.blocks = blocks;
+            gc.nursery.base = base;
+            gc.nursery.initialized = true;
+            gc.nursery.bump_block = NURSERY_BLOCKS;
+            gc.nursery.bump_idx = 0;
+            gc.nursery.free_list = free_head;
+            gc.nursery.live_conses = 0;
+            gc.nursery.allocs_since_minor = 0;
+            gc.nursery_base = base;
+            gc.nursery_end = base + NURSERY_SPAN_BYTES;
+            publish_nursery_fast_list(gc);
             true
         }
         #[cfg(not(unix))]
@@ -300,31 +424,31 @@ unsafe fn ensure_nursery_initialized(n: &mut NurseryState) -> bool {
 #[cold]
 #[inline(never)]
 unsafe fn try_alloc_nursery_cons_slow(car: Lisp_Object, cdr: Lisp_Object) -> Option<Lisp_Object> {
-    // SAFETY: Called only when lock-free `NURSERY_FAST_FREE` is null during `MajorGcPhase::Idle`.
+    // SAFETY: Called only when per-isolate `fast_free` is null during `MajorGcPhase::Idle`.
     unsafe {
         if *gc_in_progress.as_ptr() {
             return None;
         }
-        let mut g = engine().lock().expect("gc engine lock");
         if major_phase() != MajorGcPhase::Idle {
             return None;
         }
-        if !ensure_nursery_initialized(&mut g.nursery) {
+        if !ensure_nursery_initialized() {
             return None;
         }
-        let cell = *NURSERY_FAST_FREE.as_mut_ptr();
+        let gc = &mut *current_gc_ptr();
+        let cell = gc.fast_free;
         if cell.is_null() {
-            MINOR_PENDING.store(true, Ordering::Release);
+            gc.minor_pending = true;
             return None;
         }
-        *NURSERY_FAST_FREE.as_mut_ptr() = (*cell).u.s.u.chain;
+        gc.fast_free = (*cell).u.s.u.chain;
         (*cell).u.s.car = car;
         (*cell).u.s.u.cdr = cdr;
-        let allocs = *NURSERY_FAST_ALLOCS.as_mut_ptr() + 1;
-        *NURSERY_FAST_ALLOCS.as_mut_ptr() = allocs;
-        *NURSERY_FAST_LIVE_DELTA.as_mut_ptr() += 1;
-        if allocs >= MINOR_TRIGGER_ALLOCS || (*NURSERY_FAST_FREE.as_mut_ptr()).is_null() {
-            MINOR_PENDING.store(true, Ordering::Release);
+        let allocs = gc.fast_allocs + 1;
+        gc.fast_allocs = allocs;
+        gc.fast_live_delta += 1;
+        if allocs >= MINOR_TRIGGER_ALLOCS || gc.fast_free.is_null() {
+            gc.minor_pending = true;
         }
         let mut val: Lisp_Object = core::ptr::null_mut();
         XSETCONS!(val, cell);
@@ -337,22 +461,23 @@ unsafe fn try_alloc_nursery_cons_slow(car: Lisp_Object, cdr: Lisp_Object) -> Opt
 /// Returns `None` if nursery is unavailable/full or incremental major GC is active.
 #[inline(always)]
 pub unsafe fn try_alloc_nursery_cons(car: Lisp_Object, cdr: Lisp_Object) -> Option<Lisp_Object> {
-    if MAJOR_PHASE.load(Ordering::Relaxed) != 0 {
-        return None;
-    }
-    // SAFETY: Caller holds active VM thread lock; `NURSERY_FAST_*` globals are VM-thread owned.
+    // SAFETY: Caller holds active isolate / VM thread ownership.
     unsafe {
-        let cell = *NURSERY_FAST_FREE.as_mut_ptr();
+        let gc = &mut *current_gc_ptr();
+        if gc.major_phase != 0 {
+            return None;
+        }
+        let cell = gc.fast_free;
         if !cell.is_null() {
             let next = (*cell).u.s.u.chain;
-            *NURSERY_FAST_FREE.as_mut_ptr() = next;
+            gc.fast_free = next;
             (*cell).u.s.car = car;
             (*cell).u.s.u.cdr = cdr;
-            let allocs = *NURSERY_FAST_ALLOCS.as_mut_ptr() + 1;
-            *NURSERY_FAST_ALLOCS.as_mut_ptr() = allocs;
-            *NURSERY_FAST_LIVE_DELTA.as_mut_ptr() += 1;
+            let allocs = gc.fast_allocs + 1;
+            gc.fast_allocs = allocs;
+            gc.fast_live_delta += 1;
             if allocs >= MINOR_TRIGGER_ALLOCS || next.is_null() {
-                MINOR_PENDING.store(true, Ordering::Release);
+                gc.minor_pending = true;
             }
             let mut val: Lisp_Object = core::ptr::null_mut();
             XSETCONS!(val, cell);
@@ -372,20 +497,20 @@ pub fn write_barrier_value(val: Lisp_Object) {
     if FIXNUMP(val) || NILP(val) || deadp(val) || hash_unused_entry_key_p(val) {
         return;
     }
-    let phase = MAJOR_PHASE.load(Ordering::Relaxed);
-    let marking = phase == MajorGcPhase::Marking as u8 || phase == MajorGcPhase::Remark as u8;
-    let nursery_cons = CONSP(val) && is_nursery_ptr(val as *const c_void);
-    if marking || nursery_cons {
-        let mut g = if let Ok(guard) = engine().try_lock() {
-            guard
-        } else {
-            engine().lock().expect("gc engine lock")
-        };
+    // SAFETY: Short-scoped access to active isolate's GC state.
+    unsafe {
+        let gc = &mut *current_gc_ptr();
+        let phase = gc.major_phase;
+        let marking = phase == MajorGcPhase::Marking as u8 || phase == MajorGcPhase::Remark as u8;
+        let base = gc.nursery_base;
+        let nursery_cons = CONSP(val)
+            && base != 0
+            && (val as usize).wrapping_sub(base) < NURSERY_SPAN_BYTES;
         if marking {
-            g.major.gray_stack.push(val);
+            gc.major.gray_stack.push(val);
         }
-        if nursery_cons && g.nursery.initialized {
-            g.nursery.remembered_nursery.push(val);
+        if nursery_cons && gc.nursery.initialized {
+            gc.nursery.remembered_nursery.push(val);
         }
     }
 }
@@ -400,31 +525,23 @@ pub fn note_raw_cons_escape(cell: Lisp_Object) {
     if !CONSP(cell) || pdumper_object_p(cell as *mut c_void) {
         return;
     }
-    let ptr = cell as *const c_void;
-    let in_nursery = is_nursery_ptr(ptr);
-    let phase = MAJOR_PHASE.load(Ordering::Relaxed);
-    let marking = phase == MajorGcPhase::Marking as u8 || phase == MajorGcPhase::Remark as u8;
-    if marking || !in_nursery {
-        if let Ok(mut g) = engine().try_lock() {
-            if marking || (!in_nursery && g.nursery.initialized) {
-                g.nursery.dirty_old_conses.push(cell);
-                if phase == MajorGcPhase::Idle as u8 && g.nursery.dirty_old_conses.len() >= 65_536 {
-                    MINOR_PENDING.store(true, Ordering::Release);
+    let ptr = cell as usize;
+    // SAFETY: Short-scoped access to active isolate's GC state.
+    unsafe {
+        let gc = &mut *current_gc_ptr();
+        let base = gc.nursery_base;
+        let in_nursery = base != 0 && ptr.wrapping_sub(base) < NURSERY_SPAN_BYTES;
+        let phase = gc.major_phase;
+        let marking = phase == MajorGcPhase::Marking as u8 || phase == MajorGcPhase::Remark as u8;
+        if marking || !in_nursery {
+            if marking || (!in_nursery && gc.nursery.initialized) {
+                gc.nursery.dirty_old_conses.push(cell);
+                if phase == MajorGcPhase::Idle as u8 && gc.nursery.dirty_old_conses.len() >= 65_536 {
+                    gc.minor_pending = true;
                 }
             }
             if marking {
-                g.major.gray_stack.push(cell);
-            }
-        } else {
-            let mut g = engine().lock().expect("gc engine lock");
-            if marking || (!in_nursery && g.nursery.initialized) {
-                g.nursery.dirty_old_conses.push(cell);
-                if phase == MajorGcPhase::Idle as u8 && g.nursery.dirty_old_conses.len() >= 65_536 {
-                    MINOR_PENDING.store(true, Ordering::Release);
-                }
-            }
-            if marking {
-                g.major.gray_stack.push(cell);
+                gc.major.gray_stack.push(cell);
             }
         }
     }
@@ -436,27 +553,36 @@ pub fn note_alloc_vectorlike(v: *mut Lisp_Vector) {
     if v.is_null() {
         return;
     }
-    let mut g = engine().lock().expect("gc engine lock");
-    if g.nursery.initialized {
-        g.nursery.young_vectors.push(v as usize);
-        if g.nursery.young_vectors.len() >= 32_768 {
-            MINOR_PENDING.store(true, Ordering::Release);
+    // SAFETY: Short-scoped access to active isolate's GC state.
+    unsafe {
+        let gc = &mut *current_gc_ptr();
+        if gc.nursery.initialized {
+            gc.nursery.young_vectors.push(v as usize);
+            if gc.nursery.young_vectors.len() >= 32_768 {
+                gc.minor_pending = true;
+            }
         }
-    }
-    let p = MAJOR_PHASE.load(Ordering::Relaxed);
-    if p == MajorGcPhase::Marking as u8 || p == MajorGcPhase::Remark as u8 {
-        let obj = make_lisp_ptr(v as *mut c_void, Lisp_Type::Lisp_Vectorlike);
-        g.major.new_allocs_in_marking.push(obj);
+        let p = gc.major_phase;
+        if p == MajorGcPhase::Marking as u8 || p == MajorGcPhase::Remark as u8 {
+            let obj = make_lisp_ptr(v as *mut c_void, Lisp_Type::Lisp_Vectorlike);
+            gc.major.new_allocs_in_marking.push(obj);
+        }
     }
 }
 
 /// Track newly allocated non-cons Lisp objects during `MajorGcPhase::Marking` / `Remark`.
 #[inline(always)]
 pub fn note_alloc_noncons(obj: Lisp_Object) {
-    let p = MAJOR_PHASE.load(Ordering::Relaxed);
-    if (p == MajorGcPhase::Marking as u8 || p == MajorGcPhase::Remark as u8) && !NILP(obj) {
-        let mut g = engine().lock().expect("gc engine lock");
-        g.major.new_allocs_in_marking.push(obj);
+    if NILP(obj) {
+        return;
+    }
+    // SAFETY: Short-scoped access to active isolate's GC state.
+    unsafe {
+        let gc = &mut *current_gc_ptr();
+        let p = gc.major_phase;
+        if p == MajorGcPhase::Marking as u8 || p == MajorGcPhase::Remark as u8 {
+            gc.major.new_allocs_in_marking.push(obj);
+        }
     }
 }
 
@@ -467,31 +593,37 @@ pub fn note_cons_allocated_black(cell: *mut Lisp_Cons, car: Lisp_Object, cdr: Li
     if cell.is_null() {
         return;
     }
-    let phase = MAJOR_PHASE.load(Ordering::Relaxed);
-    if phase == MajorGcPhase::Marking as u8 || phase == MajorGcPhase::Remark as u8 {
-        // SAFETY: Caller just allocated `cell` in an old-gen `cons_block`.
+    let phase = major_phase();
+    if phase == MajorGcPhase::Marking || phase == MajorGcPhase::Remark {
+        // SAFETY: Caller just allocated `cell` in an old-gen `cons_block`; mark before acquiring
+        // `&mut IsolateGcState` so borrows stay strictly non-overlapping.
         unsafe {
             crate::alloc::gc_mark_cons_cell(cell);
-        }
-        let mut g = engine().lock().expect("gc engine lock");
-        if !FIXNUMP(car) && !NILP(car) {
-            g.major.gray_stack.push(car);
-        }
-        if !FIXNUMP(cdr) && !NILP(cdr) {
-            g.major.gray_stack.push(cdr);
+            let gc = &mut *current_gc_ptr();
+            if !FIXNUMP(car) && !NILP(car) {
+                gc.major.gray_stack.push(car);
+            }
+            if !FIXNUMP(cdr) && !NILP(cdr) {
+                gc.major.gray_stack.push(cdr);
+            }
         }
         return;
     }
-    if CONSP(car) && is_nursery_ptr(car as *const c_void) {
-        let mut g = engine().lock().expect("gc engine lock");
-        if g.nursery.initialized {
-            g.nursery.remembered_nursery.push(car);
+    // SAFETY: Short-scoped access to active isolate's GC state.
+    unsafe {
+        let gc = &mut *current_gc_ptr();
+        if !gc.nursery.initialized {
+            return;
         }
-    }
-    if CONSP(cdr) && is_nursery_ptr(cdr as *const c_void) {
-        let mut g = engine().lock().expect("gc engine lock");
-        if g.nursery.initialized {
-            g.nursery.remembered_nursery.push(cdr);
+        let base = gc.nursery_base;
+        if base == 0 {
+            return;
+        }
+        if CONSP(car) && (car as usize).wrapping_sub(base) < NURSERY_SPAN_BYTES {
+            gc.nursery.remembered_nursery.push(car);
+        }
+        if CONSP(cdr) && (cdr as usize).wrapping_sub(base) < NURSERY_SPAN_BYTES {
+            gc.nursery.remembered_nursery.push(cdr);
         }
     }
 }
@@ -502,40 +634,35 @@ pub unsafe fn free_nursery_cons(ptr: *mut Lisp_Cons) {
     if ptr.is_null() {
         return;
     }
-    // SAFETY: Caller verified `is_nursery_ptr(ptr)` under active VM lock.
+    // SAFETY: Caller verified `is_nursery_ptr(ptr)` under active isolate/VM ownership.
     unsafe {
         (*ptr).u.s.car = dead_object();
-        if MAJOR_PHASE.load(Ordering::Relaxed) == MajorGcPhase::Idle as u8
-            && !*gc_in_progress.as_ptr()
-        {
-            (*ptr).u.s.u.chain = *NURSERY_FAST_FREE.as_mut_ptr();
-            *NURSERY_FAST_FREE.as_mut_ptr() = ptr;
-            *NURSERY_FAST_LIVE_DELTA.as_mut_ptr() -= 1;
+        let gc = &mut *current_gc_ptr();
+        if gc.major_phase == MajorGcPhase::Idle as u8 && !*gc_in_progress.as_ptr() {
+            (*ptr).u.s.u.chain = gc.fast_free;
+            gc.fast_free = ptr;
+            gc.fast_live_delta -= 1;
             return;
         }
-    }
-    let mut g = engine().lock().expect("gc engine lock");
-    // SAFETY: Caller verified `is_nursery_ptr(ptr)` under active VM lock.
-    unsafe {
-        if g.nursery.initialized {
-            sync_nursery_fast_list_to_state(&mut g.nursery);
-            let offset = (ptr as usize).saturating_sub(g.nursery.base);
+        if gc.nursery.initialized {
+            sync_nursery_fast_list_to_state(gc);
+            let offset = (ptr as usize).saturating_sub(gc.nursery.base);
             let blk_idx = offset / BLOCK_ALIGN;
             let in_blk = (offset & (BLOCK_ALIGN - 1)) / core::mem::size_of::<Lisp_Cons>();
             if blk_idx < NURSERY_BLOCKS && in_blk < CONS_BLOCK_SIZE {
                 let word = in_blk / BITS_PER_BITS_WORD;
                 let bit = (1 as bits_word) << (in_blk % BITS_PER_BITS_WORD);
-                g.nursery.oldbits[blk_idx][word] &= !bit;
-                let blk = g.nursery.blocks[blk_idx];
+                gc.nursery.oldbits[blk_idx][word] &= !bit;
+                let blk = gc.nursery.blocks[blk_idx];
                 if !blk.is_null() {
                     (*blk).gcmarkbits[word] &= !bit;
                 }
             }
-            g.nursery.live_conses = g.nursery.live_conses.saturating_sub(1);
-            if major_phase() == MajorGcPhase::Idle {
-                (*ptr).u.s.u.chain = g.nursery.free_list;
-                g.nursery.free_list = ptr;
-                publish_nursery_fast_list(&mut g.nursery);
+            gc.nursery.live_conses = gc.nursery.live_conses.saturating_sub(1);
+            if gc.major_phase == MajorGcPhase::Idle as u8 {
+                (*ptr).u.s.u.chain = gc.nursery.free_list;
+                gc.nursery.free_list = ptr;
+                publish_nursery_fast_list(gc);
             }
         }
     }
@@ -546,27 +673,31 @@ pub unsafe fn free_nursery_cons(ptr: *mut Lisp_Cons) {
 /// - When Incremental Major GC is seeding initial roots, pushes onto `gray_stack` and returns `true`.
 #[inline(always)]
 pub unsafe fn intercept_mark_object(obj: Lisp_Object) -> bool {
-    if !INTERCEPT_ACTIVE.load(Ordering::Relaxed) {
-        return false;
-    }
-    let mut g = engine().lock().expect("gc engine lock");
-    if g.nursery.minor_filter_active {
-        if CONSP(obj) && !pdumper_object_p(obj as *mut c_void) {
-            let raw = (obj as usize) - (Lisp_Type::Lisp_Cons as usize);
-            if is_nursery_ptr(raw as *const c_void) {
-                // SAFETY: Verified inside `NurseryArena` aligned range.
-                unsafe { mark_nursery_cell_and_enqueue(&mut g.nursery, raw as *mut Lisp_Cons); }
+    // SAFETY: Short-scoped access to active isolate's GC state; callers release outer `&mut`
+    // before invoking root scanners that call into this hook.
+    unsafe {
+        let gc = &mut *current_gc_ptr();
+        if !gc.intercept_active {
+            return false;
+        }
+        if gc.nursery.minor_filter_active {
+            if CONSP(obj) && !pdumper_object_p(obj as *mut c_void) {
+                let raw = (obj as usize) - (Lisp_Type::Lisp_Cons as usize);
+                let base = gc.nursery_base;
+                if base != 0 && raw.wrapping_sub(base) < NURSERY_SPAN_BYTES {
+                    mark_nursery_cell_and_enqueue(&mut gc.nursery, raw as *mut Lisp_Cons);
+                }
             }
+            return true;
         }
-        return true;
-    }
-    if g.major.major_seed_active {
-        if !FIXNUMP(obj) && !NILP(obj) && !deadp(obj) && !hash_unused_entry_key_p(obj) {
-            g.major.gray_stack.push(obj);
+        if gc.major.major_seed_active {
+            if !FIXNUMP(obj) && !NILP(obj) && !deadp(obj) && !hash_unused_entry_key_p(obj) {
+                gc.major.gray_stack.push(obj);
+            }
+            return true;
         }
-        return true;
+        false
     }
-    false
 }
 
 #[inline]
@@ -596,9 +727,11 @@ unsafe fn mark_nursery_cell_and_enqueue(n: &mut NurseryState, cell: *mut Lisp_Co
 unsafe fn trace_value_into_nursery(n: &mut NurseryState, val: Lisp_Object) {
     if CONSP(val) && !pdumper_object_p(val as *mut c_void) {
         let raw = (val as usize) - (Lisp_Type::Lisp_Cons as usize);
-        if is_nursery_ptr(raw as *const c_void) {
+        if n.base != 0 && raw.wrapping_sub(n.base) < NURSERY_SPAN_BYTES {
             // SAFETY: Valid nursery cons cell.
-            unsafe { mark_nursery_cell_and_enqueue(n, raw as *mut Lisp_Cons); }
+            unsafe {
+                mark_nursery_cell_and_enqueue(n, raw as *mut Lisp_Cons);
+            }
         }
     }
 }
@@ -606,7 +739,8 @@ unsafe fn trace_value_into_nursery(n: &mut NurseryState, val: Lisp_Object) {
 /// Query whether Nursery minor collection watermark tripped.
 #[inline(always)]
 pub fn minor_pending() -> bool {
-    MINOR_PENDING.load(Ordering::Acquire)
+    // SAFETY: Short-scoped read of active isolate's minor pending flag.
+    unsafe { (*current_gc_ptr()).minor_pending }
 }
 
 /// Start an incremental tri-color major GC cycle and execute its first bounded mark slice.
@@ -649,194 +783,203 @@ pub unsafe fn step_active_incremental() -> bool {
 
 /// Run fast stop-the-world Minor GC over the 512 KiB Nursery (`< 0.3 ms` P99).
 pub unsafe fn run_minor_gc() {
-    MINOR_PENDING.store(false, Ordering::Release);
     let t0 = Instant::now();
     // SAFETY: Caller is at safepoint (`!gc_in_progress && garbage_collection_inhibited == 0`).
     unsafe {
-        let mut g = engine().lock().expect("gc engine lock");
-        if !g.nursery.initialized || major_phase() != MajorGcPhase::Idle {
-            return;
-        }
-        sync_nursery_fast_list_to_state(&mut g.nursery);
-        *gc_in_progress.as_mut_ptr() = true;
+        {
+            let gc = &mut *current_gc_ptr();
+            gc.minor_pending = false;
+            if !gc.nursery.initialized || gc.major_phase != MajorGcPhase::Idle as u8 {
+                return;
+            }
+            sync_nursery_fast_list_to_state(gc);
+            *gc_in_progress.as_mut_ptr() = true;
 
-        // Zero nursery mark bits before scanning roots.
-        for b in 0..NURSERY_BLOCKS {
-            let blk = g.nursery.blocks[b];
-            (*blk).gcmarkbits.fill(0);
-        }
-        g.nursery.minor_queue.clear();
+            // Zero nursery mark bits before scanning roots.
+            for b in 0..NURSERY_BLOCKS {
+                let blk = gc.nursery.blocks[b];
+                (*blk).gcmarkbits.fill(0);
+            }
+            gc.nursery.minor_queue.clear();
 
-        // 1. Seed survived older nursery conses (`oldbits`).
-        for b in 0..NURSERY_BLOCKS {
-            let blk = g.nursery.blocks[b];
-            for w in 0..(*blk).gcmarkbits.len() {
-                let mut m = g.nursery.oldbits[b][w];
-                while m != 0 {
-                    let bit = m.trailing_zeros() as usize;
-                    m &= m - 1;
-                    let idx = w * BITS_PER_BITS_WORD + bit;
-                    if idx < CONS_BLOCK_SIZE {
-                        let cell = &raw mut (*blk).conses[idx];
-                        if !deadp((*cell).u.s.car) {
-                            mark_nursery_cell_and_enqueue(&mut g.nursery, cell);
+            // 1. Seed survived older nursery conses (`oldbits`).
+            for b in 0..NURSERY_BLOCKS {
+                let blk = gc.nursery.blocks[b];
+                for w in 0..(*blk).gcmarkbits.len() {
+                    let mut m = gc.nursery.oldbits[b][w];
+                    while m != 0 {
+                        let bit = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let idx = w * BITS_PER_BITS_WORD + bit;
+                        if idx < CONS_BLOCK_SIZE {
+                            let cell = &raw mut (*blk).conses[idx];
+                            if !deadp((*cell).u.s.car) {
+                                mark_nursery_cell_and_enqueue(&mut gc.nursery, cell);
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // 2. Seed remembered nursery pointers from old-heap write barriers.
-        let rem = core::mem::take(&mut g.nursery.remembered_nursery);
-        for val in rem {
-            trace_value_into_nursery(&mut g.nursery, val);
-        }
+            // 2. Seed remembered nursery pointers from old-heap write barriers.
+            let rem = core::mem::take(&mut gc.nursery.remembered_nursery);
+            for val in rem {
+                trace_value_into_nursery(&mut gc.nursery, val);
+            }
 
-        // 3. Seed old conses whose fields were mutated directly via `XCONS` without `XSETCAR`.
-        let dirty = core::mem::take(&mut g.nursery.dirty_old_conses);
-        let mut next_dirty = Vec::new();
-        for c in dirty {
-            if CONSP(c) && !pdumper_object_p(c as *mut c_void) {
-                let cell = lisp_h_XCONS_untracked(c);
-                let car = (*cell).u.s.car;
-                let cdr = (*cell).u.s.u.cdr;
-                if !deadp(car) {
-                    let car_n = CONSP(car) && is_nursery_ptr(car as *const c_void);
-                    let cdr_n = CONSP(cdr) && is_nursery_ptr(cdr as *const c_void);
-                    if car_n {
-                        trace_value_into_nursery(&mut g.nursery, car);
-                    }
-                    if cdr_n {
-                        trace_value_into_nursery(&mut g.nursery, cdr);
-                    }
-                    if car_n || cdr_n {
-                        next_dirty.push(c);
+            // 3. Seed old conses whose fields were mutated directly via `XCONS` without `XSETCAR`.
+            let dirty = core::mem::take(&mut gc.nursery.dirty_old_conses);
+            let base = gc.nursery_base;
+            let mut next_dirty = Vec::new();
+            for c in dirty {
+                if CONSP(c) && !pdumper_object_p(c as *mut c_void) {
+                    let cell = lisp_h_XCONS_untracked(c);
+                    let car = (*cell).u.s.car;
+                    let cdr = (*cell).u.s.u.cdr;
+                    if !deadp(car) {
+                        let car_n =
+                            CONSP(car) && base != 0 && (car as usize).wrapping_sub(base) < NURSERY_SPAN_BYTES;
+                        let cdr_n =
+                            CONSP(cdr) && base != 0 && (cdr as usize).wrapping_sub(base) < NURSERY_SPAN_BYTES;
+                        if car_n {
+                            trace_value_into_nursery(&mut gc.nursery, car);
+                        }
+                        if cdr_n {
+                            trace_value_into_nursery(&mut gc.nursery, cdr);
+                        }
+                        if car_n || cdr_n {
+                            next_dirty.push(c);
+                        }
                     }
                 }
             }
-        }
-        g.nursery.dirty_old_conses = next_dirty;
+            gc.nursery.dirty_old_conses = next_dirty;
 
-        // 4. Scan newly allocated vectors & pseudovectors (`young_vectors`) in case slots were initialized directly.
-        let yvecs = core::mem::take(&mut g.nursery.young_vectors);
-        let mut retained_vecs = Vec::new();
-        for v_addr in yvecs {
-            let v = v_addr as *mut Lisp_Vector;
-            let raw_sz = (*v).header.size & !ARRAY_MARK_FLAG;
-            let (start_idx, end_idx) = if (raw_sz & PSEUDOVECTOR_FLAG) != 0 {
-                let ptype = PSEUDOVECTOR_TYPE(v);
-                if matches!(
-                    ptype,
-                    pvec_type::PVEC_BOOL_VECTOR | pvec_type::PVEC_BIGNUM | pvec_type::PVEC_FREE
-                ) {
-                    continue;
-                }
-                let end = raw_sz & PSEUDOVECTOR_SIZE_MASK;
-                let start = if ptype == pvec_type::PVEC_SUB_CHAR_TABLE {
-                    SUB_CHAR_TABLE_OFFSET
+            // 4. Scan newly allocated vectors & pseudovectors (`young_vectors`) in case slots were initialized directly.
+            let yvecs = core::mem::take(&mut gc.nursery.young_vectors);
+            let mut retained_vecs = Vec::new();
+            for v_addr in yvecs {
+                let v = v_addr as *mut Lisp_Vector;
+                let raw_sz = (*v).header.size & !ARRAY_MARK_FLAG;
+                let (start_idx, end_idx) = if (raw_sz & PSEUDOVECTOR_FLAG) != 0 {
+                    let ptype = PSEUDOVECTOR_TYPE(v);
+                    if matches!(
+                        ptype,
+                        pvec_type::PVEC_BOOL_VECTOR | pvec_type::PVEC_BIGNUM | pvec_type::PVEC_FREE
+                    ) {
+                        continue;
+                    }
+                    let end = raw_sz & PSEUDOVECTOR_SIZE_MASK;
+                    let start = if ptype == pvec_type::PVEC_SUB_CHAR_TABLE {
+                        SUB_CHAR_TABLE_OFFSET
+                    } else {
+                        0
+                    };
+                    (start, end)
                 } else {
-                    0
+                    (0, raw_sz)
                 };
-                (start, end)
-            } else {
-                (0, raw_sz)
-            };
-            if end_idx > start_idx && end_idx <= 1_000_000 {
-                let contents = fam_base(core::ptr::addr_of_mut!((*v).contents));
-                let mut holds_nursery = false;
-                for i in start_idx..end_idx {
-                    let elt = *contents.offset(i);
-                    if CONSP(elt) && is_nursery_ptr(elt as *const c_void) {
-                        holds_nursery = true;
-                        trace_value_into_nursery(&mut g.nursery, elt);
+                if end_idx > start_idx && end_idx <= 1_000_000 {
+                    let contents = fam_base(core::ptr::addr_of_mut!((*v).contents));
+                    let mut holds_nursery = false;
+                    for i in start_idx..end_idx {
+                        let elt = *contents.offset(i);
+                        if CONSP(elt)
+                            && base != 0
+                            && (elt as usize).wrapping_sub(base) < NURSERY_SPAN_BYTES
+                        {
+                            holds_nursery = true;
+                            trace_value_into_nursery(&mut gc.nursery, elt);
+                        }
+                    }
+                    if holds_nursery {
+                        retained_vecs.push(v_addr);
                     }
                 }
-                if holds_nursery {
-                    retained_vecs.push(v_addr);
-                }
             }
-        }
-        g.nursery.young_vectors = retained_vecs;
+            gc.nursery.young_vectors = retained_vecs;
 
-        // 5. Scan live buffers' primary mutable Lisp lists (`undo_list_`, `local_var_alist_`, etc.).
-        let mut tail = *Vbuffer_alist.as_mut_ptr();
-        while CONSP(tail) {
-            let entry = XCAR(tail);
-            if CONSP(entry) {
-                let buf = XBUFFER(XCDR(entry));
-                if !buf.is_null() {
-                    trace_value_into_nursery(&mut g.nursery, BVAR!(buf, undo_list_));
-                    trace_value_into_nursery(&mut g.nursery, BVAR!(buf, local_var_alist_));
-                    trace_value_into_nursery(&mut g.nursery, BVAR!(buf, mark_));
-                    trace_value_into_nursery(&mut g.nursery, BVAR!(buf, keymap_));
+            // 5. Scan live buffers' primary mutable Lisp lists (`undo_list_`, `local_var_alist_`, etc.).
+            let mut tail = *Vbuffer_alist.as_mut_ptr();
+            while CONSP(tail) {
+                let entry = XCAR(tail);
+                if CONSP(entry) {
+                    let buf = XBUFFER(XCDR(entry));
+                    if !buf.is_null() {
+                        trace_value_into_nursery(&mut gc.nursery, BVAR!(buf, undo_list_));
+                        trace_value_into_nursery(&mut gc.nursery, BVAR!(buf, local_var_alist_));
+                        trace_value_into_nursery(&mut gc.nursery, BVAR!(buf, mark_));
+                        trace_value_into_nursery(&mut gc.nursery, BVAR!(buf, keymap_));
+                    }
                 }
+                tail = XCDR(tail);
             }
-            tail = XCDR(tail);
+
+            // 6. Enable root filter before dropping `&mut IsolateGcState` borrow for root scan.
+            gc.nursery.minor_filter_active = true;
+            gc.intercept_active = true;
         }
 
-        // 6. Scan C stack, `bc` frames, `specpdl`, static roots, threads via `intercept_mark_object`.
-        g.nursery.minor_filter_active = true;
-        INTERCEPT_ACTIVE.store(true, Ordering::Release);
-        drop(g);
         crate::alloc::gc_scan_minor_roots(false);
-        let mut g = engine().lock().expect("gc engine lock");
-        INTERCEPT_ACTIVE.store(false, Ordering::Release);
-        g.nursery.minor_filter_active = false;
+
+        let gc = &mut *current_gc_ptr();
+        gc.intercept_active = false;
+        gc.nursery.minor_filter_active = false;
 
         // 7. Trace transitively within NurseryArena only.
-        while let Some(cell) = g.nursery.minor_queue.pop() {
+        while let Some(cell) = gc.nursery.minor_queue.pop() {
             let car = (*cell).u.s.car;
             let cdr = (*cell).u.s.u.cdr;
-            trace_value_into_nursery(&mut g.nursery, car);
-            trace_value_into_nursery(&mut g.nursery, cdr);
+            trace_value_into_nursery(&mut gc.nursery, car);
+            trace_value_into_nursery(&mut gc.nursery, cdr);
         }
 
         // 8. Promote survivors into `oldbits` and reclaim dead nursery cells onto `free_list`.
         let mut live = 0usize;
         let mut reclaimed = 0usize;
         let mut promoted = 0usize;
-        g.nursery.free_list = core::ptr::null_mut();
+        gc.nursery.free_list = core::ptr::null_mut();
         for b in 0..NURSERY_BLOCKS {
-            let blk = g.nursery.blocks[b];
+            let blk = gc.nursery.blocks[b];
             for idx in 0..CONS_BLOCK_SIZE {
                 let cell = &raw mut (*blk).conses[idx];
                 let word = idx / BITS_PER_BITS_WORD;
                 let bit = (1 as bits_word) << (idx % BITS_PER_BITS_WORD);
                 if deadp((*cell).u.s.car) {
-                    g.nursery.oldbits[b][word] &= !bit;
-                    (*cell).u.s.u.chain = g.nursery.free_list;
-                    g.nursery.free_list = cell;
+                    gc.nursery.oldbits[b][word] &= !bit;
+                    (*cell).u.s.u.chain = gc.nursery.free_list;
+                    gc.nursery.free_list = cell;
                     continue;
                 }
                 if ((*blk).gcmarkbits[word] & bit) != 0 {
                     live += 1;
-                    if (g.nursery.oldbits[b][word] & bit) == 0 {
-                        g.nursery.oldbits[b][word] |= bit;
+                    if (gc.nursery.oldbits[b][word] & bit) == 0 {
+                        gc.nursery.oldbits[b][word] |= bit;
                         promoted += 1;
                     }
                     (*blk).gcmarkbits[word] &= !bit;
                 } else {
-                    g.nursery.oldbits[b][word] &= !bit;
+                    gc.nursery.oldbits[b][word] &= !bit;
                     (*cell).u.s.car = dead_object();
-                    (*cell).u.s.u.chain = g.nursery.free_list;
-                    g.nursery.free_list = cell;
+                    (*cell).u.s.u.chain = gc.nursery.free_list;
+                    gc.nursery.free_list = cell;
                     reclaimed += 1;
                 }
             }
         }
-        g.nursery.live_conses = live;
-        g.nursery.allocs_since_minor = 0;
-        g.nursery.bump_block = NURSERY_BLOCKS;
-        g.nursery.bump_idx = 0;
-        publish_nursery_fast_list(&mut g.nursery);
+        gc.nursery.live_conses = live;
+        gc.nursery.allocs_since_minor = 0;
+        gc.nursery.bump_block = NURSERY_BLOCKS;
+        gc.nursery.bump_idx = 0;
+        publish_nursery_fast_list(gc);
         *gc_in_progress.as_mut_ptr() = false;
 
         let us = (t0.elapsed().as_nanos() / 1000).max(1) as u64;
-        g.stats.minor_count += 1;
-        g.stats.minor_reclaimed_total += reclaimed as u64;
-        g.stats.minor_promoted_total += promoted as u64;
-        if g.stats.minor_durations_us.len() < 4096 {
-            g.stats.minor_durations_us.push(us);
+        gc.stats.minor_count += 1;
+        gc.stats.minor_reclaimed_total += reclaimed as u64;
+        gc.stats.minor_promoted_total += promoted as u64;
+        if gc.stats.minor_durations_us.len() < 4096 {
+            gc.stats.minor_durations_us.push(us);
         }
     }
 }
@@ -845,39 +988,43 @@ unsafe fn start_incremental_major() {
     let t0 = Instant::now();
     // SAFETY: Caller checked VM initialized, not purifying, not inhibited.
     unsafe {
-        let mut g = engine().lock().expect("gc engine lock");
         if major_phase() != MajorGcPhase::Idle {
             return;
         }
-        if g.nursery.initialized {
-            sync_nursery_fast_list_to_state(&mut g.nursery);
-            for b in 0..NURSERY_BLOCKS {
-                let blk = g.nursery.blocks[b];
-                if !blk.is_null() {
-                    (*blk).gcmarkbits.fill(0);
-                }
-            }
-        }
         crate::alloc::gc_clear_all_cons_markbits();
         pdumper_clear_current_marks_only();
-        g.major.gray_stack.clear();
-        g.major.visited_noncons.clear();
-        g.major.remark_black_roots.clear();
-        g.major.new_allocs_in_marking.clear();
-        g.major.major_seed_active = true;
-        INTERCEPT_ACTIVE.store(true, Ordering::Release);
-        MAJOR_PHASE.store(MajorGcPhase::Marking as u8, Ordering::Release);
-        drop(g);
+        {
+            let gc = &mut *current_gc_ptr();
+            if gc.major_phase != MajorGcPhase::Idle as u8 {
+                return;
+            }
+            if gc.nursery.initialized {
+                sync_nursery_fast_list_to_state(gc);
+                for b in 0..NURSERY_BLOCKS {
+                    let blk = gc.nursery.blocks[b];
+                    if !blk.is_null() {
+                        (*blk).gcmarkbits.fill(0);
+                    }
+                }
+            }
+            gc.major.gray_stack.clear();
+            gc.major.visited_noncons.clear();
+            gc.major.remark_black_roots.clear();
+            gc.major.new_allocs_in_marking.clear();
+            gc.major.major_seed_active = true;
+            gc.intercept_active = true;
+            gc.major_phase = MajorGcPhase::Marking as u8;
+        }
 
         crate::alloc::gc_seed_incremental_major_roots();
 
-        let mut g = engine().lock().expect("gc engine lock");
-        INTERCEPT_ACTIVE.store(false, Ordering::Release);
-        g.major.major_seed_active = false;
+        let gc = &mut *current_gc_ptr();
+        gc.intercept_active = false;
+        gc.major.major_seed_active = false;
         let us = (t0.elapsed().as_nanos() / 1000).max(1) as u64;
-        g.stats.major_mark_slices += 1;
-        if g.stats.major_slice_durations_us.len() < 4096 {
-            g.stats.major_slice_durations_us.push(us);
+        gc.stats.major_mark_slices += 1;
+        if gc.stats.major_slice_durations_us.len() < 4096 {
+            gc.stats.major_slice_durations_us.push(us);
         }
     }
 }
@@ -887,16 +1034,16 @@ unsafe fn step_major_mark_slice() {
     // SAFETY: Active Lisp thread at safepoint; only marks `cons_block.gcmarkbits` and pdumper
     // out-of-line mark bitmap, plus non-pdumper `visited_noncons`, never mutating `ARRAY_MARK_FLAG`.
     unsafe {
-        let mut g = engine().lock().expect("gc engine lock");
-        if major_phase() != MajorGcPhase::Marking {
+        let gc = &mut *current_gc_ptr();
+        if gc.major_phase != MajorGcPhase::Marking as u8 {
             return;
         }
-        if !g.major.new_allocs_in_marking.is_empty() {
-            let major = &mut g.major;
+        if !gc.major.new_allocs_in_marking.is_empty() {
+            let major = &mut gc.major;
             major.gray_stack.append(&mut major.new_allocs_in_marking);
         }
         let mut steps = 0usize;
-        while let Some(obj) = g.major.gray_stack.pop() {
+        while let Some(obj) = gc.major.gray_stack.pop() {
             steps += 1;
             if !FIXNUMP(obj) && !NILP(obj) && !deadp(obj) && !hash_unused_entry_key_p(obj) {
                 match XTYPE(obj) {
@@ -905,12 +1052,12 @@ unsafe fn step_major_mark_slice() {
                         let cell = raw as *mut Lisp_Cons;
                         if pdumper_object_p(raw as *mut c_void) {
                             if !pdumper_test_and_set_marked(raw as *const c_void) {
-                                g.major.gray_stack.push((*cell).u.s.car);
-                                g.major.gray_stack.push((*cell).u.s.u.cdr);
+                                gc.major.gray_stack.push((*cell).u.s.car);
+                                gc.major.gray_stack.push((*cell).u.s.u.cdr);
                             }
                         } else if !deadp((*cell).u.s.car) && !crate::alloc::gc_test_and_set_cons_mark(cell) {
-                            g.major.gray_stack.push((*cell).u.s.car);
-                            g.major.gray_stack.push((*cell).u.s.u.cdr);
+                            gc.major.gray_stack.push((*cell).u.s.car);
+                            gc.major.gray_stack.push((*cell).u.s.u.cdr);
                         }
                     }
                     Lisp_Type::Lisp_Symbol => {
@@ -919,30 +1066,30 @@ unsafe fn step_major_mark_slice() {
                         if pdumper_object_p(sym as *const c_void) {
                             if redir == SYMBOL_PLAINVAL {
                                 if !pdumper_test_and_set_marked(sym as *const c_void) {
-                                    g.major.gray_stack.push((*sym).u.s.name);
-                                    g.major.gray_stack.push((*sym).u.s.function);
-                                    g.major.gray_stack.push((*sym).u.s.plist);
+                                    gc.major.gray_stack.push((*sym).u.s.name);
+                                    gc.major.gray_stack.push((*sym).u.s.function);
+                                    gc.major.gray_stack.push((*sym).u.s.plist);
                                     let next_sym = (*sym).u.s.next;
                                     if !next_sym.is_null() {
-                                        g.major.gray_stack.push(make_lisp_symbol(next_sym));
+                                        gc.major.gray_stack.push(make_lisp_symbol(next_sym));
                                     }
-                                    g.major.gray_stack.push((*sym).u.s.val.value);
+                                    gc.major.gray_stack.push((*sym).u.s.val.value);
                                 }
-                            } else if g.major.visited_noncons.insert(obj as usize) {
-                                g.major.remark_black_roots.push(obj);
+                            } else if gc.major.visited_noncons.insert(obj as usize) {
+                                gc.major.remark_black_roots.push(obj);
                             }
-                        } else if g.major.visited_noncons.insert(obj as usize) {
-                            g.major.gray_stack.push((*sym).u.s.name);
-                            g.major.gray_stack.push((*sym).u.s.function);
-                            g.major.gray_stack.push((*sym).u.s.plist);
+                        } else if gc.major.visited_noncons.insert(obj as usize) {
+                            gc.major.gray_stack.push((*sym).u.s.name);
+                            gc.major.gray_stack.push((*sym).u.s.function);
+                            gc.major.gray_stack.push((*sym).u.s.plist);
                             let next_sym = (*sym).u.s.next;
                             if !next_sym.is_null() {
-                                g.major.gray_stack.push(make_lisp_symbol(next_sym));
+                                gc.major.gray_stack.push(make_lisp_symbol(next_sym));
                             }
                             if redir == SYMBOL_PLAINVAL {
-                                g.major.gray_stack.push((*sym).u.s.val.value);
+                                gc.major.gray_stack.push((*sym).u.s.val.value);
                             } else {
-                                g.major.remark_black_roots.push(obj);
+                                gc.major.remark_black_roots.push(obj);
                             }
                         }
                     }
@@ -956,7 +1103,7 @@ unsafe fn step_major_mark_slice() {
                                 if !pdumper_test_and_set_marked(vec as *const c_void) && sz > 0 && sz <= 1_000_000 {
                                     let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                     for i in 0..sz {
-                                        g.major.gray_stack.push(*contents.offset(i));
+                                        gc.major.gray_stack.push(*contents.offset(i));
                                     }
                                 }
                             } else {
@@ -970,7 +1117,7 @@ unsafe fn step_major_mark_slice() {
                                             let contents =
                                                 fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                             for i in 0..nslots {
-                                                g.major.gray_stack.push(*contents.offset(i));
+                                                gc.major.gray_stack.push(*contents.offset(i));
                                             }
                                         }
                                     }
@@ -980,7 +1127,7 @@ unsafe fn step_major_mark_slice() {
                                             let contents =
                                                 fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                             for i in start..nslots {
-                                                g.major.gray_stack.push(*contents.offset(i));
+                                                gc.major.gray_stack.push(*contents.offset(i));
                                             }
                                         }
                                     }
@@ -993,8 +1140,8 @@ unsafe fn step_major_mark_slice() {
                                             let _ = pdumper_test_and_set_marked(vec as *const c_void);
                                         }
                                         #[cfg(feature = "have_native_comp")]
-                                        if g.major.visited_noncons.insert(obj as usize) {
-                                            g.major.remark_black_roots.push(obj);
+                                        if gc.major.visited_noncons.insert(obj as usize) {
+                                            gc.major.remark_black_roots.push(obj);
                                         }
                                     }
                                     pvec_type::PVEC_OBARRAY => {
@@ -1006,7 +1153,7 @@ unsafe fn step_major_mark_slice() {
                                                 for i in 0..nbuckets {
                                                     let sym = *buckets.offset(i);
                                                     if !NILP(sym) {
-                                                        g.major.gray_stack.push(sym);
+                                                        gc.major.gray_stack.push(sym);
                                                     }
                                                 }
                                             }
@@ -1020,26 +1167,26 @@ unsafe fn step_major_mark_slice() {
                                                 for i in 0..slots {
                                                     let v = *(*h).key_and_value.offset(i);
                                                     if !hash_unused_entry_key_p(v) {
-                                                        g.major.gray_stack.push(v);
+                                                        gc.major.gray_stack.push(v);
                                                     }
                                                 }
                                             }
-                                        } else if g.major.visited_noncons.insert(obj as usize) {
-                                            g.major.remark_black_roots.push(obj);
+                                        } else if gc.major.visited_noncons.insert(obj as usize) {
+                                            gc.major.remark_black_roots.push(obj);
                                         }
                                     }
                                     _ => {
-                                        if g.major.visited_noncons.insert(obj as usize) {
-                                            g.major.remark_black_roots.push(obj);
+                                        if gc.major.visited_noncons.insert(obj as usize) {
+                                            gc.major.remark_black_roots.push(obj);
                                         }
                                     }
                                 }
                             }
-                        } else if g.major.visited_noncons.insert(obj as usize) {
+                        } else if gc.major.visited_noncons.insert(obj as usize) {
                             if (sz & PSEUDOVECTOR_FLAG) == 0 && sz > 0 && sz <= 1_000_000 {
                                 let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                 for i in 0..sz {
-                                    g.major.gray_stack.push(*contents.offset(i));
+                                    gc.major.gray_stack.push(*contents.offset(i));
                                 }
                             } else {
                                 let ptype = PSEUDOVECTOR_TYPE(vec);
@@ -1052,7 +1199,7 @@ unsafe fn step_major_mark_slice() {
                                             let contents =
                                                 fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                             for i in 0..nslots {
-                                                g.major.gray_stack.push(*contents.offset(i));
+                                                gc.major.gray_stack.push(*contents.offset(i));
                                             }
                                         }
                                     }
@@ -1062,7 +1209,7 @@ unsafe fn step_major_mark_slice() {
                                             let contents =
                                                 fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                             for i in start..nslots {
-                                                g.major.gray_stack.push(*contents.offset(i));
+                                                gc.major.gray_stack.push(*contents.offset(i));
                                             }
                                         }
                                     }
@@ -1070,7 +1217,7 @@ unsafe fn step_major_mark_slice() {
                                     pvec_type::PVEC_SUBR => {
                                         #[cfg(feature = "have_native_comp")]
                                         {
-                                            g.major.remark_black_roots.push(obj);
+                                            gc.major.remark_black_roots.push(obj);
                                         }
                                     }
                                     pvec_type::PVEC_OBARRAY => {
@@ -1081,7 +1228,7 @@ unsafe fn step_major_mark_slice() {
                                             for i in 0..nbuckets {
                                                 let sym = *buckets.offset(i);
                                                 if !NILP(sym) {
-                                                    g.major.gray_stack.push(sym);
+                                                    gc.major.gray_stack.push(sym);
                                                 }
                                             }
                                         }
@@ -1094,16 +1241,16 @@ unsafe fn step_major_mark_slice() {
                                                 for i in 0..slots {
                                                     let v = *(*h).key_and_value.offset(i);
                                                     if !hash_unused_entry_key_p(v) {
-                                                        g.major.gray_stack.push(v);
+                                                        gc.major.gray_stack.push(v);
                                                     }
                                                 }
                                             }
                                         } else {
-                                            g.major.remark_black_roots.push(obj);
+                                            gc.major.remark_black_roots.push(obj);
                                         }
                                     }
                                     _ => {
-                                        g.major.remark_black_roots.push(obj);
+                                        gc.major.remark_black_roots.push(obj);
                                     }
                                 }
                             }
@@ -1117,12 +1264,12 @@ unsafe fn step_major_mark_slice() {
                                     if !pdumper_cold_object_p(s as *const c_void) {
                                         let _ = pdumper_test_and_set_marked(s as *const c_void);
                                     }
-                                } else if g.major.visited_noncons.insert(obj as usize) {
-                                    g.major.remark_black_roots.push(obj);
+                                } else if gc.major.visited_noncons.insert(obj as usize) {
+                                    gc.major.remark_black_roots.push(obj);
                                 }
-                            } else if g.major.visited_noncons.insert(obj as usize) {
+                            } else if gc.major.visited_noncons.insert(obj as usize) {
                                 if !(*s).u.s.intervals.is_null() {
-                                    g.major.remark_black_roots.push(obj);
+                                    gc.major.remark_black_roots.push(obj);
                                 }
                             }
                         }
@@ -1130,7 +1277,7 @@ unsafe fn step_major_mark_slice() {
                     Lisp_Type::Lisp_Float => {
                         let f = XFLOAT(obj);
                         if !f.is_null() && !pdumper_object_p(f as *const c_void) {
-                            let _ = g.major.visited_noncons.insert(obj as usize);
+                            let _ = gc.major.visited_noncons.insert(obj as usize);
                         }
                     }
                     _ => {}
@@ -1141,15 +1288,15 @@ unsafe fn step_major_mark_slice() {
             }
         }
 
-        let finished_marking = g.major.gray_stack.is_empty() && g.major.new_allocs_in_marking.is_empty();
+        let finished_marking = gc.major.gray_stack.is_empty() && gc.major.new_allocs_in_marking.is_empty();
         let us = (t0.elapsed().as_nanos() / 1000).max(1) as u64;
-        g.stats.major_mark_slices += 1;
-        if g.stats.major_slice_durations_us.len() < 4096 {
-            g.stats.major_slice_durations_us.push(us);
+        gc.stats.major_mark_slices += 1;
+        if gc.stats.major_slice_durations_us.len() < 4096 {
+            gc.stats.major_slice_durations_us.push(us);
         }
 
         if finished_marking {
-            MAJOR_PHASE.store(MajorGcPhase::Remark as u8, Ordering::Release);
+            gc.major_phase = MajorGcPhase::Remark as u8;
         }
     }
 }
@@ -1159,18 +1306,18 @@ unsafe fn step_major_remark_slice() {
     // SAFETY: Active Lisp thread at safepoint; runs bounded remark & non-cons sweep on its own slice.
     unsafe {
         let (remark_list, visited, dirty, nursery_rem, new_allocs, late_gray, mut young_vecs) = {
-            let mut g = engine().lock().expect("gc engine lock");
-            if major_phase() != MajorGcPhase::Remark {
+            let gc = &mut *current_gc_ptr();
+            if gc.major_phase != MajorGcPhase::Remark as u8 {
                 return;
             }
             (
-                core::mem::take(&mut g.major.remark_black_roots),
-                core::mem::take(&mut g.major.visited_noncons),
-                core::mem::take(&mut g.nursery.dirty_old_conses),
-                core::mem::take(&mut g.nursery.remembered_nursery),
-                core::mem::take(&mut g.major.new_allocs_in_marking),
-                core::mem::take(&mut g.major.gray_stack),
-                core::mem::take(&mut g.nursery.young_vectors),
+                core::mem::take(&mut gc.major.remark_black_roots),
+                core::mem::take(&mut gc.major.visited_noncons),
+                core::mem::take(&mut gc.nursery.dirty_old_conses),
+                core::mem::take(&mut gc.nursery.remembered_nursery),
+                core::mem::take(&mut gc.major.new_allocs_in_marking),
+                core::mem::take(&mut gc.major.gray_stack),
+                core::mem::take(&mut gc.nursery.young_vectors),
             )
         };
 
@@ -1184,44 +1331,44 @@ unsafe fn step_major_remark_slice() {
             &mut young_vecs,
         );
 
-        let mut g = engine().lock().expect("gc engine lock");
-        if g.nursery.young_vectors.is_empty() {
-            g.nursery.young_vectors = young_vecs;
+        let gc = &mut *current_gc_ptr();
+        if gc.nursery.young_vectors.is_empty() {
+            gc.nursery.young_vectors = young_vecs;
         } else {
-            g.nursery.young_vectors.extend(young_vecs);
+            gc.nursery.young_vectors.extend(young_vecs);
         }
-        sweep_nursery_cells_locked(&mut g.nursery);
-        g.major.sweep_cursor = cursor;
-        g.major.sweep_prev = core::ptr::null_mut();
-        g.major.sweep_first_block = cursor;
-        g.major.sweep_first_lim = first_lim;
-        g.major.sweep_used = 0;
-        g.major.sweep_free = 0;
-        MAJOR_PHASE.store(MajorGcPhase::Sweeping as u8, Ordering::Release);
-        g.stats.major_mark_slices += 1;
+        sweep_nursery_cells_locked(gc);
+        gc.major.sweep_cursor = cursor;
+        gc.major.sweep_prev = core::ptr::null_mut();
+        gc.major.sweep_first_block = cursor;
+        gc.major.sweep_first_lim = first_lim;
+        gc.major.sweep_used = 0;
+        gc.major.sweep_free = 0;
+        gc.major_phase = MajorGcPhase::Sweeping as u8;
+        gc.stats.major_mark_slices += 1;
         let remark_us = (t0.elapsed().as_nanos() / 1000).max(1) as u64;
-        if g.stats.major_slice_durations_us.len() < 4096 {
-            g.stats.major_slice_durations_us.push(remark_us);
+        if gc.stats.major_slice_durations_us.len() < 4096 {
+            gc.stats.major_slice_durations_us.push(remark_us);
         }
     }
 }
 
 unsafe fn step_major_sweep_slice() {
     let t0 = Instant::now();
-    // SAFETY: Sweeps up to 8 `cons_block`s along `sweep_cursor` without disturbing mutator.
+    // SAFETY: Sweeps up to 8 `cons_block`s along `sweep_cursor` without holding `&mut IsolateGcState`.
     unsafe {
         let (mut cursor, mut prev, first_blk, first_lim, mut used, mut free) = {
-            let g = engine().lock().expect("gc engine lock");
-            if major_phase() != MajorGcPhase::Sweeping {
+            let gc = &*current_gc_ptr();
+            if gc.major_phase != MajorGcPhase::Sweeping as u8 {
                 return;
             }
             (
-                g.major.sweep_cursor,
-                g.major.sweep_prev,
-                g.major.sweep_first_block,
-                g.major.sweep_first_lim,
-                g.major.sweep_used,
-                g.major.sweep_free,
+                gc.major.sweep_cursor,
+                gc.major.sweep_prev,
+                gc.major.sweep_first_block,
+                gc.major.sweep_first_lim,
+                gc.major.sweep_used,
+                gc.major.sweep_free,
             )
         };
 
@@ -1244,35 +1391,43 @@ unsafe fn step_major_sweep_slice() {
             }
         }
 
-        let mut g = engine().lock().expect("gc engine lock");
-        g.major.sweep_cursor = cursor;
-        g.major.sweep_prev = prev;
-        g.major.sweep_used = used;
-        g.major.sweep_free = free;
-        g.stats.major_sweep_slices += 1;
-        let us = (t0.elapsed().as_nanos() / 1000).max(1) as u64;
-        if g.stats.major_slice_durations_us.len() < 4096 {
-            g.stats.major_slice_durations_us.push(us);
-        }
-
-        if cursor.is_null() {
-            if g.nursery.initialized {
-                publish_nursery_fast_list(&mut g.nursery);
+        let finished = {
+            let gc = &mut *current_gc_ptr();
+            gc.major.sweep_cursor = cursor;
+            gc.major.sweep_prev = prev;
+            gc.major.sweep_used = used;
+            gc.major.sweep_free = free;
+            gc.stats.major_sweep_slices += 1;
+            let us = (t0.elapsed().as_nanos() / 1000).max(1) as u64;
+            if gc.stats.major_slice_durations_us.len() < 4096 {
+                gc.stats.major_slice_durations_us.push(us);
             }
-            MAJOR_PHASE.store(MajorGcPhase::Idle as u8, Ordering::Release);
-            g.stats.major_completed += 1;
-            drop(g);
+
+            if cursor.is_null() {
+                if gc.nursery.initialized {
+                    publish_nursery_fast_list(gc);
+                }
+                gc.major_phase = MajorGcPhase::Idle as u8;
+                gc.stats.major_completed += 1;
+                true
+            } else {
+                false
+            }
+        };
+
+        if finished {
             crate::alloc::gc_finish_incremental_major(used, free);
             crate::jit::bump_function_def_epoch();
         }
     }
 }
 
-unsafe fn sweep_nursery_cells_locked(n: &mut NurseryState) {
+unsafe fn sweep_nursery_cells_locked(gc: &mut IsolateGcState) {
+    let n = &mut gc.nursery;
     if !n.initialized {
         return;
     }
-    // SAFETY: Caller holds GC lock during Atomic Remark / Full GC sweep.
+    // SAFETY: Caller owns GC state during Atomic Remark / Full GC sweep.
     unsafe {
         n.free_list = core::ptr::null_mut();
         let mut live = 0usize;
@@ -1305,7 +1460,7 @@ unsafe fn sweep_nursery_cells_locked(n: &mut NurseryState) {
         n.allocs_since_minor = 0;
         n.bump_block = NURSERY_BLOCKS;
         n.bump_idx = 0;
-        MINOR_PENDING.store(false, Ordering::Release);
+        gc.minor_pending = false;
     }
 }
 
@@ -1323,69 +1478,68 @@ pub unsafe fn prepare_for_full_gc() {
             crate::alloc::gc_clear_all_cons_markbits();
             pdumper_clear_current_marks_only();
         }
-        let mut g = engine().lock().expect("gc engine lock");
-        if g.nursery.initialized {
-            sync_nursery_fast_list_to_state(&mut g.nursery);
+        let gc = &mut *current_gc_ptr();
+        if gc.nursery.initialized {
+            sync_nursery_fast_list_to_state(gc);
             for b in 0..NURSERY_BLOCKS {
-                let blk = g.nursery.blocks[b];
+                let blk = gc.nursery.blocks[b];
                 if !blk.is_null() {
                     (*blk).gcmarkbits.fill(0);
                 }
             }
         }
-        g.major.gray_stack.clear();
-        g.major.visited_noncons.clear();
-        g.major.remark_black_roots.clear();
-        g.major.new_allocs_in_marking.clear();
-        g.major.major_seed_active = false;
-        g.nursery.remembered_nursery.clear();
-        g.nursery.dirty_old_conses.clear();
-        g.nursery.young_vectors.clear();
-        g.nursery.minor_filter_active = false;
-        INTERCEPT_ACTIVE.store(false, Ordering::Release);
-        MAJOR_PHASE.store(MajorGcPhase::Idle as u8, Ordering::Release);
-        MINOR_PENDING.store(false, Ordering::Release);
+        gc.major.gray_stack.clear();
+        gc.major.visited_noncons.clear();
+        gc.major.remark_black_roots.clear();
+        gc.major.new_allocs_in_marking.clear();
+        gc.major.major_seed_active = false;
+        gc.nursery.remembered_nursery.clear();
+        gc.nursery.dirty_old_conses.clear();
+        gc.nursery.young_vectors.clear();
+        gc.nursery.minor_filter_active = false;
+        gc.intercept_active = false;
+        gc.major_phase = MajorGcPhase::Idle as u8;
+        gc.minor_pending = false;
     }
 }
 
 /// Mark Nursery surviving cons cells right after full GC mark stack completes, and sweep nursery
 /// cells inside `gc_sweep()`. Returns `(nursery_live, nursery_free)` to add to `gcstat`.
 pub unsafe fn finalize_full_gc_nursery() -> (usize, usize) {
-    // SAFETY: Runs during `gc_sweep()` under VM lock after all roots were marked.
+    // SAFETY: Runs during `gc_sweep()` under isolate/VM ownership after all roots were marked.
     unsafe {
-        let mut g = engine().lock().expect("gc engine lock");
-        if !g.nursery.initialized {
+        let gc = &mut *current_gc_ptr();
+        if !gc.nursery.initialized {
             return (0, 0);
         }
-        sync_nursery_fast_list_to_state(&mut g.nursery);
-        sweep_nursery_cells_locked(&mut g.nursery);
-        publish_nursery_fast_list(&mut g.nursery);
-        let used = g.nursery.live_conses;
-        let free = g.nursery.total_conses.saturating_sub(used);
+        sync_nursery_fast_list_to_state(gc);
+        sweep_nursery_cells_locked(gc);
+        publish_nursery_fast_list(gc);
+        let used = gc.nursery.live_conses;
+        let free = gc.nursery.total_conses.saturating_sub(used);
         (used, free)
     }
 }
 
 /// Return current `(nursery_live, nursery_free)` counts without re-sweeping `NurseryArena`.
 pub fn nursery_live_and_free() -> (usize, usize) {
-    let delta = /* SAFETY: Read VM-thread-local live delta under VM lock. */ unsafe {
-        *NURSERY_FAST_LIVE_DELTA.as_ptr()
-    };
-    let g = engine().lock().expect("gc engine lock");
-    if !g.nursery.initialized {
+    // SAFETY: Short-scoped read of active isolate's nursery counts.
+    let gc = unsafe { &*current_gc_ptr() };
+    if !gc.nursery.initialized {
         return (0, 0);
     }
-    let used = if g.nursery.fast_published {
+    let delta = gc.fast_live_delta;
+    let used = if gc.nursery.fast_published {
         if delta >= 0 {
-            g.nursery.live_conses.saturating_add(delta as usize)
+            gc.nursery.live_conses.saturating_add(delta as usize)
         } else {
-            g.nursery.live_conses.saturating_sub((-delta) as usize)
+            gc.nursery.live_conses.saturating_sub((-delta) as usize)
         }
     } else {
-        g.nursery.live_conses
+        gc.nursery.live_conses
     }
-    .min(g.nursery.total_conses);
-    let free = g.nursery.total_conses.saturating_sub(used);
+    .min(gc.nursery.total_conses);
+    let free = gc.nursery.total_conses.saturating_sub(used);
     (used, free)
 }
 
@@ -1424,40 +1578,39 @@ DEFUN!(
             major_p50,
             major_p99,
         ) = {
-            let g = engine().lock().expect("gc engine lock");
-            let phase_str = match major_phase() {
-                MajorGcPhase::Idle => "idle",
-                MajorGcPhase::Marking => "marking",
-                MajorGcPhase::Remark => "remark",
-                MajorGcPhase::Sweeping => "sweeping",
+            // SAFETY: Short-scoped snapshot copy before calling Lisp object allocators.
+            let gc = unsafe { &*current_gc_ptr() };
+            let phase_str = match gc.major_phase {
+                1 => "marking",
+                2 => "sweeping",
+                3 => "remark",
+                _ => "idle",
             };
-            let delta = /* SAFETY: Active VM lock reading mutator live delta. */ unsafe {
-                *NURSERY_FAST_LIVE_DELTA.as_ptr()
-            };
-            let live_now = if g.nursery.fast_published {
+            let delta = gc.fast_live_delta;
+            let live_now = if gc.nursery.fast_published {
                 if delta >= 0 {
-                    g.nursery.live_conses.saturating_add(delta as usize)
+                    gc.nursery.live_conses.saturating_add(delta as usize)
                 } else {
-                    g.nursery.live_conses.saturating_sub((-delta) as usize)
+                    gc.nursery.live_conses.saturating_sub((-delta) as usize)
                 }
             } else {
-                g.nursery.live_conses
+                gc.nursery.live_conses
             }
-            .min(g.nursery.total_conses);
+            .min(gc.nursery.total_conses);
             (
                 live_now,
-                g.nursery.total_conses,
+                gc.nursery.total_conses,
                 phase_str,
-                g.stats.minor_count,
-                g.stats.minor_reclaimed_total,
-                g.stats.minor_promoted_total,
-                percentile_us(&g.stats.minor_durations_us, 50),
-                percentile_us(&g.stats.minor_durations_us, 99),
-                g.stats.major_completed,
-                g.stats.major_mark_slices,
-                g.stats.major_sweep_slices,
-                percentile_us(&g.stats.major_slice_durations_us, 50),
-                percentile_us(&g.stats.major_slice_durations_us, 99),
+                gc.stats.minor_count,
+                gc.stats.minor_reclaimed_total,
+                gc.stats.minor_promoted_total,
+                percentile_us(&gc.stats.minor_durations_us, 50),
+                percentile_us(&gc.stats.minor_durations_us, 99),
+                gc.stats.major_completed,
+                gc.stats.major_mark_slices,
+                gc.stats.major_sweep_slices,
+                percentile_us(&gc.stats.major_slice_durations_us, 50),
+                percentile_us(&gc.stats.major_slice_durations_us, 99),
             )
         };
         let mut items = [
@@ -1504,8 +1657,10 @@ DEFUN!(
     doc: "Reset generational nursery and incremental GC telemetry counters.",
     (),
     {
-        let mut g = engine().lock().expect("gc engine lock");
-        g.stats = GcStats::default();
+        // SAFETY: Short-scoped mutation of active isolate's GC stats.
+        unsafe {
+            (*current_gc_ptr()).stats = GcStats::default();
+        }
         Qt()
     }
 );
@@ -1541,5 +1696,42 @@ mod tests {
         assert_eq!(percentile_us(&samples, 0), 100);
         assert_eq!(percentile_us(&samples, 50), 300);
         assert_eq!(percentile_us(&samples, 100), 500);
+    }
+
+    #[cfg(feature = "isolate_vm")]
+    #[test]
+    fn dual_isolate_gc_state_and_idempotent_teardown() {
+        let mut ctx_a = crate::sys::isolate::IsolateContext::new();
+        let mut ctx_b = crate::sys::isolate::IsolateContext::new();
+
+        let ptr_a = {
+            // SAFETY: `ctx_a` is uniquely owned and active for this block.
+            let _guard_a =
+                unsafe { crate::sys::isolate::IsolateScopeGuard::enter(&raw mut *ctx_a) };
+            // SAFETY: Active isolate provides valid non-null GC pointer.
+            unsafe {
+                let ptr = current_gc_ptr();
+                (*ptr).minor_pending = true;
+                (*ptr).stats.minor_count = 7;
+                ptr
+            }
+        };
+
+        {
+            // SAFETY: `ctx_b` is uniquely owned and active for this block.
+            let _guard_b =
+                unsafe { crate::sys::isolate::IsolateScopeGuard::enter(&raw mut *ctx_b) };
+            // SAFETY: Active isolate provides valid non-null GC pointer; double teardown is idempotent.
+            unsafe {
+                let ptr_b = current_gc_ptr();
+                assert_ne!(ptr_a, ptr_b);
+                assert!(!(*ptr_b).minor_pending);
+                assert_eq!((*ptr_b).stats.minor_count, 0);
+                teardown_isolate_gc(&mut *ptr_b);
+                teardown_isolate_gc(&mut *ptr_b);
+                assert_eq!((*ptr_b).nursery_base, 0);
+                assert!(!(*ptr_b).nursery.initialized);
+            }
+        }
     }
 }

@@ -8281,6 +8281,29 @@ unsafe extern "C-unwind" fn init_frame_once_for_pdumper ()
   }
 }
 
+#[cfg (feature = "isolate_vm")]
+pub(crate) unsafe fn teardown_isolate_frame_glyphs ()
+{
+  // SAFETY: Single-owner isolate shutdown while `Vframe_list` and window/vector blocks are still
+  // intact; releases per-frame glyph matrices and glyph pools and clears frame lists.
+  unsafe {
+    let mut tail = *Vframe_list.as_ptr ();
+    while CONSP (tail) {
+      let fobj = XCAR (tail);
+      if FRAMEP (fobj) {
+        let f = XFRAME (fobj);
+        if !f.is_null () {
+          crate::xfaces::free_frame_faces (f);
+          free_glyphs (f);
+        }
+      }
+      tail = XCDR (tail);
+    }
+    (*Vframe_list.as_mut_ptr ()) = Qnil ();
+    (*selected_frame.as_mut_ptr ()) = Qnil ();
+  }
+}
+
 /* The `DEFVAR_*` variables this C file owns: C's storage is `globals.f_<vname>`
    (lisp.h 3495-3530), and in the port the mirror (`include/globals.rs`) declares the names in
    its `variables` module while the owning unit defines them here (status §3.29).  */

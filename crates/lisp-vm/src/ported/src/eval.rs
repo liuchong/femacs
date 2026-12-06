@@ -5758,3 +5758,26 @@ pub(crate) fn pre_register_eval_globals ()
 {
   crate::sys::isolate::pre_register_global (&Vinternal_interpreter_environment);
 }
+
+#[cfg (feature = "isolate_vm")]
+pub(crate) unsafe fn teardown_isolate_handlers ()
+{
+  // SAFETY: Single-owner isolate shutdown after Lisp execution stops; frees the thread's
+  // `handlerlist_sentinel` and cached handler nodes along its `nextfree` chain.
+  unsafe {
+    let thr = *current_thread.as_ptr ();
+    if !thr.is_null () {
+      let sentinel = (*thr).m_handlerlist_sentinel;
+      (*thr).m_handlerlist_sentinel = std::ptr::null_mut ();
+      (*thr).m_handlerlist = std::ptr::null_mut ();
+      let mut h = sentinel;
+      let mut guard = 0usize;
+      while !h.is_null () && guard < 65_536 {
+        let next = (*h).nextfree;
+        xfree (h as *mut c_void);
+        h = next;
+        guard += 1;
+      }
+    }
+  }
+}

@@ -892,3 +892,16 @@ pub unsafe extern "C-unwind" fn syms_of_terminal ()
 
   }
 }
+
+#[cfg (feature = "isolate_vm")]
+pub(crate) unsafe fn teardown_isolate_terminals ()
+{
+  // SAFETY: Runs on single-owner isolate shutdown after `teardown_isolate_frame_glyphs`
+  // cleared `selected_frame` and before `vector_blocks` / `cons_block` teardown.
+  unsafe {
+    while !(*terminal_list.as_ptr ()).is_null () {
+      let term = *terminal_list.as_ptr ();
+      delete_terminal_internal (term);
+    }
+  }
+}

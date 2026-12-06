@@ -5,7 +5,6 @@
 
 use core::ffi::{c_int, c_uchar, c_void};
 use core::mem::offset_of;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::alloc::{Fcons, list1, list2, list3, list4};
 use crate::bytecode::bc_frame;
@@ -14,20 +13,6 @@ use crate::nonlocal::{
     HostUnwindOutcome, catch_vm_nonlocal_or_host_exit, check_and_propagate_comp_native_exit,
     set_comp_native_exit, set_comp_native_host_exit,
 };
-
-/// Monotonic epoch incremented whenever any symbol function binding or advice changes,
-/// invalidating bytecode inline caches and direct JIT self-call checks in `O(1)`.
-pub static FUNCTION_DEF_EPOCH: AtomicU64 = AtomicU64::new(1);
-
-#[inline(always)]
-pub fn bump_function_def_epoch() {
-    FUNCTION_DEF_EPOCH.fetch_add(1, Ordering::Release);
-}
-
-#[inline(always)]
-pub fn current_function_def_epoch() -> u64 {
-    FUNCTION_DEF_EPOCH.load(Ordering::Acquire)
-}
 
 /// Entry signature of every Cranelift-compiled Tier 1 / Tier 2 function:
 /// `(ctx: *mut JitCallCtx, args_ptr: *const u64, nargs: i64) -> u64`.
@@ -50,7 +35,7 @@ pub struct JitCallCtx {
     pub self_entry: usize,
     pub self_sym: u64,
     pub expected_epoch: u64,
-    pub epoch_ptr: *const AtomicU64,
+    pub epoch_ptr: *const u64,
 }
 
 pub const CTX_OFF_FUN: i32 = offset_of!(JitCallCtx, fun) as i32;
@@ -774,8 +759,8 @@ pub unsafe fn invoke_jit_entry(
             _pad: 0,
             self_entry: entry as usize,
             self_sym: self_sym.map(|s| s as u64).unwrap_or(0),
-            expected_epoch: current_function_def_epoch(),
-            epoch_ptr: &raw const FUNCTION_DEF_EPOCH,
+            expected_epoch: crate::jit::current_function_def_epoch(),
+            epoch_ptr: crate::jit::function_def_epoch_ptr(),
         };
 
         let result = entry(&raw mut ctx, frame_base as *const u64, actual_nargs as i64);
