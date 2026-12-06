@@ -520,7 +520,7 @@ DEFUN! ("or", For, Sor, 0, UNEVALLED, 0,
     {
       let arg: Lisp_Object = XCAR (args);
       args = XCDR (args);
-      val = eval_sub (arg);
+      val = eval_sub_arg_fast (arg);
       if !NILP (val)
 	{ break; }
     }
@@ -539,7 +539,7 @@ DEFUN! ("and", Fand, Sand, 0, UNEVALLED, 0,
     {
       let arg: Lisp_Object = XCAR (args);
       args = XCDR (args);
-      val = eval_sub (arg);
+      val = eval_sub_arg_fast (arg);
       if NILP (val)
 	{ break; }
     }
@@ -594,7 +594,7 @@ DEFUN! ("progn", Fprogn, Sprogn, 0, UNEVALLED, 0,
     {
       let form: Lisp_Object = XCAR (body);
       body = XCDR (body);
-      val = eval_sub (form);
+      val = eval_sub_arg_fast (form);
     }
 
   return val;
@@ -699,7 +699,7 @@ DEFUN! ("setq", Fsetq, Ssetq, 0, UNEVALLED, 0,
 	{ xsignal2 (Qwrong_number_of_arguments (), Qsetq (), make_fixnum (nargs + 1)); }
       let arg: Lisp_Object = XCAR (tail);
       tail = XCDR (tail);
-      val = eval_sub (arg);
+      val = eval_sub_arg_fast (arg);
       /* Like for eval_sub, we do not check declared_special here since
 	 it's been done when let-binding.  */
       let lex_binding: Lisp_Object
@@ -1451,10 +1451,16 @@ DEFUN! ("while", Fwhile, Swhile, 1, UNEVALLED, 0,
 
   test = XCAR (args);
   body = XCDR (args);
-  while !NILP (eval_sub (test))
+  while !NILP (eval_sub_arg_fast (test))
     {
       maybe_quit ();
-      prog_ignore (body);
+      if CONSP (body) && NILP (XCDR (body))
+        {
+          if !crate::host_runtime::is_host_exit_unwinding ()
+            { eval_sub_arg_fast (XCAR (body)); }
+        }
+      else
+        { prog_ignore (body); }
     }
 
   return Qnil ();
@@ -2804,6 +2810,37 @@ pub extern "C-unwind" fn grow_specpdl_allocation ()
   }
 }
 
+#[inline(always)]
+unsafe fn eval_sub_arg_fast (form: Lisp_Object) -> Lisp_Object
+{
+  // SAFETY: Called on the active Lisp thread inside evaluator frames (`eval_sub`/`Fsetq`/`Fprogn`/`Fwhile`/`apply_lambda`) with rooted VM state.
+  unsafe {
+    if FIXNUMP (form)
+      { return form; }
+    if SYMBOLP (form)
+      {
+        let lex_binding: Lisp_Object
+          = assq_lexenv (form, (*Vinternal_interpreter_environment.as_mut_ptr ()));
+        if !NILP (lex_binding)
+          { return XCDR (lex_binding); }
+        if BARE_SYMBOL_P (form)
+          {
+            let s: *mut Lisp_Symbol = XBARE_SYMBOL (form);
+            if (((*s).u.s.bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT) == SYMBOL_PLAINVAL
+              {
+                let v: Lisp_Object = (*s).u.s.val.value;
+                if !BASE_EQ (v, Qunbound ())
+                  { return v; }
+              }
+          }
+        return Fsymbol_value (form);
+      }
+    if !CONSP (form)
+      { return form; }
+    eval_sub (form)
+  }
+}
+
 /* Eval a sub-expression of the current expression (i.e. in the same
    lexical scope).  */
 #[unsafe(no_mangle)]
@@ -2812,6 +2849,8 @@ pub extern "C-unwind" fn eval_sub (form: Lisp_Object) -> Lisp_Object
   // SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`.
   unsafe {
   let mut form: Lisp_Object = form;   // C assigns to its parameter
+  if FIXNUMP (form)
+    { return form; }
   if SYMBOLP (form)
     {
       /* Look up its binding in the lexical environment.
@@ -2819,7 +2858,19 @@ pub extern "C-unwind" fn eval_sub (form: Lisp_Object) -> Lisp_Object
 	 already did that when let-binding the variable.  */
       let lex_binding: Lisp_Object
 	= assq_lexenv (form, (*Vinternal_interpreter_environment.as_mut_ptr ()));
-      return if !NILP (lex_binding) { XCDR (lex_binding) } else { Fsymbol_value (form) };
+      if !NILP (lex_binding)
+	{ return XCDR (lex_binding); }
+      if BARE_SYMBOL_P (form)
+	{
+	  let s: *mut Lisp_Symbol = XBARE_SYMBOL (form);
+	  if (((*s).u.s.bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT) == SYMBOL_PLAINVAL
+	    {
+	      let v: Lisp_Object = (*s).u.s.val.value;
+	      if !BASE_EQ (v, Qunbound ())
+		{ return v; }
+	    }
+	}
+      return Fsymbol_value (form);
     }
 
   if !CONSP (form)
@@ -2911,10 +2962,27 @@ pub extern "C-unwind" fn eval_sub (form: Lisp_Object) -> Lisp_Object
 		}
 	      else if numargs == 1
 		{
-		  let a0: Lisp_Object = eval_sub (XCAR (args_left));
+		  let a0: Lisp_Object = eval_sub_arg_fast (XCAR (args_left));
 		  *argvals_ptr.offset (0) = a0;
 		  set_backtrace_args (specpdl_ref_to_ptr (count), argvals_ptr, 1);
 		  val = (((*XSUBR (fun)).function.aMANY).unwrap ()) (1, argvals_ptr);
+		}
+	      else if numargs == 2
+		{
+		  let arg0: Lisp_Object = XCAR (args_left);
+		  let arg1: Lisp_Object = XCAR (XCDR (args_left));
+		  let a0: Lisp_Object = eval_sub_arg_fast (arg0);
+		  *argvals_ptr.offset (0) = a0;
+		  let a1: Lisp_Object = if CONSP (arg1) && !FIXNUMP (a0) && !NILP (a0)
+		    {
+		      let _argvals_span = crate::roots::ScopedRawSpan::new (argvals_ptr, 1);
+		      eval_sub (arg1)
+		    }
+		  else
+		    { eval_sub_arg_fast (arg1) };
+		  *argvals_ptr.offset (1) = a1;
+		  set_backtrace_args (specpdl_ref_to_ptr (count), argvals_ptr, 2);
+		  val = (((*XSUBR (fun)).function.aMANY).unwrap ()) (2, argvals_ptr);
 		}
 	      else if numargs <= 8
 		{
@@ -2928,7 +2996,7 @@ pub extern "C-unwind" fn eval_sub (form: Lisp_Object) -> Lisp_Object
 			args_left = XCDR (args_left);
 			if CONSP (arg) && has_heap_arg && argvals_span.is_none ()
 			  { argvals_span = Some (crate::roots::ScopedRawSpan::new (argvals_ptr, argnum as usize)); }
-			let val_arg: Lisp_Object = eval_sub (arg);
+			let val_arg: Lisp_Object = eval_sub_arg_fast (arg);
 			*argvals_ptr.offset (argnum) = val_arg;
 			argnum += 1;
 			if let Some (span) = argvals_span.as_mut ()
@@ -2983,9 +3051,25 @@ pub extern "C-unwind" fn eval_sub (form: Lisp_Object) -> Lisp_Object
 		}
 	      else if numargs == 1
 		{
-		  let a0: Lisp_Object = eval_sub (XCAR (args_left));
+		  let a0: Lisp_Object = eval_sub_arg_fast (XCAR (args_left));
 		  *argvals_ptr.offset (0) = a0;
 		  set_backtrace_args (specpdl_ref_to_ptr (count), argvals_ptr, 1);
+		}
+	      else if numargs == 2
+		{
+		  let arg0: Lisp_Object = XCAR (args_left);
+		  let arg1: Lisp_Object = XCAR (XCDR (args_left));
+		  let a0: Lisp_Object = eval_sub_arg_fast (arg0);
+		  *argvals_ptr.offset (0) = a0;
+		  let a1: Lisp_Object = if CONSP (arg1) && !FIXNUMP (a0) && !NILP (a0)
+		    {
+		      let _argvals_span = crate::roots::ScopedRawSpan::new (argvals_ptr, 1);
+		      eval_sub (arg1)
+		    }
+		  else
+		    { eval_sub_arg_fast (arg1) };
+		  *argvals_ptr.offset (1) = a1;
+		  set_backtrace_args (specpdl_ref_to_ptr (count), argvals_ptr, 2);
 		}
 	      else
 		{
@@ -2998,7 +3082,7 @@ pub extern "C-unwind" fn eval_sub (form: Lisp_Object) -> Lisp_Object
 		      args_left = XCDR (args_left);
 		      if CONSP (arg) && has_heap_arg && argvals_span.is_none ()
 			{ argvals_span = Some (crate::roots::ScopedRawSpan::new (argvals_ptr, i as usize)); }
-		      let val_arg: Lisp_Object = eval_sub (arg);
+		      let val_arg: Lisp_Object = eval_sub_arg_fast (arg);
 		      *argvals_ptr.offset (i as isize) = val_arg;
 		      i += 1;
 		      if let Some (span) = argvals_span.as_mut ()
@@ -3855,7 +3939,7 @@ unsafe fn apply_lambda (fun: Lisp_Object, args: Lisp_Object, count: specpdl_ref)
 	}
       else if numargs == 1
 	{
-	  let a0: Lisp_Object = eval_sub (XCAR (args));
+	  let a0: Lisp_Object = eval_sub_arg_fast (XCAR (args));
 	  *arg_vector.offset (0) = a0;
 	  set_backtrace_args (specpdl_ref_to_ptr (count), arg_vector, 1);
 	}
@@ -3871,7 +3955,7 @@ unsafe fn apply_lambda (fun: Lisp_Object, args: Lisp_Object, count: specpdl_ref)
 	      args_left = XCDR (args_left);
 	      if CONSP (arg) && has_heap_arg && arg_span.is_none ()
 		{ arg_span = Some (crate::roots::ScopedRawSpan::new (arg_vector, i as usize)); }
-	      tem = eval_sub (arg);
+	      tem = eval_sub_arg_fast (arg);
 	      *arg_vector.offset (i) = tem;
 	      i += 1;
 	      if let Some (span) = arg_span.as_mut ()

@@ -893,6 +893,9 @@ pub fn write_barrier_root_only(val: Lisp_Object) {
     }
 }
 
+const LARGE_CONTAINER_SLOT_THRESHOLD: isize = 4_096;
+const LARGE_HASH_TABLE_THRESHOLD: isize = 2_048;
+
 /// Slot-level tri-color & generational write barrier: pushes `val` during incremental major
 /// marking and remembers non-nursery `container` when assigning a nursery cons pointer.
 #[inline(always)]
@@ -927,8 +930,42 @@ pub fn write_barrier_slot(container: Lisp_Object, val: Lisp_Object) {
             // Note: `Qnil` (`0x0`) cannot be inserted into `FxPtrSet` (0 = empty sentinel),
             // so its mutable symbol slots (`plist`, `function`, `val`) are scanned unconditionally
             // in `run_minor_gc()` Step 1b (`Marking`/`Remark` already pushed `val` above).
-            if !container_in_nursery && !FIXNUMP(container) && !NILP(container) {
-                let _ = gc.nursery.remembered_containers.insert(container as usize);
+            // Large containers (> `LARGE_CONTAINER_SLOT_THRESHOLD` / `LARGE_HASH_TABLE_THRESHOLD`)
+            // fall back directly to `remembered_nursery` so minor GC never skips or re-scans huge arrays.
+            if !container_in_nursery && !FIXNUMP(container) && !NILP(container) && !deadp(container)
+            {
+                let use_container_set = match XTYPE(container) {
+                    Lisp_Type::Lisp_Cons | Lisp_Type::Lisp_Symbol => true,
+                    Lisp_Type::Lisp_Vectorlike => {
+                        let v = XVECTOR(container);
+                        let raw_sz = (*v).header.size & !ARRAY_MARK_FLAG;
+                        if (raw_sz & PSEUDOVECTOR_FLAG) == 0 {
+                            raw_sz > 0 && raw_sz <= LARGE_CONTAINER_SLOT_THRESHOLD
+                        } else {
+                            match PSEUDOVECTOR_TYPE(v) {
+                                pvec_type::PVEC_SYMBOL_WITH_POS | pvec_type::PVEC_OVERLAY => true,
+                                pvec_type::PVEC_HASH_TABLE => {
+                                    let h = v as *const Lisp_Hash_Table;
+                                    (*h).table_size as isize <= LARGE_HASH_TABLE_THRESHOLD
+                                }
+                                pvec_type::PVEC_CLOSURE
+                                | pvec_type::PVEC_RECORD
+                                | pvec_type::PVEC_CHAR_TABLE
+                                | pvec_type::PVEC_SUB_CHAR_TABLE => {
+                                    (raw_sz & PSEUDOVECTOR_SIZE_MASK)
+                                        <= LARGE_CONTAINER_SLOT_THRESHOLD
+                                }
+                                _ => false,
+                            }
+                        }
+                    }
+                    _ => false,
+                };
+                if use_container_set {
+                    let _ = gc.nursery.remembered_containers.insert(container as usize);
+                } else {
+                    gc.nursery.remembered_nursery.push(val);
+                }
             }
         }
     }
@@ -1356,7 +1393,7 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
                         let v = XVECTOR(c);
                         let raw_sz = (*v).header.size & !ARRAY_MARK_FLAG;
                         if (raw_sz & PSEUDOVECTOR_FLAG) == 0 {
-                            if raw_sz > 0 && raw_sz <= 1_000_000 {
+                            if raw_sz > 0 {
                                 let contents = fam_base(core::ptr::addr_of_mut!((*v).contents));
                                 for i in 0..raw_sz {
                                     trace_value_into_nursery(&mut gc.nursery, *contents.offset(i));
@@ -1404,7 +1441,7 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
                                     } else {
                                         0
                                     };
-                                    if end > start && end <= 1_000_000 {
+                                    if end > start {
                                         let contents =
                                             fam_base(core::ptr::addr_of_mut!((*v).contents));
                                         for i in start..end {
@@ -1476,7 +1513,7 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
                 } else {
                     (0, raw_sz)
                 };
-                if end_idx > start_idx && end_idx <= 1_000_000 {
+                if end_idx > start_idx {
                     let contents = fam_base(core::ptr::addr_of_mut!((*v).contents));
                     let mut holds_nursery = false;
                     for i in start_idx..end_idx {
@@ -1489,7 +1526,7 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
                             trace_value_into_nursery(&mut gc.nursery, elt);
                         }
                     }
-                    if holds_nursery {
+                    if holds_nursery && end_idx <= LARGE_CONTAINER_SLOT_THRESHOLD {
                         retained_vecs.push(v_addr);
                     }
                 }
@@ -1714,7 +1751,11 @@ unsafe fn step_major_mark_slice() {
                             if pdumper_cold_object_p(vec as *const c_void) {
                                 // Cold pdumper objects hold no traced Lisp references.
                             } else if (sz & PSEUDOVECTOR_FLAG) == 0 {
-                                if !pdumper_test_and_set_marked(vec as *const c_void) && sz > 0 && sz <= 1_000_000 {
+                                if sz > 1_000_000 {
+                                    if gc.major.visited_noncons.insert(obj as usize) {
+                                        gc.major.remark_black_roots.push(obj);
+                                    }
+                                } else if !pdumper_test_and_set_marked(vec as *const c_void) && sz > 0 {
                                     let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                     for i in 0..sz {
                                         gc.major.gray_stack.push(*contents.offset(i));
@@ -1727,7 +1768,13 @@ unsafe fn step_major_mark_slice() {
                                     pvec_type::PVEC_CLOSURE
                                     | pvec_type::PVEC_RECORD
                                     | pvec_type::PVEC_CHAR_TABLE => {
-                                        if !pdumper_test_and_set_marked(vec as *const c_void) && nslots > 0 && nslots <= 1_000_000 {
+                                        if nslots > 1_000_000 {
+                                            if gc.major.visited_noncons.insert(obj as usize) {
+                                                gc.major.remark_black_roots.push(obj);
+                                            }
+                                        } else if !pdumper_test_and_set_marked(vec as *const c_void)
+                                            && nslots > 0
+                                        {
                                             let contents =
                                                 fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                             for i in 0..nslots {
@@ -1737,7 +1784,13 @@ unsafe fn step_major_mark_slice() {
                                     }
                                     pvec_type::PVEC_SUB_CHAR_TABLE => {
                                         let start = SUB_CHAR_TABLE_OFFSET as isize;
-                                        if !pdumper_test_and_set_marked(vec as *const c_void) && nslots > start && nslots <= 1_000_000 {
+                                        if nslots > 1_000_000 {
+                                            if gc.major.visited_noncons.insert(obj as usize) {
+                                                gc.major.remark_black_roots.push(obj);
+                                            }
+                                        } else if !pdumper_test_and_set_marked(vec as *const c_void)
+                                            && nslots > start
+                                        {
                                             let contents =
                                                 fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                             for i in start..nslots {
@@ -1797,10 +1850,14 @@ unsafe fn step_major_mark_slice() {
                                 }
                             }
                         } else if gc.major.visited_noncons.insert(obj as usize) {
-                            if (sz & PSEUDOVECTOR_FLAG) == 0 && sz > 0 && sz <= 1_000_000 {
-                                let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
-                                for i in 0..sz {
-                                    gc.major.gray_stack.push(*contents.offset(i));
+                            if (sz & PSEUDOVECTOR_FLAG) == 0 {
+                                if sz > 1_000_000 {
+                                    gc.major.remark_black_roots.push(obj);
+                                } else if sz > 0 {
+                                    let contents = fam_base(core::ptr::addr_of_mut!((*vec).contents));
+                                    for i in 0..sz {
+                                        gc.major.gray_stack.push(*contents.offset(i));
+                                    }
                                 }
                             } else {
                                 let ptype = PSEUDOVECTOR_TYPE(vec);
@@ -1809,7 +1866,9 @@ unsafe fn step_major_mark_slice() {
                                     pvec_type::PVEC_CLOSURE
                                     | pvec_type::PVEC_RECORD
                                     | pvec_type::PVEC_CHAR_TABLE => {
-                                        if nslots > 0 && nslots <= 1_000_000 {
+                                        if nslots > 1_000_000 {
+                                            gc.major.remark_black_roots.push(obj);
+                                        } else if nslots > 0 {
                                             let contents =
                                                 fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                             for i in 0..nslots {
@@ -1819,7 +1878,9 @@ unsafe fn step_major_mark_slice() {
                                     }
                                     pvec_type::PVEC_SUB_CHAR_TABLE => {
                                         let start = SUB_CHAR_TABLE_OFFSET as isize;
-                                        if nslots > start && nslots <= 1_000_000 {
+                                        if nslots > 1_000_000 {
+                                            gc.major.remark_black_roots.push(obj);
+                                        } else if nslots > start {
                                             let contents =
                                                 fam_base(core::ptr::addr_of_mut!((*vec).contents));
                                             for i in start..nslots {
@@ -2523,6 +2584,61 @@ mod tests {
             });
             teardown_isolate_gc(gc);
             assert!(gc.nursery.retired_arenas.is_empty());
+        }
+    }
+
+    #[cfg(feature = "isolate_vm")]
+    #[test]
+    fn write_barrier_slot_large_vector_falls_back_to_remembered_nursery() {
+        let mut ctx = crate::sys::isolate::IsolateContext::new();
+        // SAFETY: `ctx` is uniquely owned and entered exclusively in this scope.
+        let _guard = unsafe { crate::sys::isolate::IsolateScopeGuard::enter(&raw mut *ctx) };
+
+        #[repr(C, align(8))]
+        struct MockVec(Lisp_Vector);
+
+        // SAFETY: Pod `#[repr(C)]` `Lisp_Cons` / `Lisp_Vector` structs initialized with valid sizes.
+        let (mut dummy_cons, mut small_v, mut edge_v, mut huge_v) = unsafe {
+            (
+                core::mem::zeroed::<Lisp_Cons>(),
+                core::mem::zeroed::<MockVec>(),
+                core::mem::zeroed::<MockVec>(),
+                core::mem::zeroed::<MockVec>(),
+            )
+        };
+        dummy_cons.u.s.car = make_int(1);
+        dummy_cons.u.s.u.cdr = Qnil();
+        let mut cons_obj: Lisp_Object = core::ptr::null_mut();
+        XSETCONS!(cons_obj, &raw mut dummy_cons);
+
+        small_v.0.header.size = 16;
+        edge_v.0.header.size = LARGE_CONTAINER_SLOT_THRESHOLD + 1;
+        huge_v.0.header.size = 1_000_001;
+        let small_obj = make_lisp_ptr((&raw mut small_v.0).cast(), Lisp_Type::Lisp_Vectorlike);
+        let edge_obj = make_lisp_ptr((&raw mut edge_v.0).cast(), Lisp_Type::Lisp_Vectorlike);
+        let huge_obj = make_lisp_ptr((&raw mut huge_v.0).cast(), Lisp_Type::Lisp_Vectorlike);
+
+        // SAFETY: Active isolate GC state is uniquely entered above and mock vectors outlive this test.
+        unsafe {
+            let gc = &mut *current_gc_ptr();
+            gc.nursery.initialized = true;
+            gc.nursery_base = (&raw const dummy_cons as usize).saturating_sub(64);
+            gc.major_phase = MajorGcPhase::Idle as u8;
+
+            write_barrier_slot(small_obj, cons_obj);
+            assert!(gc.nursery.remembered_containers.contains(small_obj as usize));
+            assert!(gc.nursery.remembered_nursery.is_empty());
+
+            write_barrier_slot(edge_obj, cons_obj);
+            write_barrier_slot(huge_obj, cons_obj);
+            assert!(!gc.nursery.remembered_containers.contains(edge_obj as usize));
+            assert!(!gc.nursery.remembered_containers.contains(huge_obj as usize));
+            assert_eq!(gc.nursery.remembered_nursery, vec![cons_obj, cons_obj]);
+
+            gc.nursery.remembered_containers.clear();
+            gc.nursery.remembered_nursery.clear();
+            gc.nursery.initialized = false;
+            gc.nursery_base = 0;
         }
     }
 }
