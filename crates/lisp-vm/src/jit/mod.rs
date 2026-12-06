@@ -1107,6 +1107,7 @@ impl DynLeafTable {
 /// Per-isolate JIT state: isolated epoch, inline caches, dispatch tables, counters, and W^X slab.
 pub(crate) struct IsolateJitState {
     pub(crate) function_def_epoch: u64,
+    pub(crate) bytestr_mutation_epoch: u64,
     pub(crate) bytestr_bloom: u64,
     pub(crate) enabled: bool,
     pub(crate) threshold_override: u64,
@@ -1151,6 +1152,7 @@ impl IsolateJitState {
     pub(crate) fn new() -> Self {
         Self {
             function_def_epoch: 1,
+            bytestr_mutation_epoch: 1,
             bytestr_bloom: 0,
             enabled: env_jit_enabled(),
             threshold_override: 0,
@@ -1193,6 +1195,7 @@ impl IsolateJitState {
         self.closure_meta.fill(ClosureFastMeta::EMPTY);
         self.bytestr_bloom = 0;
         self.function_def_epoch = self.function_def_epoch.saturating_add(1);
+        self.bytestr_mutation_epoch = self.bytestr_mutation_epoch.wrapping_add(1);
         #[cfg(feature = "cranelift_jit")]
         {
             self.dispatch.clear_all(self.active_jit_frames, &mut self.retired_call_ics);
@@ -1303,6 +1306,7 @@ unsafe fn invalidate_mutated_bytestr(jit: &mut IsolateJitState, str_obj: Lisp_Ob
     }
     if matched {
         jit.function_def_epoch = jit.function_def_epoch.wrapping_add(1);
+        jit.bytestr_mutation_epoch = jit.bytestr_mutation_epoch.wrapping_add(1);
     }
 }
 
@@ -1431,6 +1435,22 @@ pub fn current_function_def_epoch() -> u64 {
 pub(crate) fn function_def_epoch_ptr() -> *const u64 {
     // SAFETY: `IsolateJitState` lives on heap in `Box`, giving a stable field pointer.
     unsafe { &raw const (*current_jit_ptr()).function_def_epoch }
+}
+
+/// Read the active isolate's monotonic bytecode-string mutation epoch.
+#[cfg(feature = "cranelift_jit")]
+#[inline(always)]
+pub(crate) fn current_bytestr_mutation_epoch() -> u64 {
+    // SAFETY: Reads the active isolate's bytecode-string mutation epoch counter.
+    unsafe { (*current_jit_ptr()).bytestr_mutation_epoch }
+}
+
+/// Return a stable pointer to the active isolate's `bytestr_mutation_epoch` field.
+#[cfg(feature = "cranelift_jit")]
+#[inline(always)]
+pub(crate) fn bytestr_mutation_epoch_ptr() -> *const u64 {
+    // SAFETY: `IsolateJitState` lives on heap in `Box`, giving a stable field pointer.
+    unsafe { &raw const (*current_jit_ptr()).bytestr_mutation_epoch }
 }
 
 /// Look up an entry in the active isolate's bytecode call-site inline cache.
@@ -2656,13 +2676,16 @@ mod tests {
         }
 
         let epoch_before = current_function_def_epoch();
-        // Uncached string should not bump epoch.
+        let bs_epoch_before = current_bytestr_mutation_epoch();
+        // Uncached string should not bump epochs.
         on_string_mutated(0x9900 as Lisp_Object);
         assert_eq!(current_function_def_epoch(), epoch_before);
+        assert_eq!(current_bytestr_mutation_epoch(), bs_epoch_before);
 
-        // Cached bytecode string mutation must bump epoch, evict dispatch/OSR/dyn/ICs, and defer ICs.
+        // Cached bytecode string mutation must bump epochs, evict dispatch/OSR/dyn/ICs, and defer ICs.
         on_string_mutated(bs);
         assert_eq!(current_function_def_epoch(), epoch_before + 1);
+        assert_eq!(current_bytestr_mutation_epoch(), bs_epoch_before + 1);
         // SAFETY: Short-scoped verification & cleanup on the active test isolate.
         unsafe {
             let jit = &mut *current_jit_ptr();

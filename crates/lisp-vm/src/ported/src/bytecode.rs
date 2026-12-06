@@ -848,6 +848,45 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 {
   // SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`.
   unsafe {
+  if crate::jit::is_jit_enabled ()
+    {
+      if let Some (jit_res) = crate::jit::try_execute_closure (fun, args_template, nargs, args, None)
+	{ return jit_res; }
+    }
+  exec_byte_code_inner (fun, args_template, nargs, args, None)
+  }
+}
+
+/// Resume bytecode interpretation of `fun` at byte offset `resume_pc` with pre-populated stack
+/// `init_stack[0..init_depth]`, used when an active JIT frame deoptimizes after live bytecode
+/// string mutation.
+#[cfg(feature = "cranelift_jit")]
+pub(crate) unsafe fn exec_byte_code_resume (
+  fun: Lisp_Object,
+  resume_pc: usize,
+  init_stack: *const Lisp_Object,
+  init_depth: usize,
+) -> Lisp_Object {
+  // SAFETY: Caller supplies a live bytecode closure `fun`, valid byte offset `resume_pc`, and
+  // GC-rooted `init_stack[0..init_depth]` on the active Lisp thread.
+  unsafe {
+    exec_byte_code_inner (
+      fun,
+      0,
+      init_depth as ptrdiff_t,
+      init_stack as *mut Lisp_Object,
+      Some (resume_pc),
+    )
+  }
+}
+
+unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff_t,
+				mut nargs: ptrdiff_t, mut args: *mut Lisp_Object,
+				resume_pc_opt: Option<usize>)
+  -> Lisp_Object
+{
+  // SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`.
+  unsafe {
   #[derive(Clone, Copy)]
   struct BcLoopEntry
   {
@@ -866,15 +905,11 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
     bytestr_data: *const c_uchar,
     quitcounter: c_uchar,
     resume_from_catch: bool,
+    resume_pc: Option<usize>,
   }
 
   let bytestr_init: Lisp_Object = AREF (fun, CLOSURE_CODE as isize);
   let vector_init: Lisp_Object = AREF (fun, CLOSURE_CONSTANTS as isize);
-  if crate::jit::is_jit_enabled ()
-    {
-      if let Some (jit_res) = crate::jit::try_execute_closure (fun, args_template, nargs, args, None)
-	{ return jit_res; }
-    }
   let bc_init: *mut bc_thread_state = &raw mut (*(*current_thread.as_mut_ptr ())).bc;
   let bytestr_data_init: *const c_uchar = SDATA (bytestr_init);
   let mut entry = BcLoopEntry {
@@ -893,6 +928,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
       bytestr_data: bytestr_data_init,
       quitcounter: 1,
       resume_from_catch: false,
+      resume_pc: resume_pc_opt,
   };
 
   let mut bc_handlers: Vec<*mut handler> = Vec::new ();
@@ -916,6 +952,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
   let mut bytestr_data: *const c_uchar = cur.bytestr_data;
   let mut quitcounter: c_uchar = cur.quitcounter;
   let mut resume_from_catch: bool = cur.resume_from_catch;
+  let mut resume_pc: Option<usize> = cur.resume_pc;
   let jit_state: *mut crate::jit::IsolateJitState = crate::jit::current_jit_ptr ();
   let mut jit_on: bool = crate::jit::is_jit_enabled ();
   let mut next_max_stack: EMACS_INT = -1;
@@ -966,6 +1003,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
     {
   if ! resume_from_catch
     {
+  let resume_at: Option<usize> = resume_pc.take ();
   eassert! (! STRING_MULTIBYTE (bytestr));
   eassert! (string_immovable_p (bytestr));
   /* FIXME: in debug mode (!NDEBUG, BYTE_CODE_SAFE or enabled checking),
@@ -980,7 +1018,10 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
       ms
     }
   else
-    { XFIXNAT (AREF (fun, CLOSURE_STACK_DEPTH as isize)) };
+    {
+      let ds = XFIXNAT (AREF (fun, CLOSURE_STACK_DEPTH as isize));
+      if resume_at.is_some () { ds.max (nargs as EMACS_INT) } else { ds }
+    };
   let frame_base: *mut Lisp_Object =
     fam_base (core::ptr::addr_of_mut! ((*((*bc).fp as *mut bc_frame)).next_stack));
   let fp: *mut bc_frame = frame_base.offset (max_stack) as *mut bc_frame;
@@ -998,6 +1039,20 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
   (*fp).saved_fp = (*bc).fp as *mut bc_frame;
   (*bc).fp = fp as *mut c_void;
 
+  if let Some (rpc) = resume_at
+    {
+      if BYTE_CODE_SAFE! () && ! (rpc < bytestr_length as usize)
+	{ emacs_abort (); }
+      pc = bytestr_data.add (rpc);
+      let init_n: usize = nargs as usize;
+      if init_n > 0
+	{ core::ptr::copy_nonoverlapping (args, frame_base, init_n); }
+      for i in init_n..(max_stack as usize)
+	{ *frame_base.add (i) = Qnil (); }
+      top = frame_base.offset (init_n as isize - 1);
+    }
+  else
+    {
   pc = bytestr_data;
 
   /* ARGS_TEMPLATE is composed of bit fields:
@@ -1032,6 +1087,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
   else
     {
       top = bc_setup_frame_args (frame_base, args_template, nargs, args);
+    }
     }
     }
   else
@@ -3860,6 +3916,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 	      entry.bytestr_data = bytestr_data;
 	      entry.pc = bytestr_data.offset (arg);
 	      entry.resume_from_catch = true;
+	      entry.resume_pc = None;
 	      continue 'vm_run;
 	    }
 	}

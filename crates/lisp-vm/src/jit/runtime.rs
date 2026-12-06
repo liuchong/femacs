@@ -41,6 +41,10 @@ pub const TINY_LEAF_IDENTITY: u8 = 5;
 pub const OSR_EXIT_RETURN: u32 = 0;
 pub const OSR_EXIT_CONTINUE: u32 = 1;
 
+pub const UNWIND_NONE: u32 = 0;
+pub const UNWIND_NONLOCAL: u32 = 1;
+pub const UNWIND_DEOPT_BYTESTR: u32 = 2;
+
 pub const SYM_OFF_BITS: i32 = offset_of!(Lisp_Symbol_s, bits) as i32;
 pub const SYM_OFF_VAL: i32 = offset_of!(Lisp_Symbol_s, val) as i32;
 pub const VEC_OFF_CONTENTS: i32 = offset_of!(Lisp_Vector, contents) as i32;
@@ -135,6 +139,8 @@ pub struct JitCallCtx {
     pub osr_exit_kind: u32,
     pub osr_exit_depth: u32,
     pub osr_exit_pc: u64,
+    pub expected_bytestr_epoch: u64,
+    pub bytestr_epoch_ptr: *const u64,
 }
 
 pub const CTX_OFF_FUN: i32 = offset_of!(JitCallCtx, fun) as i32;
@@ -267,14 +273,26 @@ pub const BUF_OP1_INDENT_TO: u64 = 3;
 #[inline(always)]
 unsafe fn guard_jit_call<F: FnOnce() -> Lisp_Object>(ctx: *mut JitCallCtx, f: F) -> u64 {
     match catch_vm_nonlocal_or_host_exit(f) {
-        HostUnwindOutcome::Ok(val) => val as u64,
+        HostUnwindOutcome::Ok(val) => {
+            // SAFETY: Active Lisp thread inside JIT/OSR frame; `bytestr_epoch_ptr` points to
+            // the active isolate's heap-pinned `bytestr_mutation_epoch` counter.
+            unsafe {
+                if !ctx.is_null()
+                    && !(*ctx).bytestr_epoch_ptr.is_null()
+                    && *(*ctx).bytestr_epoch_ptr != (*ctx).expected_bytestr_epoch
+                {
+                    (*ctx).unwind_pending = UNWIND_DEOPT_BYTESTR;
+                }
+            }
+            val as u64
+        }
         HostUnwindOutcome::NonLocal(exit) => {
             // SAFETY: Active Lisp thread inside `invoke_jit_entry`; records pending exit
             // cleanly without unwinding across `MAP_JIT` machine code frames.
             unsafe {
                 set_comp_native_exit(exit);
                 if !ctx.is_null() {
-                    (*ctx).unwind_pending = 1;
+                    (*ctx).unwind_pending = UNWIND_NONLOCAL;
                 }
             }
             0
@@ -284,7 +302,7 @@ unsafe fn guard_jit_call<F: FnOnce() -> Lisp_Object>(ctx: *mut JitCallCtx, f: F)
             unsafe {
                 set_comp_native_host_exit(code);
                 if !ctx.is_null() {
-                    (*ctx).unwind_pending = 1;
+                    (*ctx).unwind_pending = UNWIND_NONLOCAL;
                 }
             }
             0
@@ -626,7 +644,7 @@ unsafe extern "C" fn helper_call_self(
             bc_ptr: bc as *mut c_void,
             max_stack: slot_count,
             quit_counter: (*ctx).quit_counter.wrapping_add(1),
-            unwind_pending: 0,
+            unwind_pending: UNWIND_NONE,
             qt_val: (*ctx).qt_val,
             depth_left,
             _pad: 0,
@@ -641,17 +659,30 @@ unsafe extern "C" fn helper_call_self(
             osr_exit_kind: OSR_EXIT_RETURN,
             osr_exit_depth: 0,
             osr_exit_pc: 0,
+            expected_bytestr_epoch: crate::jit::current_bytestr_mutation_epoch(),
+            bytestr_epoch_ptr: (*ctx).bytestr_epoch_ptr,
         };
 
+        let same_arity = template == ((nargs as isize) << 8) | (nargs as isize);
         if (sub_ctx.quit_counter & 0x3ff) == 0 {
             let _ = helper_safepoint(&raw mut sub_ctx);
-            if sub_ctx.unwind_pending != 0 {
-                (*ctx).unwind_pending = 1;
+            if sub_ctx.unwind_pending == UNWIND_NONLOCAL {
+                (*ctx).unwind_pending = UNWIND_NONLOCAL;
                 return 0;
+            }
+            if sub_ctx.unwind_pending == UNWIND_DEOPT_BYTESTR {
+                sub_ctx.unwind_pending = UNWIND_NONE;
+                if same_arity {
+                    sub_ctx.osr_exit_kind = OSR_EXIT_CONTINUE;
+                    sub_ctx.osr_exit_pc = 0;
+                    sub_ctx.osr_exit_depth = nargs as u32;
+                }
             }
         }
 
-        let res = if template == ((nargs as isize) << 8) | (nargs as isize) {
+        let mut res = if sub_ctx.osr_exit_kind == OSR_EXIT_CONTINUE {
+            0
+        } else if same_arity {
             entry(&raw mut sub_ctx, args_ptr, nargs)
         } else {
             guard_jit_call(&raw mut sub_ctx, || {
@@ -663,14 +694,32 @@ unsafe extern "C" fn helper_call_self(
             })
         };
 
-        if sub_ctx.unwind_pending != 0 {
-            (*ctx).unwind_pending = 1;
+        if sub_ctx.unwind_pending == UNWIND_NONLOCAL {
+            (*ctx).unwind_pending = UNWIND_NONLOCAL;
             return 0;
+        }
+        if sub_ctx.osr_exit_kind == OSR_EXIT_CONTINUE {
+            res = guard_jit_call(ctx, || {
+                crate::bytecode::exec_byte_code_resume(
+                    fun,
+                    sub_ctx.osr_exit_pc as usize,
+                    frame_base,
+                    sub_ctx.osr_exit_depth as usize,
+                )
+            });
+            if (*ctx).unwind_pending == UNWIND_NONLOCAL {
+                return 0;
+            }
         }
         (*bc).fp = saved_fp as *mut c_void;
         (*ct).m_lisp_eval_depth = prev_depth;
         let pdl_now = ((*ct).m_specpdl as *mut u8).offset(saved_offset) as *mut specbinding;
         (*ct).m_specpdl_ptr = pdl_now;
+        if !(*ctx).bytestr_epoch_ptr.is_null()
+            && *(*ctx).bytestr_epoch_ptr != (*ctx).expected_bytestr_epoch
+        {
+            (*ctx).unwind_pending = UNWIND_DEOPT_BYTESTR;
+        }
         res
     }
 }
@@ -909,7 +958,7 @@ unsafe extern "C" fn helper_call_ic_full(
             bc_ptr: bc as *mut c_void,
             max_stack: slot_count,
             quit_counter: (*ctx).quit_counter.wrapping_add(1),
-            unwind_pending: 0,
+            unwind_pending: UNWIND_NONE,
             qt_val: (*ctx).qt_val,
             depth_left,
             _pad: 0,
@@ -924,21 +973,46 @@ unsafe extern "C" fn helper_call_ic_full(
             osr_exit_kind: OSR_EXIT_RETURN,
             osr_exit_depth: 0,
             osr_exit_pc: 0,
+            expected_bytestr_epoch: crate::jit::current_bytestr_mutation_epoch(),
+            bytestr_epoch_ptr: (*ctx).bytestr_epoch_ptr,
         };
 
         if (sub_ctx.quit_counter & 0x3ff) == 0 {
             let _ = helper_safepoint(&raw mut sub_ctx);
-            if sub_ctx.unwind_pending != 0 {
-                (*ctx).unwind_pending = 1;
+            if sub_ctx.unwind_pending == UNWIND_NONLOCAL {
+                (*ctx).unwind_pending = UNWIND_NONLOCAL;
                 return 0;
+            }
+            if sub_ctx.unwind_pending == UNWIND_DEOPT_BYTESTR {
+                sub_ctx.unwind_pending = UNWIND_NONE;
+                sub_ctx.osr_exit_kind = OSR_EXIT_CONTINUE;
+                sub_ctx.osr_exit_pc = 0;
+                sub_ctx.osr_exit_depth = nargs as u32;
             }
         }
 
         crate::jit::record_jit_hit();
-        let mut res = entry(&raw mut sub_ctx, args_ptr, nargs);
-        if sub_ctx.unwind_pending != 0 {
-            (*ctx).unwind_pending = 1;
+        let mut res = if sub_ctx.osr_exit_kind == OSR_EXIT_CONTINUE {
+            0
+        } else {
+            entry(&raw mut sub_ctx, args_ptr, nargs)
+        };
+        if sub_ctx.unwind_pending == UNWIND_NONLOCAL {
+            (*ctx).unwind_pending = UNWIND_NONLOCAL;
             return 0;
+        }
+        if sub_ctx.osr_exit_kind == OSR_EXIT_CONTINUE {
+            res = guard_jit_call(ctx, || {
+                crate::bytecode::exec_byte_code_resume(
+                    target_fun,
+                    sub_ctx.osr_exit_pc as usize,
+                    frame_base,
+                    sub_ctx.osr_exit_depth as usize,
+                )
+            });
+            if (*ctx).unwind_pending == UNWIND_NONLOCAL {
+                return 0;
+            }
         }
         (*bc).fp = saved_fp as *mut c_void;
         (*ct).m_lisp_eval_depth = prev_depth;
@@ -947,11 +1021,16 @@ unsafe extern "C" fn helper_call_ic_full(
             res = guard_jit_call(ctx, || {
                 crate::bytecode::bc_debug_on_exit(obj_from_u64(res))
             });
-            if (*ctx).unwind_pending != 0 {
+            if (*ctx).unwind_pending == UNWIND_NONLOCAL {
                 return 0;
             }
         }
         (*ct).m_specpdl_ptr = pdl_now;
+        if !(*ctx).bytestr_epoch_ptr.is_null()
+            && *(*ctx).bytestr_epoch_ptr != (*ctx).expected_bytestr_epoch
+        {
+            (*ctx).unwind_pending = UNWIND_DEOPT_BYTESTR;
+        }
         res
     }
 }
@@ -1224,13 +1303,25 @@ pub unsafe fn invoke_jit_entry(
             osr_exit_kind: OSR_EXIT_RETURN,
             osr_exit_depth: 0,
             osr_exit_pc: 0,
+            expected_bytestr_epoch: crate::jit::current_bytestr_mutation_epoch(),
+            bytestr_epoch_ptr: crate::jit::bytestr_mutation_epoch_ptr(),
         };
 
         let result = entry(&raw mut ctx, frame_base as *const u64, actual_nargs as i64);
-        if ctx.unwind_pending != 0 {
+        if ctx.unwind_pending == UNWIND_NONLOCAL {
             // `unwind_to_catch` (or host exit) already restored `(*bc).fp`, `m_specpdl_ptr`,
             // and `m_lisp_eval_depth` to the target handler; do NOT overwrite `(*bc).fp`.
             check_and_propagate_comp_native_exit();
+        }
+        if ctx.osr_exit_kind == OSR_EXIT_CONTINUE {
+            let resumed = crate::bytecode::exec_byte_code_resume(
+                fun,
+                ctx.osr_exit_pc as usize,
+                frame_base,
+                ctx.osr_exit_depth as usize,
+            );
+            (*bc).fp = saved_fp as *mut c_void;
+            return resumed;
         }
         (*bc).fp = saved_fp as *mut c_void;
         result as usize as Lisp_Object
@@ -1283,9 +1374,11 @@ pub unsafe fn invoke_jit_osr_entry(
             osr_exit_kind: OSR_EXIT_RETURN,
             osr_exit_depth: sp_depth as u32,
             osr_exit_pc: 0,
+            expected_bytestr_epoch: crate::jit::current_bytestr_mutation_epoch(),
+            bytestr_epoch_ptr: crate::jit::bytestr_mutation_epoch_ptr(),
         };
         let res = entry(&raw mut ctx);
-        if ctx.unwind_pending != 0 {
+        if ctx.unwind_pending == UNWIND_NONLOCAL {
             check_and_propagate_comp_native_exit();
         }
         if ctx.osr_exit_kind == OSR_EXIT_CONTINUE {
