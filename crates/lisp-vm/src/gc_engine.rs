@@ -2544,26 +2544,40 @@ mod tests {
         let mut cons_obj: Lisp_Object = core::ptr::null_mut();
         XSETCONS!(cons_obj, &raw mut dummy_cons);
 
-        // SAFETY: Active isolate GC state is uniquely entered above.
+        // SAFETY: Active isolate GC state is uniquely entered above; keep each `&mut IsolateGcState` borrow strictly scoped across barrier calls.
         unsafe {
-            let gc = &mut *current_gc_ptr();
-            gc.nursery.initialized = true;
-            gc.nursery_base = (&raw const dummy_cons as usize).saturating_sub(64);
-            gc.major_phase = MajorGcPhase::Idle as u8;
+            {
+                let gc = &mut *current_gc_ptr();
+                gc.nursery.initialized = true;
+                gc.nursery_base = (&raw const dummy_cons as usize).saturating_sub(64);
+                gc.major_phase = MajorGcPhase::Idle as u8;
+            }
             write_barrier_root_only(cons_obj);
-            assert!(gc.major.gray_stack.is_empty());
-            assert!(gc.nursery.remembered_nursery.is_empty());
-            assert!(gc.nursery.remembered_containers.is_empty());
+            {
+                let gc = &*current_gc_ptr();
+                assert!(gc.major.gray_stack.is_empty());
+                assert!(gc.nursery.remembered_nursery.is_empty());
+                assert!(gc.nursery.remembered_containers.is_empty());
+            }
 
-            gc.major_phase = MajorGcPhase::Marking as u8;
+            {
+                let gc = &mut *current_gc_ptr();
+                gc.major_phase = MajorGcPhase::Marking as u8;
+            }
             write_barrier_root_only(cons_obj);
-            assert_eq!(gc.major.gray_stack, vec![cons_obj]);
-            assert!(gc.nursery.remembered_nursery.is_empty());
-            assert!(gc.nursery.remembered_containers.is_empty());
+            {
+                let gc = &*current_gc_ptr();
+                assert_eq!(gc.major.gray_stack, vec![cons_obj]);
+                assert!(gc.nursery.remembered_nursery.is_empty());
+                assert!(gc.nursery.remembered_containers.is_empty());
+            }
 
-            gc.major_phase = MajorGcPhase::Idle as u8;
-            gc.nursery.initialized = false;
-            gc.nursery_base = 0;
+            {
+                let gc = &mut *current_gc_ptr();
+                gc.major_phase = MajorGcPhase::Idle as u8;
+                gc.nursery.initialized = false;
+                gc.nursery_base = 0;
+            }
         }
     }
 
@@ -2618,27 +2632,39 @@ mod tests {
         let edge_obj = make_lisp_ptr((&raw mut edge_v.0).cast(), Lisp_Type::Lisp_Vectorlike);
         let huge_obj = make_lisp_ptr((&raw mut huge_v.0).cast(), Lisp_Type::Lisp_Vectorlike);
 
-        // SAFETY: Active isolate GC state is uniquely entered above and mock vectors outlive this test.
+        // SAFETY: Active isolate GC state is uniquely entered above and mock vectors outlive this test;
+        // keep each `&mut IsolateGcState` borrow strictly scoped across barrier calls.
         unsafe {
-            let gc = &mut *current_gc_ptr();
-            gc.nursery.initialized = true;
-            gc.nursery_base = (&raw const dummy_cons as usize).saturating_sub(64);
-            gc.major_phase = MajorGcPhase::Idle as u8;
+            {
+                let gc = &mut *current_gc_ptr();
+                gc.nursery.initialized = true;
+                gc.nursery_base = (&raw const dummy_cons as usize).saturating_sub(64);
+                gc.major_phase = MajorGcPhase::Idle as u8;
+            }
 
             write_barrier_slot(small_obj, cons_obj);
-            assert!(gc.nursery.remembered_containers.contains(small_obj as usize));
-            assert!(gc.nursery.remembered_nursery.is_empty());
+            {
+                let gc = &*current_gc_ptr();
+                assert!(gc.nursery.remembered_containers.contains(small_obj as usize));
+                assert!(gc.nursery.remembered_nursery.is_empty());
+            }
 
             write_barrier_slot(edge_obj, cons_obj);
             write_barrier_slot(huge_obj, cons_obj);
-            assert!(!gc.nursery.remembered_containers.contains(edge_obj as usize));
-            assert!(!gc.nursery.remembered_containers.contains(huge_obj as usize));
-            assert_eq!(gc.nursery.remembered_nursery, vec![cons_obj, cons_obj]);
+            {
+                let gc = &*current_gc_ptr();
+                assert!(!gc.nursery.remembered_containers.contains(edge_obj as usize));
+                assert!(!gc.nursery.remembered_containers.contains(huge_obj as usize));
+                assert_eq!(gc.nursery.remembered_nursery, vec![cons_obj, cons_obj]);
+            }
 
-            gc.nursery.remembered_containers.clear();
-            gc.nursery.remembered_nursery.clear();
-            gc.nursery.initialized = false;
-            gc.nursery_base = 0;
+            {
+                let gc = &mut *current_gc_ptr();
+                gc.nursery.remembered_containers.clear();
+                gc.nursery.remembered_nursery.clear();
+                gc.nursery.initialized = false;
+                gc.nursery_base = 0;
+            }
         }
     }
 }

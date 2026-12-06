@@ -1233,6 +1233,17 @@ fn case_engine_phase2_gc_slot_escape_and_minor_reclaim() {
                  (unless (and (>= (plist-get (femacs-gc-stats) :major-completed) 1)
                               (equal (aref p2-it-large 1000000) '(3000000 . 3000001)))
                    (error \"phase2 large vector incremental major trace failed\"))))
+             (defvar p2-mut-args nil)
+             (let ((p2-mut-args nil))
+               (setq p2-mut-args (list '+ '(progn (setcar (cdr (cdr p2-mut-args)) 40) 1) 2))
+               (unless (eql (eval p2-mut-args) 41)
+                 (error \"phase2 mutable MANY form failed: %S\" p2-mut-args))
+               (setq p2-mut-args (list 'cons '(progn (setcar (cdr (cdr p2-mut-args)) 40) 1) 2))
+               (unless (equal (eval p2-mut-args) '(1 . 40))
+                 (error \"phase2 mutable fixed-arity form failed: %S\" p2-mut-args))
+               (setq p2-mut-args (list 'cons '(progn (setcar (cdr (cdr p2-mut-args)) (list 'cons 40 50)) (cons 1 2)) 2))
+               (unless (equal (eval p2-mut-args) '((1 . 2) 40 . 50))
+                 (error \"phase2 mutable fixed-arity cons-root form failed: %S\" p2-mut-args)))
              1))",
     );
     assert_eq!(ok, 1);

@@ -2970,9 +2970,10 @@ pub extern "C-unwind" fn eval_sub (form: Lisp_Object) -> Lisp_Object
 	      else if numargs == 2
 		{
 		  let arg0: Lisp_Object = XCAR (args_left);
-		  let arg1: Lisp_Object = XCAR (XCDR (args_left));
+		  args_left = XCDR (args_left);
 		  let a0: Lisp_Object = eval_sub_arg_fast (arg0);
 		  *argvals_ptr.offset (0) = a0;
+		  let arg1: Lisp_Object = XCAR (args_left);
 		  let a1: Lisp_Object = if CONSP (arg1) && !FIXNUMP (a0) && !NILP (a0)
 		    {
 		      let _argvals_span = crate::roots::ScopedRawSpan::new (argvals_ptr, 1);
@@ -3058,9 +3059,10 @@ pub extern "C-unwind" fn eval_sub (form: Lisp_Object) -> Lisp_Object
 	      else if numargs == 2
 		{
 		  let arg0: Lisp_Object = XCAR (args_left);
-		  let arg1: Lisp_Object = XCAR (XCDR (args_left));
+		  args_left = XCDR (args_left);
 		  let a0: Lisp_Object = eval_sub_arg_fast (arg0);
 		  *argvals_ptr.offset (0) = a0;
+		  let arg1: Lisp_Object = XCAR (args_left);
 		  let a1: Lisp_Object = if CONSP (arg1) && !FIXNUMP (a0) && !NILP (a0)
 		    {
 		      let _argvals_span = crate::roots::ScopedRawSpan::new (argvals_ptr, 1);
