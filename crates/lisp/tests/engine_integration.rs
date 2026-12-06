@@ -706,6 +706,76 @@ fn case_engine_nogil_8thread_gc_jit_isolation() {
             eval_int(&mut eng_b, "(plist-get (femacs-jit-status) :compile-us)"),
             b_compile_us_before
         );
+
+        let completed_before =
+            eval_int(&mut eng_a, "(plist-get (femacs-worker-status) :completed)");
+        let async_aot_path =
+            resolve_cache_root(None).join(format!("a01-async-iso-{}.o", std::process::id()));
+        let _ = fs::remove_file(&async_aot_path);
+        let async_job = eval_int(
+            &mut eng_a,
+            &format!(
+                "(femacs-worker-submit-aot 'iso-fn \"{}\")",
+                async_aot_path
+                    .to_string_lossy()
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+            ),
+        );
+        assert!(async_job > 0, "expected positive async AOT job id, got {async_job}");
+        let wait_deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while Instant::now() < wait_deadline {
+            if eval_int(&mut eng_b, "(plist-get (femacs-worker-status) :completed)")
+                > completed_before
+            {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            eng_b.eval("(femacs-worker-poll)").expect("eng_b poll nil"),
+            Value::Nil
+        );
+        assert_eq!(
+            eng_b
+                .eval(&format!("(femacs-worker-poll {async_job})"))
+                .expect("eng_b targeted poll nil"),
+            Value::Nil
+        );
+        assert_eq!(eval_int(&mut eng_b, "(plist-get (femacs-jit-status) :aot-units)"), 0);
+        assert_eq!(eval_int(&mut eng_b, "(plist-get (femacs-jit-status) :aot-bytes)"), 0);
+        assert_eq!(
+            eval_int(&mut eng_b, "(plist-get (femacs-jit-status) :compile-us)"),
+            b_compile_us_before
+        );
+
+        let async_bytes = eval_int(
+            &mut eng_a,
+            &format!(
+                "(let* ((res (femacs-worker-poll))
+                        (item (car res)))
+                   (if (and (= (length res) 1)
+                            (= (plist-get item :job) {async_job})
+                            (eq (plist-get item :kind) 'aot)
+                            (null (plist-get item :error))
+                            (> (plist-get item :bytes) 64))
+                       (plist-get item :bytes)
+                     -1))"
+            ),
+        );
+        let _ = fs::remove_file(&async_aot_path);
+        assert!(async_bytes > 64, "eng_a failed to receive async AOT outcome: {async_bytes}");
+        assert_eq!(eval_int(&mut eng_a, "(plist-get (femacs-jit-status) :aot-units)"), 2);
+        assert_eq!(
+            eval_int(&mut eng_a, "(plist-get (femacs-jit-status) :aot-bytes)"),
+            aot_bytes + async_bytes
+        );
+        assert_eq!(eval_int(&mut eng_b, "(plist-get (femacs-jit-status) :aot-units)"), 0);
+        assert_eq!(eval_int(&mut eng_b, "(plist-get (femacs-jit-status) :aot-bytes)"), 0);
+        assert_eq!(
+            eval_int(&mut eng_b, "(plist-get (femacs-jit-status) :compile-us)"),
+            b_compile_us_before
+        );
     }
 
     // 2. 8-thread concurrent NoGil GC + JIT + fset isolation stress (A01).

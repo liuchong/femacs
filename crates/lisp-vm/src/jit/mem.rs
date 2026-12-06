@@ -355,21 +355,26 @@ impl JitCodeSlab {
                         let dst = last.ptr.as_ptr().add(last.cursor);
                         core::ptr::copy_nonoverlapping(code.as_ptr(), dst, code.len());
                         let mut old_protect: u32 = 0;
-                        if VirtualProtect(
+                        let vp_ok = VirtualProtect(
                             dst as *mut c_void,
                             publish_len,
                             PAGE_EXECUTE_READ,
                             &raw mut old_protect,
-                        ) == 0
-                        {
+                        );
+                        // Advance past the touched page range regardless so pages transitioned to
+                        // RX (or partially failed) are never written again on subsequent allocations.
+                        last.cursor += publish_len;
+                        if vp_ok == 0 {
                             return Err("VirtualProtect(RX) failed on slab pages".into());
                         }
-                        let _ = FlushInstructionCache(
+                        if FlushInstructionCache(
                             GetCurrentProcess(),
                             dst as *const c_void,
                             code.len(),
-                        );
-                        last.cursor += publish_len;
+                        ) == 0
+                        {
+                            return Err("FlushInstructionCache failed on slab pages".into());
+                        }
                         self.total_used_bytes += code.len();
                         return Ok(dst as *const u8);
                     }
@@ -395,11 +400,15 @@ impl JitCodeSlab {
                     let _ = VirtualFree(mem, 0, MEM_RELEASE);
                     return Err("VirtualProtect(RX) failed".into());
                 }
-                let _ = FlushInstructionCache(
+                if FlushInstructionCache(
                     GetCurrentProcess(),
                     non_null.as_ptr() as *const c_void,
                     code.len(),
-                );
+                ) == 0
+                {
+                    let _ = VirtualFree(mem, 0, MEM_RELEASE);
+                    return Err("FlushInstructionCache failed".into());
+                }
                 self.chunks.push(SlabChunk {
                     ptr: non_null,
                     map_len,
@@ -540,11 +549,15 @@ pub fn allocate_executable(code: &[u8]) -> Result<JitCodeRegion, String> {
                 let _ = VirtualFree(mem, 0, MEM_RELEASE);
                 return Err("VirtualProtect(RX) failed".into());
             }
-            let _ = FlushInstructionCache(
+            if FlushInstructionCache(
                 GetCurrentProcess(),
                 non_null.as_ptr() as *const c_void,
                 code.len(),
-            );
+            ) == 0
+            {
+                let _ = VirtualFree(mem, 0, MEM_RELEASE);
+                return Err("FlushInstructionCache failed".into());
+            }
             Ok(JitCodeRegion {
                 ptr: non_null,
                 map_len,

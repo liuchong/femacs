@@ -11,6 +11,18 @@ use crate::alloc::Fcons;
 use crate::common::*;
 use crate::worker_pool::{WorkerOutcome, global_worker_pool};
 
+#[inline]
+fn current_owner_id() -> u64 {
+    #[cfg(feature = "isolate_vm")]
+    {
+        crate::sys::isolate::current_isolate_owner_id()
+    }
+    #[cfg(not(feature = "isolate_vm"))]
+    {
+        0
+    }
+}
+
 unsafe fn resolve_buf(buf_arg: Lisp_Object) -> *mut buffer {
     // SAFETY: Runs on active Lisp thread.
     unsafe {
@@ -100,7 +112,14 @@ DEFUN!(
         )
         .to_vec();
         let (rev, rope) = crate::rope::snapshot_buffer_rope(b);
-        let job_id = global_worker_pool().submit_search(b as usize, rev, rope, bytes, lim);
+        let job_id = global_worker_pool().submit_search_for_owner(
+            current_owner_id(),
+            b as usize,
+            rev,
+            rope,
+            bytes,
+            lim,
+        );
         make_int(job_id as intmax_t)
     }
 );
@@ -130,7 +149,14 @@ DEFUN!(
             CHECK_FIXNAT(end_arg);
             ((XFIXNAT(end_arg) - BEG_BYTE as isize).max(0) as usize).min(total)
         };
-        let job_id = global_worker_pool().submit_highlight(b as usize, rev, rope, start_b, end_b);
+        let job_id = global_worker_pool().submit_highlight_for_owner(
+            current_owner_id(),
+            b as usize,
+            rev,
+            rope,
+            start_b,
+            end_b,
+        );
         make_int(job_id as intmax_t)
     }
 );
@@ -172,7 +198,8 @@ DEFUN!(
                     error(c"Cannot submit AOT job: %s".as_ptr(), cmsg.as_ptr());
                 }
             };
-        let job_id = global_worker_pool().submit_aot(
+        let job_id = global_worker_pool().submit_aot_for_owner(
+            current_owner_id(),
             sym_name,
             PathBuf::from(out_str),
             code,
@@ -202,8 +229,11 @@ DEFUN!(
             CHECK_FIXNAT(job_arg);
             Some(XFIXNAT(job_arg) as u64)
         };
-        let outcomes = global_worker_pool()
-            .poll_filtered(target, |buf_id, rev| is_buffer_live_at_revision(buf_id, rev));
+        let outcomes = global_worker_pool().poll_filtered_for_owner(
+            current_owner_id(),
+            target,
+            |buf_id, rev| is_buffer_live_at_revision(buf_id, rev),
+        );
         let mut out_list = Qnil();
         for item in outcomes.into_iter().rev() {
             let entry = match item {
@@ -274,6 +304,7 @@ DEFUN!(
                     crate::common::Flist(fields.len() as ptrdiff_t, fields.as_mut_ptr())
                 }
                 WorkerOutcome::AotCompiled {
+                    owner_id: _,
                     job_id,
                     sym_name,
                     out_path,

@@ -10,8 +10,11 @@
 use core::cell::Cell;
 use core::ptr::{self, NonNull};
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::sys::VmGlobal;
+
+static NEXT_ISOLATE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy)]
 struct GlobalSlot {
@@ -53,6 +56,7 @@ struct OwnedAlloc {
 /// Owned per-isolate heap copies of `VmGlobal<T>` storage and bidirectional
 /// static <-> isolate address translation tables.
 pub struct IsolateContext {
+    pub(crate) owner_id: u64,
     slots: Vec<GlobalSlot>,
     slot_count: usize,
     intervals: Vec<IntervalEntry>,
@@ -113,6 +117,7 @@ impl IsolateContext {
     /// Allocate a fresh per-isolate context with an 8192-slot open-addressed table.
     pub fn new() -> Box<Self> {
         Box::new(Self {
+            owner_id: NEXT_ISOLATE_ID.fetch_add(1, Ordering::Relaxed),
             slots: vec![GlobalSlot::default(); 8192],
             slot_count: 0,
             intervals: Vec::with_capacity(2048),
@@ -447,6 +452,7 @@ impl Default for IsolateContext {
 
 impl Drop for IsolateContext {
     fn drop(&mut self) {
+        crate::worker_pool::purge_owner_outcomes_if_initialized(self.owner_id);
         self.jit.teardown();
         // SAFETY: Idempotently releases isolate-owned nursery arena before clearing `CURRENT_ISOLATE`
         // and freeing VM global allocations.
@@ -474,6 +480,17 @@ impl Drop for IsolateContext {
 #[inline(always)]
 pub(crate) fn current_isolate_ptr() -> *mut IsolateContext {
     CURRENT_ISOLATE.with(|cell| cell.get())
+}
+
+#[inline(always)]
+pub(crate) fn current_isolate_owner_id() -> u64 {
+    let ctx = current_isolate_ptr();
+    if ctx.is_null() {
+        0
+    } else {
+        // SAFETY: `ctx` is uniquely entered on the current OS thread via `IsolateScopeGuard`.
+        unsafe { (*ctx).owner_id }
+    }
 }
 
 #[inline(always)]
