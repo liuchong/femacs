@@ -18,6 +18,87 @@ use crate::nonlocal::{
 /// `(ctx: *mut JitCallCtx, args_ptr: *const u64, nargs: i64) -> u64`.
 pub type JitEntryFn = unsafe extern "C" fn(*mut JitCallCtx, *const u64, i64) -> u64;
 
+/// Zero-frame register-ABI signature for pure leaf functions (`nargs <= 4`):
+/// `(a0, a1, a2, a3, fallback_out: *mut u8, qt_val: u64) -> u64`.
+pub type FastLeafFn = unsafe extern "C" fn(u64, u64, u64, u64, *mut u8, u64) -> u64;
+
+/// On-stack replacement (OSR) loop entry signature sharing caller `bc_frame`:
+/// `(ctx: *mut JitCallCtx) -> u64`.
+pub type OsrEntryFn = unsafe extern "C" fn(*mut JitCallCtx) -> u64;
+
+pub const IC_KIND_EMPTY: u8 = 0;
+pub const IC_KIND_LEX_LEAF: u8 = 1;
+pub const IC_KIND_LEX_FULL: u8 = 2;
+pub const IC_KIND_DYN_LEAF: u8 = 3;
+
+pub const TINY_LEAF_NONE: u8 = 0;
+pub const TINY_LEAF_ADD_CONST: u8 = 1;
+pub const TINY_LEAF_MUL_CONST: u8 = 2;
+pub const TINY_LEAF_IDENTITY: u8 = 3;
+
+pub const OSR_EXIT_RETURN: u32 = 0;
+pub const OSR_EXIT_CONTINUE: u32 = 1;
+
+pub const SYM_OFF_BITS: i32 = offset_of!(Lisp_Symbol_s, bits) as i32;
+pub const SYM_OFF_VAL: i32 = offset_of!(Lisp_Symbol_s, val) as i32;
+pub const SYM_TAG_MASK: i64 = 7;
+pub const SYM_REDIRECT_MASK_I64: i64 = SYMBOL_REDIRECT_MASK as i64;
+pub const SYM_REDIRECT_AND_TRAP_MASK_I64: i64 =
+    (SYMBOL_REDIRECT_MASK | SYMBOL_TRAPPED_WRITE_MASK) as i64;
+
+const _: () = core::assert!(Lisp_Type::Lisp_Symbol as i64 == 0);
+const _: () = core::assert!(core::mem::size_of::<bool>() == 1);
+
+/// Per-call-site monomorphic inline cache slot (`JitCallSiteIc`) owned by compiled closure
+/// metadata inside `IsolateJitState`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct JitCallSiteIc {
+    pub expected_callee: u64,
+    pub expected_epoch: u64,
+    pub target_closure: u64,
+    pub full_entry: usize,
+    pub leaf_entry: usize,
+    pub target_call_ics: *mut JitCallSiteIc,
+    pub target_vectorp: *const u64,
+    pub dyn_arg_sym: u64,
+    pub leaf_imm: i64,
+    pub max_stack: u32,
+    pub nargs: u16,
+    pub kind: u8,
+    pub leaf_shape: u8,
+}
+
+// SAFETY: `JitCallSiteIc` slots belong exclusively to one isolate's active JIT state (`Box<[JitCallSiteIc]>`).
+unsafe impl Send for JitCallSiteIc {}
+
+impl JitCallSiteIc {
+    pub const EMPTY: Self = Self {
+        expected_callee: 0,
+        expected_epoch: 0,
+        target_closure: 0,
+        full_entry: 0,
+        leaf_entry: 0,
+        target_call_ics: core::ptr::null_mut(),
+        target_vectorp: core::ptr::null(),
+        dyn_arg_sym: 0,
+        leaf_imm: 0,
+        max_stack: 0,
+        nargs: 0,
+        kind: IC_KIND_EMPTY,
+        leaf_shape: TINY_LEAF_NONE,
+    };
+}
+
+pub const IC_SIZE: i32 = core::mem::size_of::<JitCallSiteIc>() as i32;
+pub const IC_OFF_EXPECTED_CALLEE: i32 = offset_of!(JitCallSiteIc, expected_callee) as i32;
+pub const IC_OFF_EXPECTED_EPOCH: i32 = offset_of!(JitCallSiteIc, expected_epoch) as i32;
+pub const IC_OFF_LEAF_ENTRY: i32 = offset_of!(JitCallSiteIc, leaf_entry) as i32;
+pub const IC_OFF_DYN_ARG_SYM: i32 = offset_of!(JitCallSiteIc, dyn_arg_sym) as i32;
+pub const IC_OFF_LEAF_IMM: i32 = offset_of!(JitCallSiteIc, leaf_imm) as i32;
+pub const IC_OFF_KIND: i32 = offset_of!(JitCallSiteIc, kind) as i32;
+pub const IC_OFF_LEAF_SHAPE: i32 = offset_of!(JitCallSiteIc, leaf_shape) as i32;
+
 /// Per-invocation runtime context passed to Cranelift-compiled code.
 #[repr(C)]
 pub struct JitCallCtx {
@@ -36,6 +117,13 @@ pub struct JitCallCtx {
     pub self_sym: u64,
     pub expected_epoch: u64,
     pub epoch_ptr: *const u64,
+    pub call_ics: *mut JitCallSiteIc,
+    pub lispsym_base: usize,
+    pub qunbound_val: u64,
+    pub debug_on_next_call_ptr: *const bool,
+    pub osr_exit_kind: u32,
+    pub osr_exit_depth: u32,
+    pub osr_exit_pc: u64,
 }
 
 pub const CTX_OFF_FUN: i32 = offset_of!(JitCallCtx, fun) as i32;
@@ -50,6 +138,13 @@ pub const CTX_OFF_SELF_ENTRY: i32 = offset_of!(JitCallCtx, self_entry) as i32;
 pub const CTX_OFF_SELF_SYM: i32 = offset_of!(JitCallCtx, self_sym) as i32;
 pub const CTX_OFF_EXPECTED_EPOCH: i32 = offset_of!(JitCallCtx, expected_epoch) as i32;
 pub const CTX_OFF_EPOCH_PTR: i32 = offset_of!(JitCallCtx, epoch_ptr) as i32;
+pub const CTX_OFF_CALL_ICS: i32 = offset_of!(JitCallCtx, call_ics) as i32;
+pub const CTX_OFF_LISPSYM_BASE: i32 = offset_of!(JitCallCtx, lispsym_base) as i32;
+pub const CTX_OFF_QUNBOUND_VAL: i32 = offset_of!(JitCallCtx, qunbound_val) as i32;
+pub const CTX_OFF_DEBUG_PTR: i32 = offset_of!(JitCallCtx, debug_on_next_call_ptr) as i32;
+pub const CTX_OFF_OSR_EXIT_KIND: i32 = offset_of!(JitCallCtx, osr_exit_kind) as i32;
+pub const CTX_OFF_OSR_EXIT_DEPTH: i32 = offset_of!(JitCallCtx, osr_exit_depth) as i32;
+pub const CTX_OFF_OSR_EXIT_PC: i32 = offset_of!(JitCallCtx, osr_exit_pc) as i32;
 
 /// Static relocation-free dispatch table loaded by Cranelift code through `ctx.helpers`.
 #[repr(C)]
@@ -75,6 +170,8 @@ pub struct JitHelperTable {
     pub unbind: unsafe extern "C" fn(*mut JitCallCtx, i64) -> u64,
     pub call_n: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub call_self: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
+    pub call_ic_miss: unsafe extern "C" fn(*mut JitCallCtx, u64, *mut u64, i64) -> u64,
+    pub call_ic_full: unsafe extern "C" fn(*mut JitCallCtx, u64, *mut u64, i64) -> u64,
     pub concat_n: unsafe extern "C" fn(*mut JitCallCtx, *mut u64, i64) -> u64,
     pub substring: unsafe extern "C" fn(*mut JitCallCtx, u64, u64, u64) -> u64,
     pub symbol_value: unsafe extern "C" fn(*mut JitCallCtx, u64) -> u64,
@@ -108,6 +205,8 @@ pub const H_VARBIND: i32 = offset_of!(JitHelperTable, varbind) as i32;
 pub const H_UNBIND: i32 = offset_of!(JitHelperTable, unbind) as i32;
 pub const H_CALL_N: i32 = offset_of!(JitHelperTable, call_n) as i32;
 pub const H_CALL_SELF: i32 = offset_of!(JitHelperTable, call_self) as i32;
+pub const H_CALL_IC_MISS: i32 = offset_of!(JitHelperTable, call_ic_miss) as i32;
+pub const H_CALL_IC_FULL: i32 = offset_of!(JitHelperTable, call_ic_full) as i32;
 pub const H_CONCAT_N: i32 = offset_of!(JitHelperTable, concat_n) as i32;
 pub const H_SUBSTRING: i32 = offset_of!(JitHelperTable, substring) as i32;
 pub const H_SYMBOL_VALUE: i32 = offset_of!(JitHelperTable, symbol_value) as i32;
@@ -496,8 +595,11 @@ unsafe extern "C" fn helper_call_self(
         (*pdl).bt.nargs = nargs as ptrdiff_t;
         (*ct).m_specpdl_ptr = next_pdl;
 
-        for i in 0..slot_count {
+        for i in nargs as usize..slot_count {
             *frame_base.add(i) = Qnil();
+        }
+        if nargs > 0 {
+            core::ptr::copy_nonoverlapping(args_ptr as *const Lisp_Object, frame_base, nargs as usize);
         }
         (*fp).fun = fun;
         (*fp).saved_top = std::ptr::null_mut();
@@ -521,6 +623,13 @@ unsafe extern "C" fn helper_call_self(
             self_sym: (*ctx).self_sym,
             expected_epoch: (*ctx).expected_epoch,
             epoch_ptr: (*ctx).epoch_ptr,
+            call_ics: (*ctx).call_ics,
+            lispsym_base: (*ctx).lispsym_base,
+            qunbound_val: (*ctx).qunbound_val,
+            debug_on_next_call_ptr: (*ctx).debug_on_next_call_ptr,
+            osr_exit_kind: OSR_EXIT_RETURN,
+            osr_exit_depth: 0,
+            osr_exit_pc: 0,
         };
 
         if (sub_ctx.quit_counter & 0x3ff) == 0 {
@@ -550,6 +659,255 @@ unsafe extern "C" fn helper_call_self(
         (*bc).fp = saved_fp as *mut c_void;
         (*ct).m_lisp_eval_depth = prev_depth;
         let pdl_now = ((*ct).m_specpdl as *mut u8).offset(saved_offset) as *mut specbinding;
+        (*ct).m_specpdl_ptr = pdl_now;
+        res
+    }
+}
+
+unsafe extern "C" fn helper_call_ic_miss(
+    ctx: *mut JitCallCtx,
+    ic_idx: u64,
+    fun_and_args: *mut u64,
+    nargs: i64,
+) -> u64 {
+    // SAFETY: `fun_and_args` holds `[callee, arg0, ..., arg_{nargs-1}]` inside caller `call_scratch`;
+    // `ctx.call_ics` remains valid until active JIT frames exit.
+    unsafe {
+        guard_jit_call(ctx, || {
+            crate::jit::record_ic_miss();
+            let slice = fun_and_args as *mut Lisp_Object;
+            let callee = *slice;
+            let args = slice.add(1);
+            if !(*debug_on_next_call.as_mut_ptr())
+                && !(*ctx).call_ics.is_null()
+                && (0..=4).contains(&nargs)
+            {
+                let target = if BARE_SYMBOL_P(callee) {
+                    (*XBARE_SYMBOL(callee)).u.s.function
+                } else if CLOSUREP(callee) {
+                    callee
+                } else {
+                    Qnil()
+                };
+                if CLOSUREP(target) {
+                    let tmpl = AREF(target, CLOSURE_ARGLIST as isize);
+                    if FIXNUMP(tmpl) {
+                        let args_template = XFIXNUM(tmpl);
+                        let min_args = args_template & 0x7f;
+                        let has_rest = (args_template & 0x80) != 0;
+                        let max_args = (args_template >> 8) & 0x7f;
+                        if !has_rest && min_args == max_args && nargs as isize == max_args {
+                            let sym_hint = if BARE_SYMBOL_P(callee) {
+                                Some(callee)
+                            } else {
+                                None
+                            };
+                            if let Some(meta) = crate::jit::lookup_or_compile_for_ic(
+                                target,
+                                args_template,
+                                sym_hint,
+                            ) {
+                                let epoch_now = crate::jit::current_function_def_epoch();
+                                let kind = if !meta.leaf_entry.is_null() {
+                                    IC_KIND_LEX_LEAF
+                                } else {
+                                    IC_KIND_LEX_FULL
+                                };
+                                let ic_ptr = (*ctx).call_ics.add(ic_idx as usize);
+                                *ic_ptr = JitCallSiteIc {
+                                    expected_callee: callee as u64,
+                                    expected_epoch: epoch_now,
+                                    target_closure: target as u64,
+                                    full_entry: meta.full_entry as usize,
+                                    leaf_entry: meta.leaf_entry as usize,
+                                    target_call_ics: meta.call_ics_ptr,
+                                    target_vectorp: meta.vectorp,
+                                    dyn_arg_sym: 0,
+                                    leaf_imm: meta.leaf_imm,
+                                    max_stack: meta.max_stack as u32,
+                                    nargs: nargs as u16,
+                                    kind,
+                                    leaf_shape: meta.leaf_shape,
+                                };
+                                if !meta.leaf_entry.is_null() {
+                                    if let Some(v) = invoke_leaf_entry(
+                                        meta.leaf_entry as usize,
+                                        args,
+                                        nargs as ptrdiff_t,
+                                    ) {
+                                        return v;
+                                    }
+                                }
+                            }
+                        }
+                    } else if nargs == 1
+                        && CONSP(tmpl)
+                        && NILP(XCDR(tmpl))
+                        && STRINGP(AREF(target, CLOSURE_CODE as isize))
+                    {
+                        let arg_sym = XCAR(tmpl);
+                        if BARE_SYMBOL_P(arg_sym)
+                            && !BASE_EQ(arg_sym, Qand_rest())
+                            && !BASE_EQ(arg_sym, Qand_optional())
+                            && (((*XBARE_SYMBOL(arg_sym)).u.s.bits
+                                & (SYMBOL_REDIRECT_MASK | SYMBOL_TRAPPED_WRITE_MASK))
+                                == 0)
+                        {
+                            if let Some((leaf_ptr, leaf_shape, leaf_imm)) =
+                                crate::jit::lookup_or_compile_dyn_leaf_for_ic(target, arg_sym)
+                            {
+                                let epoch_now = crate::jit::current_function_def_epoch();
+                                let ic_ptr = (*ctx).call_ics.add(ic_idx as usize);
+                                *ic_ptr = JitCallSiteIc {
+                                    expected_callee: callee as u64,
+                                    expected_epoch: epoch_now,
+                                    target_closure: target as u64,
+                                    full_entry: 0,
+                                    leaf_entry: leaf_ptr as usize,
+                                    target_call_ics: core::ptr::null_mut(),
+                                    target_vectorp: core::ptr::null(),
+                                    dyn_arg_sym: arg_sym as u64,
+                                    leaf_imm,
+                                    max_stack: 0,
+                                    nargs: 1,
+                                    kind: IC_KIND_DYN_LEAF,
+                                    leaf_shape,
+                                };
+                                if let Some(v) = invoke_leaf_entry(leaf_ptr as usize, args, 1) {
+                                    return v;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            crate::common::Ffuncall((nargs + 1) as ptrdiff_t, slice)
+        })
+    }
+}
+
+unsafe extern "C" fn helper_call_ic_full(
+    ctx: *mut JitCallCtx,
+    ic_idx: u64,
+    fun_and_args: *mut u64,
+    nargs: i64,
+) -> u64 {
+    // SAFETY: Caller already verified `expected_callee`, `expected_epoch`, and `!debug_on_next_call`;
+    // `ic.target_call_ics` stays alive while any active JIT frame executes.
+    unsafe {
+        let ic = *(*ctx).call_ics.add(ic_idx as usize);
+        if ic.full_entry == 0 || (*debug_on_next_call.as_mut_ptr()) {
+            return helper_call_n(ctx, fun_and_args, nargs);
+        }
+        let target_fun = obj_from_u64(ic.target_closure);
+        let args_ptr = fun_and_args.add(1);
+        let entry: JitEntryFn = core::mem::transmute(ic.full_entry);
+        let ct = *current_thread.as_mut_ptr();
+        let bc = &raw mut (*ct).bc;
+        let saved_fp = (*bc).fp as *mut bc_frame;
+        let slot_count = (ic.max_stack as usize).max(nargs as usize).max(1);
+        let frame_base: *mut Lisp_Object =
+            fam_base(core::ptr::addr_of_mut!((*saved_fp).next_stack));
+        let fp: *mut bc_frame = frame_base.offset(slot_count as isize) as *mut bc_frame;
+
+        if core::ptr::addr_of_mut!((*fp).next_stack) as *const core::ffi::c_char
+            > (*bc).stack_end as *const core::ffi::c_char
+        {
+            return guard_jit_call(ctx, || {
+                error(c"Bytecode stack overflow".as_ptr());
+            });
+        }
+
+        let depth_left = (*ctx).depth_left.saturating_sub(1);
+        if depth_left == 0 {
+            return guard_jit_call(ctx, || {
+                error(c"Lisp nesting exceeds `max-lisp-eval-depth'".as_ptr());
+            });
+        }
+
+        let pdl = (*ct).m_specpdl_ptr;
+        let saved_offset = (pdl as isize) - ((*ct).m_specpdl as isize);
+        let next_pdl = pdl.add(1);
+        if next_pdl == (*ct).m_specpdl_end {
+            return helper_call_n(ctx, fun_and_args, nargs);
+        }
+
+        let prev_depth = (*ct).m_lisp_eval_depth;
+        (*ct).m_lisp_eval_depth = prev_depth + 1;
+        (*pdl).bt.kind = SPECPDL_BACKTRACE as u8;
+        (*pdl).bt.debug_on_exit = 0;
+        (*pdl).bt.function = obj_from_u64(ic.expected_callee);
+        (*pdl).bt.args = args_ptr as *mut Lisp_Object;
+        (*pdl).bt.nargs = nargs as ptrdiff_t;
+        (*ct).m_specpdl_ptr = next_pdl;
+
+        if nargs > 0 {
+            core::ptr::copy_nonoverlapping(args_ptr as *const Lisp_Object, frame_base, nargs as usize);
+        }
+        for i in nargs as usize..slot_count {
+            *frame_base.add(i) = Qnil();
+        }
+        (*fp).fun = target_fun;
+        (*fp).saved_top = std::ptr::null_mut();
+        (*fp).saved_pc = std::ptr::null();
+        (*fp).saved_fp = saved_fp;
+        (*bc).fp = fp as *mut c_void;
+
+        let self_sym = if BARE_SYMBOL_P(obj_from_u64(ic.expected_callee)) {
+            ic.expected_callee
+        } else {
+            0
+        };
+        let mut sub_ctx = JitCallCtx {
+            fun: ic.target_closure,
+            vectorp: ic.target_vectorp,
+            helpers: (*ctx).helpers,
+            sp_slots: frame_base as *mut u64,
+            bc_ptr: bc as *mut c_void,
+            max_stack: slot_count,
+            quit_counter: (*ctx).quit_counter.wrapping_add(1),
+            unwind_pending: 0,
+            qt_val: (*ctx).qt_val,
+            depth_left,
+            _pad: 0,
+            self_entry: ic.full_entry,
+            self_sym,
+            expected_epoch: ic.expected_epoch,
+            epoch_ptr: (*ctx).epoch_ptr,
+            call_ics: ic.target_call_ics,
+            lispsym_base: (*ctx).lispsym_base,
+            qunbound_val: (*ctx).qunbound_val,
+            debug_on_next_call_ptr: (*ctx).debug_on_next_call_ptr,
+            osr_exit_kind: OSR_EXIT_RETURN,
+            osr_exit_depth: 0,
+            osr_exit_pc: 0,
+        };
+
+        if (sub_ctx.quit_counter & 0x3ff) == 0 {
+            let _ = helper_safepoint(&raw mut sub_ctx);
+            if sub_ctx.unwind_pending != 0 {
+                (*ctx).unwind_pending = 1;
+                return 0;
+            }
+        }
+
+        crate::jit::record_jit_hit();
+        let mut res = entry(&raw mut sub_ctx, args_ptr, nargs);
+        if sub_ctx.unwind_pending != 0 {
+            (*ctx).unwind_pending = 1;
+            return 0;
+        }
+        (*bc).fp = saved_fp as *mut c_void;
+        (*ct).m_lisp_eval_depth = prev_depth;
+        let pdl_now = ((*ct).m_specpdl as *mut u8).offset(saved_offset) as *mut specbinding;
+        if backtrace_debug_on_exit(pdl_now) {
+            res = guard_jit_call(ctx, || {
+                crate::bytecode::bc_debug_on_exit(obj_from_u64(res))
+            });
+            if (*ctx).unwind_pending != 0 {
+                return 0;
+            }
+        }
         (*ct).m_specpdl_ptr = pdl_now;
         res
     }
@@ -679,6 +1037,8 @@ static HELPER_TABLE: JitHelperTable = JitHelperTable {
     unbind: helper_unbind,
     call_n: helper_call_n,
     call_self: helper_call_self,
+    call_ic_miss: helper_call_ic_miss,
+    call_ic_full: helper_call_ic_full,
     concat_n: helper_concat_n,
     substring: helper_substring,
     symbol_value: helper_symbol_value,
@@ -691,6 +1051,53 @@ static HELPER_TABLE: JitHelperTable = JitHelperTable {
     insert_n: helper_insert_n,
 };
 
+struct ActiveJitFrameGuard;
+
+impl ActiveJitFrameGuard {
+    #[inline(always)]
+    fn enter() -> Self {
+        crate::jit::enter_active_jit_frame();
+        Self
+    }
+}
+
+impl Drop for ActiveJitFrameGuard {
+    #[inline(always)]
+    fn drop(&mut self) {
+        crate::jit::leave_active_jit_frame();
+    }
+}
+
+/// Invoke a zero-frame register-ABI pure leaf entry (`FastLeafFn`).
+///
+/// Returns `None` when the leaf bails out on a non-fixnum operand or 62-bit overflow.
+#[inline(always)]
+pub unsafe fn invoke_leaf_entry(
+    leaf_entry: usize,
+    args: *const Lisp_Object,
+    nargs: ptrdiff_t,
+) -> Option<Lisp_Object> {
+    if leaf_entry == 0 || !(0..=4).contains(&nargs) {
+        return None;
+    }
+    // SAFETY: Caller passes a valid `FastLeafFn` code pointer and `nargs <= 4` readable `Lisp_Object` slots.
+    unsafe {
+        let leaf: FastLeafFn = core::mem::transmute(leaf_entry);
+        let a0 = if nargs > 0 { *args as u64 } else { 0 };
+        let a1 = if nargs > 1 { *args.add(1) as u64 } else { 0 };
+        let a2 = if nargs > 2 { *args.add(2) as u64 } else { 0 };
+        let a3 = if nargs > 3 { *args.add(3) as u64 } else { 0 };
+        let mut fallback: u8 = 0;
+        let res = leaf(a0, a1, a2, a3, &raw mut fallback, Qt() as u64);
+        if fallback == 0 {
+            crate::jit::record_leaf_hit();
+            Some(res as usize as Lisp_Object)
+        } else {
+            None
+        }
+    }
+}
+
 /// Invoke a compiled Cranelift Tier 1 function safely within a GC-rooted `bc_frame`
 /// in `bc_thread_state`, handling argument validation and propagating any pending `NonLocalExit`.
 pub unsafe fn invoke_jit_entry(
@@ -700,10 +1107,12 @@ pub unsafe fn invoke_jit_entry(
     nargs: ptrdiff_t,
     args: *mut Lisp_Object,
     self_sym: Option<Lisp_Object>,
+    call_ics: *mut JitCallSiteIc,
 ) -> Lisp_Object {
     // SAFETY: Executed on active Lisp thread under VM lock; pushes a genuine `bc_frame` onto
     // `(*ct).bc` so `mark_bytecode` sees `sp_slots` cleanly during any nested GC cycle.
     unsafe {
+        let _frame_guard = ActiveJitFrameGuard::enter();
         let ct = *current_thread.as_mut_ptr();
         let bc = &raw mut (*ct).bc;
         let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
@@ -721,19 +1130,21 @@ pub unsafe fn invoke_jit_entry(
             error(c"Bytecode stack overflow".as_ptr());
         }
 
-        // Fill `sp_slots` with `nil` so `mark_bytecode` never observes uninitialized words.
-        for i in 0..slot_count {
-            *frame_base.add(i) = Qnil();
-        }
-        let arg_top = if args_template == ((nargs << 8) | nargs) && nargs >= 0 {
+        let actual_nargs = if args_template == ((nargs << 8) | nargs) && nargs >= 0 {
             if nargs > 0 {
                 core::ptr::copy_nonoverlapping(args, frame_base, nargs as usize);
             }
-            frame_base.offset(nargs - 1)
+            for i in nargs as usize..slot_count {
+                *frame_base.add(i) = Qnil();
+            }
+            nargs
         } else {
-            crate::bytecode::bc_setup_frame_args(frame_base, args_template, nargs, args)
+            for i in 0..slot_count {
+                *frame_base.add(i) = Qnil();
+            }
+            let arg_top = crate::bytecode::bc_setup_frame_args(frame_base, args_template, nargs, args);
+            arg_top.offset_from(frame_base) + 1
         };
-        let actual_nargs = arg_top.offset_from(frame_base) + 1;
 
         (*fp).fun = fun;
         (*fp).saved_top = std::ptr::null_mut();
@@ -761,6 +1172,13 @@ pub unsafe fn invoke_jit_entry(
             self_sym: self_sym.map(|s| s as u64).unwrap_or(0),
             expected_epoch: crate::jit::current_function_def_epoch(),
             epoch_ptr: crate::jit::function_def_epoch_ptr(),
+            call_ics,
+            lispsym_base: lispsym.as_mut_ptr() as usize,
+            qunbound_val: Qunbound() as u64,
+            debug_on_next_call_ptr: debug_on_next_call.as_ptr(),
+            osr_exit_kind: OSR_EXIT_RETURN,
+            osr_exit_depth: 0,
+            osr_exit_pc: 0,
         };
 
         let result = entry(&raw mut ctx, frame_base as *const u64, actual_nargs as i64);
@@ -771,5 +1189,67 @@ pub unsafe fn invoke_jit_entry(
         }
         (*bc).fp = saved_fp as *mut c_void;
         result as usize as Lisp_Object
+    }
+}
+
+/// Execute a compiled OSR loop entry directly inside caller's live `bc_frame`,
+/// returning either a function return value (`OsrExit::Return`) or a bytecode continuation point.
+pub unsafe fn invoke_jit_osr_entry(
+    entry: OsrEntryFn,
+    fun: Lisp_Object,
+    vectorp: *const u64,
+    frame_base: *mut Lisp_Object,
+    sp_depth: usize,
+    max_stack: usize,
+    call_ics: *mut JitCallSiteIc,
+) -> super::OsrExit {
+    // SAFETY: Caller is executing `fun` inside `exec_byte_code` with live `bc_frame` spanning `frame_base[0..slot_count]`.
+    unsafe {
+        let _frame_guard = ActiveJitFrameGuard::enter();
+        let ct = *current_thread.as_mut_ptr();
+        let bc = &raw mut (*ct).bc;
+        let slot_count = max_stack.max(sp_depth).max(1);
+        for i in sp_depth..slot_count {
+            *frame_base.add(i) = Qnil();
+        }
+        let depth_left = (*max_lisp_eval_depth.as_mut_ptr())
+            .saturating_sub((*ct).m_lisp_eval_depth as EMACS_INT)
+            .max(1) as u32;
+        let mut ctx = JitCallCtx {
+            fun: fun as u64,
+            vectorp,
+            helpers: &raw const HELPER_TABLE,
+            sp_slots: frame_base as *mut u64,
+            bc_ptr: bc as *mut c_void,
+            max_stack: slot_count,
+            quit_counter: 1,
+            unwind_pending: 0,
+            qt_val: Qt() as u64,
+            depth_left,
+            _pad: 0,
+            self_entry: 0,
+            self_sym: 0,
+            expected_epoch: crate::jit::current_function_def_epoch(),
+            epoch_ptr: crate::jit::function_def_epoch_ptr(),
+            call_ics,
+            lispsym_base: lispsym.as_mut_ptr() as usize,
+            qunbound_val: Qunbound() as u64,
+            debug_on_next_call_ptr: debug_on_next_call.as_ptr(),
+            osr_exit_kind: OSR_EXIT_RETURN,
+            osr_exit_depth: sp_depth as u32,
+            osr_exit_pc: 0,
+        };
+        let res = entry(&raw mut ctx);
+        if ctx.unwind_pending != 0 {
+            check_and_propagate_comp_native_exit();
+        }
+        if ctx.osr_exit_kind == OSR_EXIT_CONTINUE {
+            super::OsrExit::Continue {
+                next_pc: ctx.osr_exit_pc as usize,
+                new_depth: ctx.osr_exit_depth as usize,
+            }
+        } else {
+            super::OsrExit::Return(res as usize as Lisp_Object)
+        }
     }
 }

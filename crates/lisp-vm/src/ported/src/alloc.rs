@@ -5178,6 +5178,19 @@ unsafe fn string_marked_p (s: *const Lisp_String) -> bool
   }
 }
 
+#[inline]
+pub(crate) unsafe fn is_jit_bytecode_and_vector_live (bytestr: Lisp_Object, vector: Lisp_Object) -> bool
+{
+  // SAFETY: Invoked at start of GC sweep before `sweep_strings`/`sweep_vectors` free unmarked objects.
+  // Use `VECTORLIKEP` directly rather than `VECTORP`/`ASIZE`, because marked vectors have negative `ARRAY_MARK_FLAG`.
+  unsafe {
+    STRINGP (bytestr)
+      && VECTORLIKEP (vector)
+      && string_marked_p (XSTRING (bytestr))
+      && vector_marked_p (XVECTOR (vector))
+  }
+}
+
 #[inline(always)]
 unsafe fn set_string_marked (s: *mut Lisp_String)
 {
@@ -9261,6 +9274,7 @@ unsafe fn gc_sweep ()
   unsafe {
   #[cfg(feature = "femacs_gc_observer")]
   let observation_cycle = gc_observation::current_cycle();
+  crate::jit::on_gc_before_sweep ();
   gc_observe_begin!(observation_cycle, 9);
   sweep_strings ();
   gc_observe_end!(observation_cycle, 9);
@@ -10640,6 +10654,7 @@ pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
     young_vecs.retain (|&p| p != 0 && vector_marked_p (p as *const Lisp_Vector));
 
     // Pass 3: Sweep non-cons allocations synchronously so zero `ARRAY_MARK_FLAG` bits remain live.
+    crate::jit::on_gc_before_sweep ();
     sweep_strings ();
     sweep_floats ();
     sweep_intervals ();

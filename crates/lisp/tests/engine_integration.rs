@@ -1249,6 +1249,146 @@ fn case_engine_phase2_gc_slot_escape_and_minor_reclaim() {
     assert_eq!(ok, 1);
 }
 
+fn case_engine_phase3_jit_ic_leaf_osr_and_gc_aba() {
+    let mut eng = Engine::new().expect("init engine");
+    let ok = eval_int(
+        &mut eng,
+        "(progn
+           (require 'bytecomp)
+           (require 'cl-lib)
+           (let ((run-check
+                  (lambda (enable-jit)
+                    (femacs-jit-set-enabled enable-jit)
+                    ;; Lexical closure & direct defun calls + polymorphic site
+                    (defalias 'p3-it-helper (byte-compile (lambda (x) (+ x 3))))
+                    (let ((drv-lex (byte-compile (lambda (f n)
+                                                   (let ((i 0) (s 0))
+                                                     (while (< i n)
+                                                       (setq s (+ s (funcall f i))
+                                                             i (1+ i)))
+                                                     s))))
+                          (drv-dir (byte-compile (lambda (n)
+                                                   (let ((i 0) (s 0))
+                                                     (while (< i n)
+                                                       (setq s (+ s (p3-it-helper i))
+                                                             i (1+ i)))
+                                                     s))))
+                          (f1 (byte-compile (lambda (x) (+ x 3))))
+                          (f2 (byte-compile (lambda (x) (* x 2)))))
+                      (unless (= (funcall drv-lex f1 400) (+ (/ (* 399 400) 2) 1200))
+                        (error \"phase3 lexical funcall failed\"))
+                      (unless (= (funcall drv-lex f2 400) (* (/ (* 399 400) 2) 2))
+                        (error \"phase3 polymorphic switch failed\"))
+                      (unless (= (funcall drv-dir 400) (+ (/ (* 399 400) 2) 1200))
+                        (error \"phase3 direct defun failed\"))
+                      ;; fset & advice invalidation
+                      (fset 'p3-it-helper (byte-compile (lambda (x) (+ x 5))))
+                      (unless (= (funcall drv-dir 400) (+ (/ (* 399 400) 2) 2000))
+                        (error \"phase3 fset invalidation failed\"))
+                      (defun p3-it-adv (v) (+ v 1))
+                      (advice-add 'p3-it-helper :filter-return #'p3-it-adv)
+                      (unless (= (funcall drv-dir 10) (+ (/ (* 9 10) 2) 60))
+                        (error \"phase3 advice-add invalidation failed\"))
+                      (advice-remove 'p3-it-helper #'p3-it-adv)
+                      ;; Bignum overflow deopt
+                      (let ((ovf-drv (byte-compile (lambda (f v)
+                                                     (let ((i 0) (r nil))
+                                                       (while (< i 300)
+                                                         (setq r (funcall f v) i (1+ i)))
+                                                       r)))))
+                        (funcall ovf-drv f1 1)
+                        (unless (= (funcall ovf-drv f1 most-positive-fixnum)
+                                   (+ most-positive-fixnum 3))
+                          (error \"phase3 add overflow deopt failed\"))
+                        (funcall ovf-drv f2 2)
+                        (unless (= (funcall ovf-drv f2 most-positive-fixnum)
+                                   (* most-positive-fixnum 2))
+                          (error \"phase3 mul overflow deopt failed\")))))))
+             (funcall run-check t)
+             (funcall run-check nil)
+             (femacs-jit-set-enabled t)
+             ;; Dynamic 1-arg leaf + variable-watcher bailout
+             (defvar p3-it-watch 0)
+             (let ((watched 0)
+                   (dyn-fn (byte-compile (eval '(lambda (p3-it-watch) (+ p3-it-watch 3)) nil)))
+                   (drv (byte-compile (lambda (f n)
+                                        (let ((i 0) (s 0))
+                                          (while (< i n)
+                                            (setq s (+ s (funcall f i)) i (1+ i)))
+                                          s)))))
+               (unless (= (funcall drv dyn-fn 400) (+ (/ (* 399 400) 2) 1200))
+                 (error \"phase3 dyn leaf failed\"))
+               (let ((w (lambda (_s _v op _w) (when (eq op 'let) (setq watched (1+ watched))))))
+                 (add-variable-watcher 'p3-it-watch w)
+                 (unwind-protect
+                     (progn
+                       (unless (= (funcall drv dyn-fn 400) (+ (/ (* 399 400) 2) 1200))
+                         (error \"phase3 dyn leaf under watcher failed\"))
+                       (unless (= watched 400)
+                         (error \"phase3 watcher bailout count=%S\" watched)))
+                   (remove-variable-watcher 'p3-it-watch w))))
+             ;; OSR while + cl-return + throw + unwind-protect + VarSet young escape
+             (let ((osr-ret (byte-compile (lambda (n)
+                                            (cl-block out
+                                              (let ((i 0))
+                                                (while (< i n)
+                                                  (when (= i 400) (cl-return-from out (+ i 9)))
+                                                  (setq i (1+ i)))
+                                                -1)))))
+                   (osr-uwp (byte-compile (lambda (n fn)
+                                            (unwind-protect
+                                                (let ((i 0))
+                                                  (while (< i n)
+                                                    (when (= i 400) (throw 'p3-tag 'caught))
+                                                    (setq i (1+ i))))
+                                              (funcall fn)))))
+                   (cleaned 0))
+               (unless (= (funcall osr-ret 900) 409)
+                 (error \"phase3 osr cl-return failed\"))
+               (unless (eq (catch 'p3-tag (funcall osr-uwp 900 (lambda () (setq cleaned (1+ cleaned)))))
+                           'caught)
+                 (error \"phase3 osr throw failed\"))
+               (unless (= cleaned 1)
+                 (error \"phase3 osr unwind-protect failed\")))
+             (defvar p3-it-esc nil)
+             (femacs-gc-reset-stats)
+             (let ((osr-esc (byte-compile (lambda (n)
+                                            (let ((i 0))
+                                              (while (< i n)
+                                                (setq p3-it-esc (cons i (+ i 1)))
+                                                (setq i (1+ i))))))))
+               (funcall osr-esc 350000)
+               (unless (>= (plist-get (femacs-gc-stats) :minor-count) 5)
+                 (error \"phase3 osr varset minor-count < 5\"))
+               (garbage-collect)
+               (unless (equal p3-it-esc '(349999 . 350000))
+                 (error \"phase3 osr varset escape corrupted\")))
+             ;; Post-Major-GC ABA + active JIT frame GC
+             (let ((drv (byte-compile (lambda (f n)
+                                        (let ((i 0) (s 0))
+                                          (while (< i n)
+                                            (setq s (+ s (funcall f 1)) i (1+ i)))
+                                          s)))))
+               (funcall drv (byte-compile (lambda (x) (+ x 3))) 400)
+               (dotimes (_ 60) (byte-compile (lambda (x) (+ x 77))))
+               (garbage-collect)
+               (unless (= (funcall drv (byte-compile (lambda (x) (+ x 8))) 400) 3600)
+                 (error \"phase3 post-gc ABA mismatch\")))
+             (defun p3-it-gc-inner (i)
+               (if (= (% i 150) 0) (progn (garbage-collect) (+ i 1)) (+ i 1)))
+             (byte-compile 'p3-it-gc-inner)
+             (let ((outer (byte-compile (lambda (n)
+                                          (let ((i 0) (s 0))
+                                            (while (< i n)
+                                              (setq s (+ s (p3-it-gc-inner i)) i (1+ i)))
+                                            s)))))
+               (unless (= (funcall outer 450) (+ (/ (* 449 450) 2) 450))
+                 (error \"phase3 gc inside active jit frame failed\")))
+             1))",
+    );
+    assert_eq!(ok, 1);
+}
+
 fn main() {
     if let Ok(case) = env::var(TEST_ENV_KEY) {
         match case.as_str() {
@@ -1280,6 +1420,9 @@ fn main() {
             "engine_phase2_gc_slot_escape_and_minor_reclaim" => {
                 case_engine_phase2_gc_slot_escape_and_minor_reclaim()
             }
+            "engine_phase3_jit_ic_leaf_osr_and_gc_aba" => {
+                case_engine_phase3_jit_ic_leaf_osr_and_gc_aba()
+            }
             other => panic!("unknown integration test case: {other}"),
         }
         return;
@@ -1309,6 +1452,7 @@ fn main() {
         "engine_nogil_4core_scaling",
         "engine_nogil_200_lifecycle_zero_leak",
         "engine_phase2_gc_slot_escape_and_minor_reclaim",
+        "engine_phase3_jit_ic_leaf_osr_and_gc_aba",
     ] {
         println!("running integration subprocess case: {case}");
         spawn_child_case(case, &cache_dir);

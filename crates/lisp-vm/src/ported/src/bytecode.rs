@@ -70,6 +70,38 @@ fn call_ic_lookup(pc: usize, sym: usize, epoch: u64) -> Option<crate::jit::Bytec
 fn call_ic_store(pc: usize, sym: usize, epoch: u64, kind: u8, target: usize, template: isize) {
     crate::jit::bytecode_call_ic_store(pc, sym, epoch, kind, target, template)
 }
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn call_ic_store_closure(
+    pc: usize,
+    sym: usize,
+    epoch: u64,
+    kind: u8,
+    target: usize,
+    template: isize,
+    bytestr: usize,
+    vector: usize,
+    bytestr_data: *const u8,
+    vectorp: *const Lisp_Object,
+    const_len: ptrdiff_t,
+    bytestr_len: ptrdiff_t,
+) {
+    crate::jit::bytecode_call_ic_store_closure(
+        pc,
+        sym,
+        epoch,
+        kind,
+        target,
+        template,
+        bytestr,
+        vector,
+        bytestr_data,
+        vectorp,
+        const_len,
+        bytestr_len,
+    )
+}
 // [U1] ../lib/include/stdio.rs imported via common
 // [U1] ../lib/include/string.rs imported via common
 // [U1] include/lisp.rs imported via common
@@ -838,8 +870,11 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 
   let bytestr_init: Lisp_Object = AREF (fun, CLOSURE_CODE as isize);
   let vector_init: Lisp_Object = AREF (fun, CLOSURE_CONSTANTS as isize);
-  if let Some (jit_res) = crate::jit::try_execute_closure (fun, args_template, nargs, args, None)
-    { return jit_res; }
+  if crate::jit::is_jit_enabled ()
+    {
+      if let Some (jit_res) = crate::jit::try_execute_closure (fun, args_template, nargs, args, None)
+	{ return jit_res; }
+    }
   let bc_init: *mut bc_thread_state = &raw mut (*(*current_thread.as_mut_ptr ())).bc;
   let bytestr_data_init: *const c_uchar = SDATA (bytestr_init);
   let mut entry = BcLoopEntry {
@@ -881,6 +916,9 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
   let mut bytestr_data: *const c_uchar = cur.bytestr_data;
   let mut quitcounter: c_uchar = cur.quitcounter;
   let mut resume_from_catch: bool = cur.resume_from_catch;
+  let jit_state: *mut crate::jit::IsolateJitState = crate::jit::current_jit_ptr ();
+  let mut jit_on: bool = crate::jit::is_jit_enabled ();
+  let mut next_max_stack: EMACS_INT = -1;
 
   /* C declares these four inside the `while (true)` body (C 549-551); the port keeps them inside
      the `catch_vm_nonlocal` closure so hot interpreter locals never spill across a capture boundary.  */
@@ -935,7 +973,14 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
      when returning, to detect unwind imbalances.  This would require adding
      a field to the frame header.  */
 
-  let max_stack: EMACS_INT = XFIXNAT (AREF (fun, CLOSURE_STACK_DEPTH as isize));
+  let max_stack: EMACS_INT = if next_max_stack >= 0
+    {
+      let ms = next_max_stack;
+      next_max_stack = -1;
+      ms
+    }
+  else
+    { XFIXNAT (AREF (fun, CLOSURE_STACK_DEPTH as isize)) };
   let frame_base: *mut Lisp_Object =
     fam_base (core::ptr::addr_of_mut! ((*((*bc).fp as *mut bc_frame)).next_stack));
   let fp: *mut bc_frame = frame_base.offset (max_stack) as *mut bc_frame;
@@ -1022,10 +1067,156 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 	    {
 	      quitcounter = 1;
 	      bc_periodic_gc_and_quit ();
+	      jit_on = crate::jit::is_jit_enabled ();
+	      if jit_on
+		{
+		  let cur_fp: *mut bc_frame = (*bc).fp as *mut bc_frame;
+		  let cur_frame_base: *mut Lisp_Object =
+		    fam_base (core::ptr::addr_of_mut! ((*(*cur_fp).saved_fp).next_stack));
+		  if let Some (osr_exit) = crate::jit::try_execute_osr (
+		      fun,
+		      bytestr,
+		      vector,
+		      bytestr_data,
+		      vectorp,
+		      branch_arg as usize,
+		      cur_frame_base,
+		      top,
+		    )
+		    {
+		      match osr_exit
+			{
+			  crate::jit::OsrExit::Continue { next_pc, new_depth } =>
+			    {
+			      pc = bytestr_data.add (next_pc);
+			      top = cur_frame_base.offset (new_depth as isize - 1);
+			      NEXT! ();
+			    }
+			  crate::jit::OsrExit::Return (mut val) =>
+			    {
+			      let saved_top: *mut Lisp_Object = (*cur_fp).saved_top;
+			      if ! saved_top.is_null ()
+				{
+				  let ct = (*current_thread.as_mut_ptr ());
+				  (*ct).m_lisp_eval_depth -= 1;
+				  let pdl_after = (*ct).m_specpdl_ptr.offset (-1);
+				  if backtrace_debug_on_exit (pdl_after)
+				    { val = bc_debug_on_exit (val); }
+				  (*ct).m_specpdl_ptr = pdl_after;
+				  top = saved_top;
+				  pc = (*cur_fp).saved_pc;
+				  let fp: *mut bc_frame = (*cur_fp).saved_fp;
+				  (*bc).fp = fp as *mut c_void;
+				  let prev_fun: Lisp_Object = (*fp).fun;
+				  if ! BASE_EQ (prev_fun, fun)
+				    {
+				      fun = prev_fun;
+				      bytestr = AREF (fun, CLOSURE_CODE as isize);
+				      vector = AREF (fun, CLOSURE_CONSTANTS as isize);
+				      bytestr_data = SDATA (bytestr);
+				      vectorp = fam_base (core::ptr::addr_of_mut! ((*XVECTOR (vector)).contents));
+				      if BYTE_CODE_SAFE! ()
+					{
+					  const_length = ASIZE (vector);
+					  bytestr_length = SCHARS (bytestr);
+					}
+				    }
+				  *top = val;
+				  NEXT! ();
+				}
+			      else
+				{
+				  (*bc).fp = (*cur_fp).saved_fp as *mut c_void;
+				  return val;
+				}
+			    }
+			}
+		    }
+		}
 	    }
 	}
       pc = new_pc;
       NEXT! ();
+    }};
+  }
+
+  macro_rules! do_return_fast {
+    ($val_expr:expr) => {{
+      let cur_fp: *mut bc_frame = (*bc).fp as *mut bc_frame;
+      let saved_top: *mut Lisp_Object = (*cur_fp).saved_top;
+      if ! saved_top.is_null ()
+	{
+	  let mut val: Lisp_Object = $val_expr;
+	  let ct = (*current_thread.as_mut_ptr ());
+	  (*ct).m_lisp_eval_depth -= 1;
+	  let pdl_after = (*ct).m_specpdl_ptr.offset (-1);
+	  if backtrace_debug_on_exit (pdl_after)
+	    { val = bc_debug_on_exit (val); }
+	  (*ct).m_specpdl_ptr = pdl_after;
+	  top = saved_top;
+	  pc = (*cur_fp).saved_pc;
+	  let fp: *mut bc_frame = (*cur_fp).saved_fp;
+	  (*bc).fp = fp as *mut c_void;
+	  let prev_fun: Lisp_Object = (*fp).fun;
+	  if ! BASE_EQ (prev_fun, fun)
+	    {
+	      fun = prev_fun;
+	      let ic_ep: u64 = (*jit_state).function_def_epoch;
+	      let cm = &(*jit_state).closure_meta[((fun as usize) >> 4) & 63];
+	      if cm.fun == fun as usize && cm.epoch == ic_ep
+		{
+		  bytestr = cm.bytestr as Lisp_Object;
+		  vector = cm.vector as Lisp_Object;
+		  bytestr_data = cm.bytestr_data as *const c_uchar;
+		  vectorp = cm.vectorp as *mut Lisp_Object;
+		  if BYTE_CODE_SAFE! ()
+		    {
+		      const_length = ASIZE (vector);
+		      bytestr_length = SCHARS (bytestr);
+		    }
+		}
+	      else
+		{
+		  bytestr = AREF (fun, CLOSURE_CODE as isize);
+		  vector = AREF (fun, CLOSURE_CONSTANTS as isize);
+		  bytestr_data = SDATA (bytestr);
+		  vectorp = fam_base (core::ptr::addr_of_mut! ((*XVECTOR (vector)).contents));
+		  if BYTE_CODE_SAFE! ()
+		    {
+		      const_length = ASIZE (vector);
+		      bytestr_length = SCHARS (bytestr);
+		    }
+		  let tmpl_obj = AREF (fun, CLOSURE_ARGLIST as isize);
+		  let raw_ms = XFIXNAT (AREF (fun, CLOSURE_STACK_DEPTH as isize));
+		  if FIXNUMP (tmpl_obj) && raw_ms <= (u16::MAX as EMACS_INT)
+		    {
+		      let tv = XFIXNUM (tmpl_obj);
+		      let (leaf_op, leaf_imm) = crate::jit::classify_bc_leaf (tv, bytestr, vector, bytestr_data as *const u8, vectorp as *const Lisp_Object);
+		      (*jit_state).closure_meta[((fun as usize) >> 4) & 63] = crate::jit::ClosureFastMeta {
+			epoch: ic_ep,
+			fun: fun as usize,
+			bytestr: bytestr as usize,
+			vector: vector as usize,
+			bytestr_data: bytestr_data as *const u8,
+			vectorp: vectorp as *const Lisp_Object,
+			leaf_imm,
+			template: tv as i32,
+			max_stack: raw_ms as u16,
+			leaf_op,
+			_pad: 0,
+		      };
+		    }
+		}
+	    }
+	  *top = val;
+	  NEXT! ();
+	}
+      else
+	{
+	  let ret_val: Lisp_Object = $val_expr;
+	  (*bc).fp = (*cur_fp).saved_fp as *mut c_void;
+	  return ret_val;
+	}
     }};
   }
 
@@ -1165,6 +1356,56 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 	}
       else
 	{
+	  if ! jit_on && ! BYTE_CODE_SAFE! () && call_nargs == 1
+	    {
+	      let mut fast_fun: Lisp_Object = *top;
+	      if BARE_SYMBOL_P (fast_fun)
+		{ fast_fun = (*XBARE_SYMBOL (fast_fun)).u.s.function; }
+	      if CLOSUREP (fast_fun)
+		{
+		  let ic_ep: u64 = (*jit_state).function_def_epoch;
+		  let cm = &(*jit_state).closure_meta[((fast_fun as usize) >> 4) & 63];
+		  if cm.fun == fast_fun as usize && cm.epoch == ic_ep && cm.leaf_op != crate::jit::BC_LEAF_NONE
+		    {
+		      let arg0: Lisp_Object = *top.offset (1);
+		      match cm.leaf_op
+			{
+			  crate::jit::BC_LEAF_IDENTITY =>
+			    {
+			      *top = arg0;
+			      NEXT! ();
+			    }
+			  crate::jit::BC_LEAF_ADD_CONST =>
+			    {
+			      if FIXNUMP (arg0)
+				{
+				  let res: EMACS_INT = XFIXNUM (arg0).wrapping_add (cm.leaf_imm as EMACS_INT);
+				  if ! FIXNUM_OVERFLOW_P (res)
+				    {
+				      *top = make_fixnum (res);
+				      NEXT! ();
+				    }
+				}
+			    }
+			  crate::jit::BC_LEAF_MUL_CONST =>
+			    {
+			      if FIXNUMP (arg0)
+				{
+				  if let Some (res) = (XFIXNUM (arg0) as i64).checked_mul (cm.leaf_imm)
+				    {
+				      if ! FIXNUM_OVERFLOW_P (res as EMACS_INT)
+					{
+					  *top = make_fixnum (res as EMACS_INT);
+					  NEXT! ();
+					}
+				    }
+				}
+			    }
+			  _ => {}
+			}
+		    }
+		}
+	    }
 	  (*ct).m_lisp_eval_depth = depth;
 	  (*pdl).bt.kind = SPECPDL_BACKTRACE as u8;
 	  (*pdl).bt.debug_on_exit = 0;
@@ -1177,98 +1418,118 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
       let mut call_fun: Lisp_Object = *top;
       let call_args: *mut Lisp_Object = top.offset (1);
       let original_fun: Lisp_Object = call_fun;
-      let sym_hint: Option<Lisp_Object> = if SYMBOLP (original_fun) { Some (original_fun) } else { None };
-      let ic_pc: usize = pc as usize;
-      let ic_epoch: u64 = crate::jit::current_function_def_epoch ();
-      let ic_hit = if BARE_SYMBOL_P (original_fun) {
-	call_ic_lookup (ic_pc, original_fun as usize, ic_epoch)
-      } else {
-	None
-      };
-      if let Some (entry) = ic_hit
-	{
-	  call_fun = entry.target as Lisp_Object;
-	  if entry.kind == 2
-	    {
-	      if let Some (mut jit_val) = crate::jit::try_execute_closure (call_fun, entry.template, call_nargs, call_args, sym_hint)
-		{
-		  let ct2 = (*current_thread.as_mut_ptr ());
-		  (*ct2).m_lisp_eval_depth -= 1;
-		  let pdl_after = (*ct2).m_specpdl_ptr.offset (-1);
-		  if backtrace_debug_on_exit (pdl_after)
-		    { jit_val = bc_debug_on_exit (jit_val); }
-		  (*ct2).m_specpdl_ptr = pdl_after;
-		  *top = jit_val;
-		  NEXT! ();
-		}
-	      if ! BASE_EQ (call_fun, fun)
-		{
-		  fun = call_fun;
-		  bytestr = AREF (call_fun, CLOSURE_CODE as isize);
-		  vector = AREF (call_fun, CLOSURE_CONSTANTS as isize);
-		  bytestr_data = SDATA (bytestr);
-		  vectorp = fam_base (core::ptr::addr_of_mut! ((*XVECTOR (vector)).contents));
-		  if BYTE_CODE_SAFE! ()
-		    {
-		      const_length = ASIZE (vector);
-		      bytestr_length = SCHARS (bytestr);
-		    }
-		}
-	      args_template = entry.template;
-	      nargs = call_nargs;
-	      args = call_args;
-	      continue 'setup_frame;
-	    }
-	}
-      else
-	{
-      /* Calls to symbols-with-pos don't need to be on the fast path.  */
       if BARE_SYMBOL_P (call_fun)
 	{ call_fun = (*XBARE_SYMBOL (call_fun)).u.s.function; }
       if CLOSUREP (call_fun)
 	{
-	  let template: Lisp_Object = AREF (call_fun, CLOSURE_ARGLIST as isize);
-	  if FIXNUMP (template)
+	  let ic_epoch: u64 = (*jit_state).function_def_epoch;
+	  let cm_idx: usize = ((call_fun as usize) >> 4) & 63;
+	  let cm = &(*jit_state).closure_meta[cm_idx];
+	  if cm.fun == call_fun as usize && cm.epoch == ic_epoch
 	    {
-	      let tmpl_val: ptrdiff_t = XFIXNUM (template);
-	      if BARE_SYMBOL_P (original_fun)
-		{ call_ic_store (ic_pc, original_fun as usize, ic_epoch, 2, call_fun as usize, tmpl_val); }
-	      if let Some (mut jit_val) = crate::jit::try_execute_closure (call_fun, tmpl_val, call_nargs, call_args, sym_hint)
+	      let tmpl_val = cm.template as ptrdiff_t;
+	      let cm_max = cm.max_stack as EMACS_INT;
+	      let cm_bs = cm.bytestr as Lisp_Object;
+	      let cm_vec = cm.vector as Lisp_Object;
+	      let cm_bs_data = cm.bytestr_data as *const c_uchar;
+	      let cm_vecp = cm.vectorp as *mut Lisp_Object;
+	      if jit_on
 		{
-		  let ct2 = (*current_thread.as_mut_ptr ());
-		  (*ct2).m_lisp_eval_depth -= 1;
-		  let pdl_after = (*ct2).m_specpdl_ptr.offset (-1);
-		  if backtrace_debug_on_exit (pdl_after)
-		    { jit_val = bc_debug_on_exit (jit_val); }
-		  (*ct2).m_specpdl_ptr = pdl_after;
-		  *top = jit_val;
-		  NEXT! ();
+		  let sym_hint: Option<Lisp_Object> = if BARE_SYMBOL_P (original_fun) { Some (original_fun) } else { None };
+		  if let Some (mut jit_val) = crate::jit::try_execute_closure (call_fun, tmpl_val, call_nargs, call_args, sym_hint)
+		    {
+		      let ct2 = (*current_thread.as_mut_ptr ());
+		      (*ct2).m_lisp_eval_depth -= 1;
+		      let pdl_after = (*ct2).m_specpdl_ptr.offset (-1);
+		      if backtrace_debug_on_exit (pdl_after)
+			{ jit_val = bc_debug_on_exit (jit_val); }
+		      (*ct2).m_specpdl_ptr = pdl_after;
+		      *top = jit_val;
+		      NEXT! ();
+		    }
 		}
-	      /* Fast path for lexbound functions.  */
 	      if ! BASE_EQ (call_fun, fun)
 		{
 		  fun = call_fun;
-		  bytestr = AREF (call_fun, CLOSURE_CODE as isize);
-		  vector = AREF (call_fun, CLOSURE_CONSTANTS as isize);
-		  bytestr_data = SDATA (bytestr);
-		  vectorp = fam_base (core::ptr::addr_of_mut! ((*XVECTOR (vector)).contents));
+		  bytestr = cm_bs;
+		  vector = cm_vec;
+		  bytestr_data = cm_bs_data;
+		  vectorp = cm_vecp;
 		  if BYTE_CODE_SAFE! ()
 		    {
 		      const_length = ASIZE (vector);
 		      bytestr_length = SCHARS (bytestr);
 		    }
 		}
+	      next_max_stack = cm_max;
 	      args_template = tmpl_val;
 	      nargs = call_nargs;
 	      args = call_args;
-	      /* C: `goto setup_frame` */
 	      continue 'setup_frame;
 	    }
-	}
-	else if BARE_SYMBOL_P (original_fun) && SUBRP (call_fun) && ! NATIVE_COMP_FUNCTION_DYNP (call_fun)
-	{
-	  call_ic_store (ic_pc, original_fun as usize, ic_epoch, 1, call_fun as usize, 0);
-	}
+	  else
+	    {
+	      let template: Lisp_Object = AREF (call_fun, CLOSURE_ARGLIST as isize);
+	      if FIXNUMP (template)
+		{
+		  let tmpl_val: ptrdiff_t = XFIXNUM (template);
+		  let next_max = XFIXNAT (AREF (call_fun, CLOSURE_STACK_DEPTH as isize));
+		  let next_bs = AREF (call_fun, CLOSURE_CODE as isize);
+		  let next_vec = AREF (call_fun, CLOSURE_CONSTANTS as isize);
+		  let next_bs_data = SDATA (next_bs);
+		  let next_vecp = fam_base (core::ptr::addr_of_mut! ((*XVECTOR (next_vec)).contents));
+		  if next_max <= (u16::MAX as EMACS_INT)
+		    {
+		      let (leaf_op, leaf_imm) = crate::jit::classify_bc_leaf (tmpl_val, next_bs, next_vec, next_bs_data as *const u8, next_vecp as *const Lisp_Object);
+		      (*jit_state).closure_meta[cm_idx] = crate::jit::ClosureFastMeta {
+			epoch: ic_epoch,
+			fun: call_fun as usize,
+			bytestr: next_bs as usize,
+			vector: next_vec as usize,
+			bytestr_data: next_bs_data as *const u8,
+			vectorp: next_vecp as *const Lisp_Object,
+			leaf_imm,
+			template: tmpl_val as i32,
+			max_stack: next_max as u16,
+			leaf_op,
+			_pad: 0,
+		      };
+		    }
+		  if jit_on
+		    {
+		      let sym_hint: Option<Lisp_Object> = if BARE_SYMBOL_P (original_fun) { Some (original_fun) } else { None };
+		      if let Some (mut jit_val) = crate::jit::try_execute_closure (call_fun, tmpl_val, call_nargs, call_args, sym_hint)
+			{
+			  let ct2 = (*current_thread.as_mut_ptr ());
+			  (*ct2).m_lisp_eval_depth -= 1;
+			  let pdl_after = (*ct2).m_specpdl_ptr.offset (-1);
+			  if backtrace_debug_on_exit (pdl_after)
+			    { jit_val = bc_debug_on_exit (jit_val); }
+			  (*ct2).m_specpdl_ptr = pdl_after;
+			  *top = jit_val;
+			  NEXT! ();
+			}
+		    }
+		  if ! BASE_EQ (call_fun, fun)
+		    {
+		      fun = call_fun;
+		      bytestr = next_bs;
+		      vector = next_vec;
+		      bytestr_data = next_bs_data;
+		      vectorp = next_vecp;
+		      if BYTE_CODE_SAFE! ()
+			{
+			  const_length = ASIZE (vector);
+			  bytestr_length = SCHARS (bytestr);
+			}
+		    }
+		  next_max_stack = next_max;
+		  args_template = tmpl_val;
+		  nargs = call_nargs;
+		  args = call_args;
+		  continue 'setup_frame;
+		}
+	    }
 	}
 
       let mut val: Lisp_Object;
@@ -1329,6 +1590,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
       if backtrace_debug_on_exit (pdl_after)
 	{ val = bc_debug_on_exit (val); }
       (*ct2).m_specpdl_ptr = pdl_after;
+      jit_on = crate::jit::is_jit_enabled ();
 
       *top = val;
       NEXT! ();
@@ -1774,8 +2036,14 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 			let res: EMACS_INT = XFIXNUM (v1).wrapping_add (XFIXNUM (v2));
 			if ! FIXNUM_OVERFLOW_P (res)
 			  {
+			    let val = make_fixnum (res);
+			    if *pc.add (2) == Breturn as c_uchar
+			      {
+				pc = pc.add (3);
+				do_return_fast! (val);
+			      }
 			    pc = pc.add (2);
-			    PUSH! (make_fixnum (res));
+			    PUSH! (val);
 			    NEXT! ();
 			  }
 		      }
@@ -1842,6 +2110,34 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 		  }
 	      }
 	    PUSH! (v1);
+	    if ! BYTE_CODE_SAFE! ()
+	      {
+		loop
+		  {
+		    let np: c_uchar = *pc;
+		    if np >= 1 && np <= 5
+		      {
+			let nv: Lisp_Object = *top.offset (-(np as isize));
+			PUSH! (nv);
+			pc = pc.add (1);
+		      }
+		    else if np >= (Bconstant as c_uchar)
+		      {
+			let nv: Lisp_Object = *vectorp.offset ((np as isize) - (Bconstant as isize));
+			PUSH! (nv);
+			pc = pc.add (1);
+		      }
+		    else if np == Bcall1 as c_uchar
+		      {
+			pc = pc.add (1);
+			do_call! (1);
+		      }
+		    else
+		      {
+			break;
+		      }
+		  }
+	      }
 	    NEXT! ();
 	  }
 	/* ------------------ */
@@ -1908,6 +2204,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 		  }
 	      }
 	    let mut val: Lisp_Object = funcall_general (original_fun, call_nargs, call_args);
+	    jit_on = crate::jit::is_jit_enabled ();
 	    let ct2 = (*current_thread.as_mut_ptr ());
 	    (*ct2).m_lisp_eval_depth -= 1;
 	    let pdl_after = (*ct2).m_specpdl_ptr.offset (-1);
@@ -1964,42 +2261,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 	  }
 	CASE! (Breturn) =>
 	  {
-	    let cur_fp: *mut bc_frame = (*bc).fp as *mut bc_frame;
-	    let saved_top: *mut Lisp_Object = (*cur_fp).saved_top;
-	    if ! saved_top.is_null ()
-	      {
-		let mut val: Lisp_Object = TOP! ();
-		let ct = (*current_thread.as_mut_ptr ());
-		(*ct).m_lisp_eval_depth -= 1;
-		let pdl_after = (*ct).m_specpdl_ptr.offset (-1);
-		if backtrace_debug_on_exit (pdl_after)
-		  { val = bc_debug_on_exit (val); }
-		(*ct).m_specpdl_ptr = pdl_after;
-		top = saved_top;
-		pc = (*cur_fp).saved_pc;
-		let fp: *mut bc_frame = (*cur_fp).saved_fp;
-		(*bc).fp = fp as *mut c_void;
-		let prev_fun: Lisp_Object = (*fp).fun;
-		if ! BASE_EQ (prev_fun, fun)
-		  {
-		    fun = prev_fun;
-		    bytestr = AREF (fun, CLOSURE_CODE as isize);
-		    vector = AREF (fun, CLOSURE_CONSTANTS as isize);
-		    bytestr_data = SDATA (bytestr);
-		    vectorp = fam_base (core::ptr::addr_of_mut! ((*XVECTOR (vector)).contents));
-		    if BYTE_CODE_SAFE! ()
-		      {
-			/* Only required for checking, not for execution.  */
-			const_length = ASIZE (vector);
-			bytestr_length = SCHARS (bytestr);
-		      }
-		  }
-		*top = val;
-		NEXT! ();
-	      }
-	    else
-	      { /* C: `goto exit` */
-		break 'dispatch; }
+	    do_return_fast! (TOP! ());
 	  }
 	CASE! (Bdiscard) =>
 	  {
@@ -2396,13 +2658,33 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 	  {
 	    if FIXNUMP (TOP! ()) && XFIXNUM (TOP! ()) != MOST_POSITIVE_FIXNUM
 	      {
-		*top = make_fixnum (XFIXNUM (TOP! ()) + 1);
-		if ! BYTE_CODE_SAFE! () && *pc == Bgoto as c_uchar
+		let new_val: Lisp_Object = make_fixnum (XFIXNUM (TOP! ()) + 1);
+		*top = new_val;
+		if ! BYTE_CODE_SAFE! ()
 		  {
-		    let target: ptrdiff_t = (*pc.add (1) as ptrdiff_t)
-		      + ((*pc.add (2) as ptrdiff_t) << 8);
-		    pc = pc.add (3);
-		    do_branch! (target);
+		    let next_op: c_uchar = *pc;
+		    if next_op == Bgoto as c_uchar
+		      {
+			let target: ptrdiff_t = (*pc.add (1) as ptrdiff_t)
+			  + ((*pc.add (2) as ptrdiff_t) << 8);
+			pc = pc.add (3);
+			do_branch! (target);
+		      }
+		    else if next_op == Bstack_set as c_uchar
+		      {
+			let off: ptrdiff_t = *pc.add (1) as ptrdiff_t;
+			pc = pc.add (2);
+			if off > 0
+			  { *top.offset (- off) = new_val; }
+			DISCARD! (1);
+			if *pc == Bgoto as c_uchar
+			  {
+			    let target: ptrdiff_t = (*pc.add (1) as ptrdiff_t)
+			      + ((*pc.add (2) as ptrdiff_t) << 8);
+			    pc = pc.add (3);
+			    do_branch! (target);
+			  }
+		      }
 		  }
 		NEXT! ();
 	      }
@@ -2488,7 +2770,41 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 	    if FIXNUMP (v1) && FIXNUMP (v2)
 		&& { res = XFIXNUM (v1).wrapping_add (XFIXNUM (v2));
 		     ! FIXNUM_OVERFLOW_P (res) }
-	      { *top = make_fixnum (res); }
+	      {
+		let val: Lisp_Object = make_fixnum (res);
+		*top = val;
+		if ! BYTE_CODE_SAFE! () && *pc == Bstack_set as c_uchar
+		  {
+		    let off: ptrdiff_t = *pc.add (1) as ptrdiff_t;
+		    pc = pc.add (2);
+		    if off > 0
+		      { *top.offset (- off) = val; }
+		    DISCARD! (1);
+		    if *pc == Badd1 as c_uchar
+			&& FIXNUMP (TOP! ())
+			&& XFIXNUM (TOP! ()) != MOST_POSITIVE_FIXNUM
+		      {
+			let nv: Lisp_Object = make_fixnum (XFIXNUM (TOP! ()) + 1);
+			*top = nv;
+			pc = pc.add (1);
+			if *pc == Bstack_set as c_uchar
+			  {
+			    let off2: ptrdiff_t = *pc.add (1) as ptrdiff_t;
+			    pc = pc.add (2);
+			    if off2 > 0
+			      { *top.offset (- off2) = nv; }
+			    DISCARD! (1);
+			  }
+			if *pc == Bgoto as c_uchar
+			  {
+			    let target: ptrdiff_t = (*pc.add (1) as ptrdiff_t)
+			      + ((*pc.add (2) as ptrdiff_t) << 8);
+			    pc = pc.add (3);
+			    do_branch! (target);
+			  }
+		      }
+		  }
+	      }
 	    else
 	      { *top = Fplus (2, top); }
 	    NEXT! ();
@@ -3180,8 +3496,14 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 			let res: EMACS_INT = XFIXNUM (v1).wrapping_add (XFIXNUM (v2));
 			if ! FIXNUM_OVERFLOW_P (res)
 			  {
+			    let val = make_fixnum (res);
+			    if *pc.add (2) == Breturn as c_uchar
+			      {
+				pc = pc.add (3);
+				do_return_fast! (val);
+			      }
 			    pc = pc.add (2);
-			    PUSH! (make_fixnum (res));
+			    PUSH! (val);
 			    NEXT! ();
 			  }
 		      }
@@ -3258,6 +3580,34 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 		  }
 	      }
 	    PUSH! (v1);
+	    if ! BYTE_CODE_SAFE! ()
+	      {
+		loop
+		  {
+		    let np: c_uchar = *pc;
+		    if np >= 1 && np <= 5
+		      {
+			let nv: Lisp_Object = *top.offset (-(np as isize));
+			PUSH! (nv);
+			pc = pc.add (1);
+		      }
+		    else if np >= (Bconstant as c_uchar)
+		      {
+			let nv: Lisp_Object = *vectorp.offset ((np as isize) - (Bconstant as isize));
+			PUSH! (nv);
+			pc = pc.add (1);
+		      }
+		    else if np == Bcall1 as c_uchar
+		      {
+			pc = pc.add (1);
+			do_call! (1);
+		      }
+		    else
+		      {
+			break;
+		      }
+		  }
+	      }
 	    NEXT! ();
 	  }
 	CASE! (Bstack_ref6)
@@ -3266,6 +3616,34 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 	    let off: ptrdiff_t = if op == Bstack_ref6 { FETCH! () } else { FETCH2! () };
 	    let v1: Lisp_Object = *top.offset (- off);
 	    PUSH! (v1);
+	    if ! BYTE_CODE_SAFE! ()
+	      {
+		loop
+		  {
+		    let np: c_uchar = *pc;
+		    if np >= 1 && np <= 5
+		      {
+			let nv: Lisp_Object = *top.offset (-(np as isize));
+			PUSH! (nv);
+			pc = pc.add (1);
+		      }
+		    else if np >= (Bconstant as c_uchar)
+		      {
+			let nv: Lisp_Object = *vectorp.offset ((np as isize) - (Bconstant as isize));
+			PUSH! (nv);
+			pc = pc.add (1);
+		      }
+		    else if np == Bcall1 as c_uchar
+		      {
+			pc = pc.add (1);
+			do_call! (1);
+		      }
+		    else
+		      {
+			break;
+		      }
+		  }
+	      }
 	    NEXT! ();
 	  }
 	CASE! (Bstack_set)

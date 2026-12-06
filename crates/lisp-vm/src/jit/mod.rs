@@ -13,13 +13,30 @@ pub mod mem;
 pub mod runtime;
 
 use core::ffi::c_void;
-use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use crate::common::*;
 
 #[cfg(feature = "cranelift_jit")]
 pub use runtime::JitEntryFn;
+
+/// OSR execution exit state returned by [`try_execute_osr`].
+pub enum OsrExit {
+    Return(Lisp_Object),
+    Continue { next_pc: usize, new_depth: usize },
+}
+
+/// Metadata published into [`runtime::JitCallSiteIc`] upon monomorphic lexical IC resolution.
+#[cfg(feature = "cranelift_jit")]
+pub(crate) struct IcCompileMeta {
+    pub full_entry: *const u8,
+    pub leaf_entry: *const u8,
+    pub call_ics_ptr: *mut runtime::JitCallSiteIc,
+    pub vectorp: *const u64,
+    pub max_stack: usize,
+    pub leaf_shape: u8,
+    pub leaf_imm: i64,
+}
 
 /// Monotonic slot in [`IsolateJitState`] entry table for bytecode call-site inline caching.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +46,14 @@ pub(crate) struct BytecodeCallIcEntry {
     pub epoch: u64,
     pub target: usize,
     pub template: isize,
+    pub max_stack: isize,
     pub kind: u8,
+    pub bytestr: usize,
+    pub vector: usize,
+    pub bytestr_data: *const u8,
+    pub vectorp: *const Lisp_Object,
+    pub const_len: ptrdiff_t,
+    pub bytestr_len: ptrdiff_t,
 }
 
 impl BytecodeCallIcEntry {
@@ -39,11 +63,126 @@ impl BytecodeCallIcEntry {
         epoch: 0,
         target: 0,
         template: 0,
+        max_stack: -1,
         kind: 0,
+        bytestr: 0,
+        vector: 0,
+        bytestr_data: core::ptr::null(),
+        vectorp: core::ptr::null(),
+        const_len: 0,
+        bytestr_len: 0,
     };
 }
 
+pub(crate) const BC_LEAF_NONE: u8 = 0;
+pub(crate) const BC_LEAF_IDENTITY: u8 = 1;
+pub(crate) const BC_LEAF_ADD_CONST: u8 = 2;
+pub(crate) const BC_LEAF_MUL_CONST: u8 = 3;
+
+/// Direct-mapped 64-byte per-isolate closure metadata cache invalidated on `function_def_epoch` bumps.
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+pub(crate) struct ClosureFastMeta {
+    pub epoch: u64,
+    pub fun: usize,
+    pub bytestr: usize,
+    pub vector: usize,
+    pub bytestr_data: *const u8,
+    pub vectorp: *const Lisp_Object,
+    pub leaf_imm: i64,
+    pub template: i32,
+    pub max_stack: u16,
+    pub leaf_op: u8,
+    pub _pad: u8,
+}
+
+const _: () = core::assert!(core::mem::size_of::<ClosureFastMeta>() == 64);
+
+impl ClosureFastMeta {
+    pub(crate) const EMPTY: Self = Self {
+        epoch: 0,
+        fun: 0,
+        bytestr: 0,
+        vector: 0,
+        bytestr_data: core::ptr::null(),
+        vectorp: core::ptr::null(),
+        leaf_imm: 0,
+        template: 0,
+        max_stack: 0,
+        leaf_op: BC_LEAF_NONE,
+        _pad: 0,
+    };
+}
+
+/// Classify ultra-compact 1-arg pure lexical closures for zero-frame `JIT=0` bytecode dispatch.
 #[inline]
+pub(crate) unsafe fn classify_bc_leaf(
+    tmpl_val: isize,
+    bs: Lisp_Object,
+    vec: Lisp_Object,
+    bs_data: *const u8,
+    vecp: *const Lisp_Object,
+) -> (u8, i64) {
+    if tmpl_val != 0x101 {
+        return (BC_LEAF_NONE, 0);
+    }
+    // SAFETY: `bs` and `vec` are live bytecode unibyte string and constants vector on VM thread.
+    unsafe {
+        let len = SCHARS(bs) as usize;
+        let vlen = ASIZE(vec) as usize;
+        if len == 2 && *bs_data == 0o211 && *bs_data.add(1) == 0o207 {
+            return (BC_LEAF_IDENTITY, 0);
+        }
+        if len == 3 && *bs_data == 0o211 && *bs_data.add(2) == 0o207 {
+            let op = *bs_data.add(1);
+            if op == 0o124 {
+                return (BC_LEAF_ADD_CONST, 1);
+            }
+            if op == 0o123 {
+                return (BC_LEAF_ADD_CONST, -1);
+            }
+            return (BC_LEAF_NONE, 0);
+        }
+        if len == 4 && *bs_data == 0o211 && *bs_data.add(3) == 0o207 {
+            let b1 = *bs_data.add(1);
+            let b2 = *bs_data.add(2);
+            if b1 >= 0o300 {
+                let cidx = (b1 - 0o300) as usize;
+                if cidx < vlen {
+                    let cv = *vecp.add(cidx);
+                    if FIXNUMP(cv) {
+                        let k = XFIXNUM(cv) as i64;
+                        if b2 == 0o134 {
+                            return (BC_LEAF_ADD_CONST, k);
+                        }
+                        if b2 == 0o132 {
+                            if let Some(nk) = k.checked_neg() {
+                                return (BC_LEAF_ADD_CONST, nk);
+                            }
+                        }
+                        if b2 == 0o137 {
+                            return (BC_LEAF_MUL_CONST, k);
+                        }
+                    }
+                }
+            }
+        }
+        (BC_LEAF_NONE, 0)
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+#[cold]
+fn init_env_jit_enabled(state: &AtomicU8) -> bool {
+    let enabled = match std::env::var("FEMACS_JIT") {
+        Ok(val) if val == "0" || val.eq_ignore_ascii_case("false") => false,
+        _ => true,
+    };
+    state.store(if enabled { 2 } else { 1 }, Ordering::Relaxed);
+    enabled
+}
+
+#[inline(always)]
 fn env_jit_enabled() -> bool {
     #[cfg(not(feature = "cranelift_jit"))]
     {
@@ -51,33 +190,790 @@ fn env_jit_enabled() -> bool {
     }
     #[cfg(feature = "cranelift_jit")]
     {
-        static ENV_INIT: OnceLock<bool> = OnceLock::new();
-        *ENV_INIT.get_or_init(|| match std::env::var("FEMACS_JIT") {
-            Ok(val) if val == "0" || val.eq_ignore_ascii_case("false") => false,
-            _ => true,
-        })
+        static ENV_STATE: AtomicU8 = AtomicU8::new(0);
+        match ENV_STATE.load(Ordering::Relaxed) {
+            1 => false,
+            2 => true,
+            _ => init_env_jit_enabled(&ENV_STATE),
+        }
     }
 }
 
 #[inline]
 fn env_hot_threshold() -> u64 {
-    static ENV_THRESH: OnceLock<u64> = OnceLock::new();
-    *ENV_THRESH.get_or_init(|| {
-        std::env::var("FEMACS_JIT_THRESHOLD")
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(16)
-    })
+    static ENV_THRESH: AtomicU64 = AtomicU64::new(0);
+    let cached = ENV_THRESH.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    let val = std::env::var("FEMACS_JIT_THRESHOLD")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(16);
+    ENV_THRESH.store(val, Ordering::Relaxed);
+    val
 }
 
 #[cfg(feature = "cranelift_jit")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct JitCacheKey {
-    bytestr_ptr: usize,
-    vector_ptr: usize,
+#[inline(always)]
+fn mix_ptr3(a: usize, b: usize, c: usize) -> usize {
+    let mut h = (a as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= (b as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= (c as u64).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (h ^ (h >> 27)) as usize
+}
+
+#[cfg(feature = "cranelift_jit")]
+#[inline(always)]
+fn mix_ptr4(a: usize, b: usize, c: usize, d: usize) -> usize {
+    let mut h = (a as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= (b as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= (c as u64).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= (d as u64).wrapping_mul(0xd6e8_feb8_6659_fd93);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (h ^ (h >> 27)) as usize
+}
+
+#[cfg(feature = "cranelift_jit")]
+struct CompiledDispatchEntry {
+    full_entry: *const u8,
+    leaf_entry: *const u8,
+    leaf_shape: u8,
+    leaf_imm: i64,
+    code_len: usize,
+    vectorp: *const u64,
+    max_stack: usize,
+    call_ics: Option<Box<[runtime::JitCallSiteIc]>>,
+}
+
+#[cfg(feature = "cranelift_jit")]
+enum DispatchSlotState {
+    Empty,
+    Tombstone,
+    Counting(u64),
+    Compiled(CompiledDispatchEntry),
+    Rejected,
+}
+
+#[cfg(feature = "cranelift_jit")]
+struct DispatchSlot {
+    bytestr_obj: Lisp_Object,
+    vector_obj: Lisp_Object,
     args_template: isize,
-    code_hash: u64,
+    state: DispatchSlotState,
+}
+
+#[cfg(feature = "cranelift_jit")]
+impl DispatchSlot {
+    const fn empty() -> Self {
+        Self {
+            bytestr_obj: 0 as Lisp_Object,
+            vector_obj: 0 as Lisp_Object,
+            args_template: 0,
+            state: DispatchSlotState::Empty,
+        }
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+struct JitDispatchTable {
+    slots: Vec<DispatchSlot>,
+    occupied: usize,
+    tombstones: usize,
+    compiled_count: usize,
+}
+
+#[cfg(feature = "cranelift_jit")]
+impl JitDispatchTable {
+    fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            occupied: 0,
+            tombstones: 0,
+            compiled_count: 0,
+        }
+    }
+
+    fn ensure_capacity(&mut self) {
+        if self.slots.is_empty() {
+            let cap = 256;
+            self.slots.reserve_exact(cap);
+            for _ in 0..cap {
+                self.slots.push(DispatchSlot::empty());
+            }
+            return;
+        }
+        let cap = self.slots.len();
+        if (self.occupied + self.tombstones + 1) * 3 >= cap * 2 {
+            let next_cap = if self.occupied * 2 >= cap { cap * 2 } else { cap };
+            self.rehash(next_cap);
+        }
+    }
+
+    fn rehash(&mut self, new_cap: usize) {
+        let mut new_slots = Vec::with_capacity(new_cap);
+        for _ in 0..new_cap {
+            new_slots.push(DispatchSlot::empty());
+        }
+        let mask = new_cap - 1;
+        let old_slots = core::mem::take(&mut self.slots);
+        self.occupied = 0;
+        self.tombstones = 0;
+        self.compiled_count = 0;
+        for mut slot in old_slots {
+            match slot.state {
+                DispatchSlotState::Empty | DispatchSlotState::Tombstone => continue,
+                DispatchSlotState::Compiled(_) => self.compiled_count += 1,
+                DispatchSlotState::Counting(_) | DispatchSlotState::Rejected => {}
+            }
+            let mut idx =
+                mix_ptr3(slot.bytestr_obj as usize, slot.vector_obj as usize, slot.args_template as usize)
+                    & mask;
+            loop {
+                if matches!(new_slots[idx].state, DispatchSlotState::Empty) {
+                    new_slots[idx] = core::mem::replace(&mut slot, DispatchSlot::empty());
+                    self.occupied += 1;
+                    break;
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
+        self.slots = new_slots;
+    }
+
+    fn find_slot_index(&self, bytestr_obj: Lisp_Object, vector_obj: Lisp_Object, args_template: isize) -> Option<usize> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut idx =
+            mix_ptr3(bytestr_obj as usize, vector_obj as usize, args_template as usize) & mask;
+        loop {
+            let slot = &self.slots[idx];
+            match slot.state {
+                DispatchSlotState::Empty => return None,
+                DispatchSlotState::Tombstone => {}
+                _ => {
+                    if slot.bytestr_obj == bytestr_obj
+                        && slot.vector_obj == vector_obj
+                        && slot.args_template == args_template
+                    {
+                        return Some(idx);
+                    }
+                }
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn find_or_insert_index(
+        &mut self,
+        bytestr_obj: Lisp_Object,
+        vector_obj: Lisp_Object,
+        args_template: isize,
+    ) -> usize {
+        self.ensure_capacity();
+        let mask = self.slots.len() - 1;
+        let mut idx =
+            mix_ptr3(bytestr_obj as usize, vector_obj as usize, args_template as usize) & mask;
+        let mut first_tomb: Option<usize> = None;
+        loop {
+            let slot = &self.slots[idx];
+            match slot.state {
+                DispatchSlotState::Empty => {
+                    let target = first_tomb.unwrap_or(idx);
+                    if first_tomb.is_some() {
+                        self.tombstones -= 1;
+                    }
+                    self.slots[target].bytestr_obj = bytestr_obj;
+                    self.slots[target].vector_obj = vector_obj;
+                    self.slots[target].args_template = args_template;
+                    self.slots[target].state = DispatchSlotState::Counting(0);
+                    self.occupied += 1;
+                    return target;
+                }
+                DispatchSlotState::Tombstone => {
+                    if first_tomb.is_none() {
+                        first_tomb = Some(idx);
+                    }
+                }
+                _ => {
+                    if slot.bytestr_obj == bytestr_obj
+                        && slot.vector_obj == vector_obj
+                        && slot.args_template == args_template
+                    {
+                        return idx;
+                    }
+                }
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn clear_all(&mut self, active_frames: u32, retired: &mut Vec<Box<[runtime::JitCallSiteIc]>>) {
+        for slot in &mut self.slots {
+            if let DispatchSlotState::Compiled(ref mut entry) = slot.state {
+                if let Some(ics) = entry.call_ics.take() {
+                    if active_frames > 0 {
+                        retired.push(ics);
+                    }
+                }
+            }
+            slot.state = DispatchSlotState::Empty;
+        }
+        self.occupied = 0;
+        self.tombstones = 0;
+        self.compiled_count = 0;
+    }
+
+    fn clear_counts_and_rejected(&mut self) {
+        if self.slots.is_empty() {
+            return;
+        }
+        for slot in &mut self.slots {
+            if matches!(slot.state, DispatchSlotState::Counting(_) | DispatchSlotState::Rejected) {
+                slot.state = DispatchSlotState::Tombstone;
+                self.occupied -= 1;
+                self.tombstones += 1;
+            }
+        }
+        if self.tombstones * 4 > self.slots.len() {
+            let cap = self.slots.len();
+            self.rehash(cap);
+        }
+    }
+
+    unsafe fn sweep_dead(
+        &mut self,
+        active_frames: u32,
+        retired: &mut Vec<Box<[runtime::JitCallSiteIc]>>,
+    ) {
+        if self.slots.is_empty() {
+            return;
+        }
+        for slot in &mut self.slots {
+            if matches!(slot.state, DispatchSlotState::Empty | DispatchSlotState::Tombstone) {
+                continue;
+            }
+            // SAFETY: Caller invokes before `sweep_strings`/`sweep_vectors` so mark bits are valid.
+            let live = unsafe {
+                crate::alloc::is_jit_bytecode_and_vector_live(slot.bytestr_obj, slot.vector_obj)
+            };
+            if !live {
+                if let DispatchSlotState::Compiled(ref mut entry) = slot.state {
+                    self.compiled_count = self.compiled_count.saturating_sub(1);
+                    if let Some(ics) = entry.call_ics.take() {
+                        if active_frames > 0 {
+                            retired.push(ics);
+                        }
+                    }
+                }
+                slot.state = DispatchSlotState::Tombstone;
+                self.occupied = self.occupied.saturating_sub(1);
+                self.tombstones += 1;
+            }
+        }
+        if self.tombstones * 4 > self.slots.len() {
+            let cap = self.slots.len();
+            self.rehash(cap);
+        }
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+struct OsrCompiledEntry {
+    entry: *const u8,
+    code_len: usize,
+    max_stack: usize,
+    call_ics: Option<Box<[runtime::JitCallSiteIc]>>,
+}
+
+#[cfg(feature = "cranelift_jit")]
+enum OsrSlotState {
+    Empty,
+    Tombstone,
+    Compiled(OsrCompiledEntry),
+    Rejected,
+}
+
+#[cfg(feature = "cranelift_jit")]
+struct OsrSlot {
+    bytestr_obj: Lisp_Object,
+    vector_obj: Lisp_Object,
+    loop_header_pc: usize,
+    entry_depth: usize,
+    state: OsrSlotState,
+}
+
+#[cfg(feature = "cranelift_jit")]
+impl OsrSlot {
+    const fn empty() -> Self {
+        Self {
+            bytestr_obj: 0 as Lisp_Object,
+            vector_obj: 0 as Lisp_Object,
+            loop_header_pc: 0,
+            entry_depth: 0,
+            state: OsrSlotState::Empty,
+        }
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+struct OsrDispatchTable {
+    slots: Vec<OsrSlot>,
+    occupied: usize,
+    tombstones: usize,
+}
+
+#[cfg(feature = "cranelift_jit")]
+impl OsrDispatchTable {
+    fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            occupied: 0,
+            tombstones: 0,
+        }
+    }
+
+    fn ensure_capacity(&mut self) {
+        if self.slots.is_empty() {
+            let cap = 128;
+            self.slots.reserve_exact(cap);
+            for _ in 0..cap {
+                self.slots.push(OsrSlot::empty());
+            }
+            return;
+        }
+        let cap = self.slots.len();
+        if (self.occupied + self.tombstones + 1) * 3 >= cap * 2 {
+            let next_cap = if self.occupied * 2 >= cap { cap * 2 } else { cap };
+            self.rehash(next_cap);
+        }
+    }
+
+    fn rehash(&mut self, new_cap: usize) {
+        let mut new_slots = Vec::with_capacity(new_cap);
+        for _ in 0..new_cap {
+            new_slots.push(OsrSlot::empty());
+        }
+        let mask = new_cap - 1;
+        let old_slots = core::mem::take(&mut self.slots);
+        self.occupied = 0;
+        self.tombstones = 0;
+        for mut slot in old_slots {
+            if matches!(slot.state, OsrSlotState::Empty | OsrSlotState::Tombstone) {
+                continue;
+            }
+            let mut idx = mix_ptr4(
+                slot.bytestr_obj as usize,
+                slot.vector_obj as usize,
+                slot.loop_header_pc,
+                slot.entry_depth,
+            ) & mask;
+            loop {
+                if matches!(new_slots[idx].state, OsrSlotState::Empty) {
+                    new_slots[idx] = core::mem::replace(&mut slot, OsrSlot::empty());
+                    self.occupied += 1;
+                    break;
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
+        self.slots = new_slots;
+    }
+
+    fn find_slot_index(
+        &self,
+        bytestr_obj: Lisp_Object,
+        vector_obj: Lisp_Object,
+        loop_header_pc: usize,
+        entry_depth: usize,
+    ) -> Option<usize> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut idx = mix_ptr4(
+            bytestr_obj as usize,
+            vector_obj as usize,
+            loop_header_pc,
+            entry_depth,
+        ) & mask;
+        loop {
+            let slot = &self.slots[idx];
+            match slot.state {
+                OsrSlotState::Empty => return None,
+                OsrSlotState::Tombstone => {}
+                _ => {
+                    if slot.bytestr_obj == bytestr_obj
+                        && slot.vector_obj == vector_obj
+                        && slot.loop_header_pc == loop_header_pc
+                        && slot.entry_depth == entry_depth
+                    {
+                        return Some(idx);
+                    }
+                }
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn insert_state(
+        &mut self,
+        bytestr_obj: Lisp_Object,
+        vector_obj: Lisp_Object,
+        loop_header_pc: usize,
+        entry_depth: usize,
+        state: OsrSlotState,
+    ) {
+        self.ensure_capacity();
+        let mask = self.slots.len() - 1;
+        let mut idx = mix_ptr4(
+            bytestr_obj as usize,
+            vector_obj as usize,
+            loop_header_pc,
+            entry_depth,
+        ) & mask;
+        let mut first_tomb: Option<usize> = None;
+        loop {
+            let slot = &self.slots[idx];
+            match slot.state {
+                OsrSlotState::Empty => {
+                    let target = first_tomb.unwrap_or(idx);
+                    if first_tomb.is_some() {
+                        self.tombstones -= 1;
+                    }
+                    self.slots[target] = OsrSlot {
+                        bytestr_obj,
+                        vector_obj,
+                        loop_header_pc,
+                        entry_depth,
+                        state,
+                    };
+                    self.occupied += 1;
+                    return;
+                }
+                OsrSlotState::Tombstone => {
+                    if first_tomb.is_none() {
+                        first_tomb = Some(idx);
+                    }
+                }
+                _ => {
+                    if slot.bytestr_obj == bytestr_obj
+                        && slot.vector_obj == vector_obj
+                        && slot.loop_header_pc == loop_header_pc
+                        && slot.entry_depth == entry_depth
+                    {
+                        self.slots[idx].state = state;
+                        return;
+                    }
+                }
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn clear_all(&mut self, active_frames: u32, retired: &mut Vec<Box<[runtime::JitCallSiteIc]>>) {
+        for slot in &mut self.slots {
+            if let OsrSlotState::Compiled(ref mut entry) = slot.state {
+                if let Some(ics) = entry.call_ics.take() {
+                    if active_frames > 0 {
+                        retired.push(ics);
+                    }
+                }
+            }
+            slot.state = OsrSlotState::Empty;
+        }
+        self.occupied = 0;
+        self.tombstones = 0;
+    }
+
+    fn clear_rejected(&mut self) {
+        if self.slots.is_empty() {
+            return;
+        }
+        for slot in &mut self.slots {
+            if matches!(slot.state, OsrSlotState::Rejected) {
+                slot.state = OsrSlotState::Tombstone;
+                self.occupied -= 1;
+                self.tombstones += 1;
+            }
+        }
+        if self.tombstones * 4 > self.slots.len() {
+            let cap = self.slots.len();
+            self.rehash(cap);
+        }
+    }
+
+    unsafe fn sweep_dead(
+        &mut self,
+        active_frames: u32,
+        retired: &mut Vec<Box<[runtime::JitCallSiteIc]>>,
+    ) {
+        if self.slots.is_empty() {
+            return;
+        }
+        for slot in &mut self.slots {
+            if matches!(slot.state, OsrSlotState::Empty | OsrSlotState::Tombstone) {
+                continue;
+            }
+            // SAFETY: Caller invokes before `sweep_strings`/`sweep_vectors` so mark bits are valid.
+            let live = unsafe {
+                crate::alloc::is_jit_bytecode_and_vector_live(slot.bytestr_obj, slot.vector_obj)
+            };
+            if !live {
+                if let OsrSlotState::Compiled(ref mut entry) = slot.state {
+                    if let Some(ics) = entry.call_ics.take() {
+                        if active_frames > 0 {
+                            retired.push(ics);
+                        }
+                    }
+                }
+                slot.state = OsrSlotState::Tombstone;
+                self.occupied = self.occupied.saturating_sub(1);
+                self.tombstones += 1;
+            }
+        }
+        if self.tombstones * 4 > self.slots.len() {
+            let cap = self.slots.len();
+            self.rehash(cap);
+        }
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+enum DynLeafSlotState {
+    Empty,
+    Tombstone,
+    Compiled {
+        leaf_entry: *const u8,
+        leaf_shape: u8,
+        leaf_imm: i64,
+    },
+    Rejected,
+}
+
+#[cfg(feature = "cranelift_jit")]
+struct DynLeafSlot {
+    bytestr_obj: Lisp_Object,
+    vector_obj: Lisp_Object,
+    arg_sym_obj: Lisp_Object,
+    state: DynLeafSlotState,
+}
+
+#[cfg(feature = "cranelift_jit")]
+impl DynLeafSlot {
+    const fn empty() -> Self {
+        Self {
+            bytestr_obj: 0 as Lisp_Object,
+            vector_obj: 0 as Lisp_Object,
+            arg_sym_obj: 0 as Lisp_Object,
+            state: DynLeafSlotState::Empty,
+        }
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+struct DynLeafTable {
+    slots: Vec<DynLeafSlot>,
+    occupied: usize,
+    tombstones: usize,
+}
+
+#[cfg(feature = "cranelift_jit")]
+impl DynLeafTable {
+    fn new() -> Self {
+        Self {
+            slots: Vec::new(),
+            occupied: 0,
+            tombstones: 0,
+        }
+    }
+
+    fn ensure_capacity(&mut self) {
+        if self.slots.is_empty() {
+            let cap = 64;
+            self.slots.reserve_exact(cap);
+            for _ in 0..cap {
+                self.slots.push(DynLeafSlot::empty());
+            }
+            return;
+        }
+        let cap = self.slots.len();
+        if (self.occupied + self.tombstones + 1) * 3 >= cap * 2 {
+            let next_cap = if self.occupied * 2 >= cap { cap * 2 } else { cap };
+            self.rehash(next_cap);
+        }
+    }
+
+    fn rehash(&mut self, new_cap: usize) {
+        let mut new_slots = Vec::with_capacity(new_cap);
+        for _ in 0..new_cap {
+            new_slots.push(DynLeafSlot::empty());
+        }
+        let mask = new_cap - 1;
+        let old_slots = core::mem::take(&mut self.slots);
+        self.occupied = 0;
+        self.tombstones = 0;
+        for mut slot in old_slots {
+            if matches!(slot.state, DynLeafSlotState::Empty | DynLeafSlotState::Tombstone) {
+                continue;
+            }
+            let mut idx =
+                mix_ptr3(slot.bytestr_obj as usize, slot.vector_obj as usize, slot.arg_sym_obj as usize)
+                    & mask;
+            loop {
+                if matches!(new_slots[idx].state, DynLeafSlotState::Empty) {
+                    new_slots[idx] = core::mem::replace(&mut slot, DynLeafSlot::empty());
+                    self.occupied += 1;
+                    break;
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
+        self.slots = new_slots;
+    }
+
+    fn lookup(
+        &self,
+        bytestr_obj: Lisp_Object,
+        vector_obj: Lisp_Object,
+        arg_sym_obj: Lisp_Object,
+    ) -> Option<Result<(*const u8, u8, i64), ()>> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut idx =
+            mix_ptr3(bytestr_obj as usize, vector_obj as usize, arg_sym_obj as usize) & mask;
+        loop {
+            let slot = &self.slots[idx];
+            match slot.state {
+                DynLeafSlotState::Empty => return None,
+                DynLeafSlotState::Tombstone => {}
+                DynLeafSlotState::Compiled {
+                    leaf_entry,
+                    leaf_shape,
+                    leaf_imm,
+                } => {
+                    if slot.bytestr_obj == bytestr_obj
+                        && slot.vector_obj == vector_obj
+                        && slot.arg_sym_obj == arg_sym_obj
+                    {
+                        return Some(Ok((leaf_entry, leaf_shape, leaf_imm)));
+                    }
+                }
+                DynLeafSlotState::Rejected => {
+                    if slot.bytestr_obj == bytestr_obj
+                        && slot.vector_obj == vector_obj
+                        && slot.arg_sym_obj == arg_sym_obj
+                    {
+                        return Some(Err(()));
+                    }
+                }
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn insert(
+        &mut self,
+        bytestr_obj: Lisp_Object,
+        vector_obj: Lisp_Object,
+        arg_sym_obj: Lisp_Object,
+        state: DynLeafSlotState,
+    ) {
+        self.ensure_capacity();
+        let mask = self.slots.len() - 1;
+        let mut idx =
+            mix_ptr3(bytestr_obj as usize, vector_obj as usize, arg_sym_obj as usize) & mask;
+        let mut first_tomb: Option<usize> = None;
+        loop {
+            let slot = &self.slots[idx];
+            match slot.state {
+                DynLeafSlotState::Empty => {
+                    let target = first_tomb.unwrap_or(idx);
+                    if first_tomb.is_some() {
+                        self.tombstones -= 1;
+                    }
+                    self.slots[target] = DynLeafSlot {
+                        bytestr_obj,
+                        vector_obj,
+                        arg_sym_obj,
+                        state,
+                    };
+                    self.occupied += 1;
+                    return;
+                }
+                DynLeafSlotState::Tombstone => {
+                    if first_tomb.is_none() {
+                        first_tomb = Some(idx);
+                    }
+                }
+                _ => {
+                    if slot.bytestr_obj == bytestr_obj
+                        && slot.vector_obj == vector_obj
+                        && slot.arg_sym_obj == arg_sym_obj
+                    {
+                        self.slots[idx].state = state;
+                        return;
+                    }
+                }
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn clear_all(&mut self) {
+        self.slots.clear();
+        self.occupied = 0;
+        self.tombstones = 0;
+    }
+
+    fn clear_rejected(&mut self) {
+        if self.slots.is_empty() {
+            return;
+        }
+        for slot in &mut self.slots {
+            if matches!(slot.state, DynLeafSlotState::Rejected) {
+                slot.state = DynLeafSlotState::Tombstone;
+                self.occupied -= 1;
+                self.tombstones += 1;
+            }
+        }
+        if self.tombstones * 4 > self.slots.len() {
+            let cap = self.slots.len();
+            self.rehash(cap);
+        }
+    }
+
+    unsafe fn sweep_dead(&mut self) {
+        if self.slots.is_empty() {
+            return;
+        }
+        for slot in &mut self.slots {
+            if matches!(slot.state, DynLeafSlotState::Empty | DynLeafSlotState::Tombstone) {
+                continue;
+            }
+            // SAFETY: Caller invokes before `sweep_strings`/`sweep_vectors` so mark bits are valid.
+            let live = unsafe {
+                crate::alloc::is_jit_bytecode_and_vector_live(slot.bytestr_obj, slot.vector_obj)
+            };
+            if !live {
+                slot.state = DynLeafSlotState::Tombstone;
+                self.occupied = self.occupied.saturating_sub(1);
+                self.tombstones += 1;
+            }
+        }
+        if self.tombstones * 4 > self.slots.len() {
+            let cap = self.slots.len();
+            self.rehash(cap);
+        }
+    }
 }
 
 /// Per-isolate JIT state: isolated epoch, inline caches, dispatch tables, counters, and W^X slab.
@@ -92,15 +988,24 @@ pub(crate) struct IsolateJitState {
     pub(crate) aot_units: u64,
     pub(crate) aot_bytes: u64,
     pub(crate) aot_compile_ns: u64,
+    pub(crate) leaf_compiles: u64,
+    pub(crate) leaf_hits: u64,
+    pub(crate) osr_compiles: u64,
+    pub(crate) osr_hits: u64,
+    pub(crate) ic_misses: u64,
+    pub(crate) active_jit_frames: u32,
     pub(crate) bytecode_ics: Box<[BytecodeCallIcEntry; 1024]>,
+    pub(crate) closure_meta: Box<[ClosureFastMeta; 64]>,
     #[cfg(feature = "cranelift_jit")]
     pub(crate) slab: mem::JitCodeSlab,
     #[cfg(feature = "cranelift_jit")]
-    counts: HashMap<JitCacheKey, u64>,
+    dispatch: JitDispatchTable,
     #[cfg(feature = "cranelift_jit")]
-    compiled: HashMap<JitCacheKey, (*const u8, usize)>,
+    osr_table: OsrDispatchTable,
     #[cfg(feature = "cranelift_jit")]
-    rejected: HashSet<JitCacheKey>,
+    dyn_leaf_table: DynLeafTable,
+    #[cfg(feature = "cranelift_jit")]
+    retired_call_ics: Vec<Box<[runtime::JitCallSiteIc]>>,
 }
 
 // SAFETY: All `JitCodeSlab` executable pointers and caches belong exclusively to this isolate;
@@ -126,27 +1031,40 @@ impl IsolateJitState {
             aot_units: 0,
             aot_bytes: 0,
             aot_compile_ns: 0,
+            leaf_compiles: 0,
+            leaf_hits: 0,
+            osr_compiles: 0,
+            osr_hits: 0,
+            ic_misses: 0,
+            active_jit_frames: 0,
             bytecode_ics: Box::new([BytecodeCallIcEntry::EMPTY; 1024]),
+            closure_meta: Box::new([ClosureFastMeta::EMPTY; 64]),
             #[cfg(feature = "cranelift_jit")]
             slab: mem::JitCodeSlab::new(),
             #[cfg(feature = "cranelift_jit")]
-            counts: HashMap::new(),
+            dispatch: JitDispatchTable::new(),
             #[cfg(feature = "cranelift_jit")]
-            compiled: HashMap::new(),
+            osr_table: OsrDispatchTable::new(),
             #[cfg(feature = "cranelift_jit")]
-            rejected: HashSet::new(),
+            dyn_leaf_table: DynLeafTable::new(),
+            #[cfg(feature = "cranelift_jit")]
+            retired_call_ics: Vec::new(),
         }
     }
 
     /// Idempotently tear down compiled caches, ICs, and mapped executable W^X slabs.
     pub(crate) fn teardown(&mut self) {
         self.bytecode_ics.fill(BytecodeCallIcEntry::EMPTY);
+        self.closure_meta.fill(ClosureFastMeta::EMPTY);
         self.function_def_epoch = self.function_def_epoch.saturating_add(1);
         #[cfg(feature = "cranelift_jit")]
         {
-            self.counts.clear();
-            self.compiled.clear();
-            self.rejected.clear();
+            self.dispatch.clear_all(self.active_jit_frames, &mut self.retired_call_ics);
+            self.osr_table.clear_all(self.active_jit_frames, &mut self.retired_call_ics);
+            self.dyn_leaf_table.clear_all();
+            if self.active_jit_frames == 0 {
+                self.retired_call_ics.clear();
+            }
             self.slab.clear();
         }
     }
@@ -180,15 +1098,26 @@ pub(crate) unsafe fn current_jit_ptr() -> *mut IsolateJitState {
 #[cfg(not(feature = "isolate_vm"))]
 #[inline(always)]
 pub(crate) unsafe fn current_jit_ptr() -> *mut IsolateJitState {
-    struct VmJitCell(core::cell::UnsafeCell<IsolateJitState>);
-    // SAFETY: Non-`isolate_vm` editor builds share one heap/JIT state across Lisp threads under
-    // the VM global lock.
-    unsafe impl Sync for VmJitCell {}
-    static GLOBAL_JIT: OnceLock<VmJitCell> = OnceLock::new();
-    GLOBAL_JIT
-        .get_or_init(|| VmJitCell(core::cell::UnsafeCell::new(IsolateJitState::new())))
-        .0
-        .get()
+    use core::sync::atomic::AtomicPtr;
+    static GLOBAL_JIT: AtomicPtr<IsolateJitState> = AtomicPtr::new(core::ptr::null_mut());
+    let ptr = GLOBAL_JIT.load(Ordering::Acquire);
+    if !ptr.is_null() {
+        return ptr;
+    }
+    let fresh = Box::into_raw(Box::new(IsolateJitState::new()));
+    match GLOBAL_JIT.compare_exchange(
+        core::ptr::null_mut(),
+        fresh,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => fresh,
+        Err(existing) => {
+            // SAFETY: Lost CAS race; `fresh` has not been published to any caller yet.
+            unsafe { drop(Box::from_raw(fresh)) };
+            existing
+        }
+    }
 }
 
 /// Idempotently tear down the active isolate's JIT code slabs and inline caches.
@@ -196,6 +1125,77 @@ pub(crate) unsafe fn teardown_current_isolate_jit() {
     // SAFETY: Caller is tearing down the current isolate before pdump unmapping.
     unsafe {
         (*current_jit_ptr()).teardown();
+    }
+}
+
+/// Bump epoch and evict unmarked JIT/OSR/leaf entries before GC sweep frees dead Lisp objects.
+pub(crate) unsafe fn on_gc_before_sweep() {
+    // SAFETY: Invoked at start of Major/Full GC sweep on active VM thread after marking finishes.
+    unsafe {
+        let jit = &mut *current_jit_ptr();
+        jit.function_def_epoch = jit.function_def_epoch.wrapping_add(1);
+        #[cfg(feature = "cranelift_jit")]
+        {
+            if jit.active_jit_frames == 0 {
+                jit.retired_call_ics.clear();
+            }
+            jit.dispatch.sweep_dead(jit.active_jit_frames, &mut jit.retired_call_ics);
+            jit.osr_table.sweep_dead(jit.active_jit_frames, &mut jit.retired_call_ics);
+            jit.dyn_leaf_table.sweep_dead();
+        }
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+#[inline(always)]
+pub(crate) fn enter_active_jit_frame() {
+    // SAFETY: Invoked on active VM thread; tracks active JIT/OSR frame nesting for IC deferral.
+    unsafe {
+        let jit = &mut *current_jit_ptr();
+        jit.active_jit_frames = jit.active_jit_frames.saturating_add(1);
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+#[inline(always)]
+pub(crate) fn leave_active_jit_frame() {
+    // SAFETY: Balanced with `enter_active_jit_frame` on unwind/return via `ActiveJitFrameGuard`.
+    unsafe {
+        let jit = &mut *current_jit_ptr();
+        jit.active_jit_frames = jit.active_jit_frames.saturating_sub(1);
+        if jit.active_jit_frames == 0 && !jit.retired_call_ics.is_empty() {
+            jit.retired_call_ics.clear();
+        }
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+#[inline(always)]
+pub(crate) fn record_ic_miss() {
+    // SAFETY: Mutates active isolate telemetry counter on active VM thread.
+    unsafe {
+        (*current_jit_ptr()).ic_misses = (*current_jit_ptr()).ic_misses.saturating_add(1);
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+#[inline(always)]
+pub(crate) fn record_leaf_hit() {
+    // SAFETY: Mutates active isolate telemetry counter on active VM thread.
+    unsafe {
+        let jit = &mut *current_jit_ptr();
+        jit.hits = jit.hits.saturating_add(1);
+        jit.leaf_hits = jit.leaf_hits.saturating_add(1);
+    }
+}
+
+#[cfg(feature = "cranelift_jit")]
+#[inline(always)]
+pub(crate) fn record_jit_hit() {
+    // SAFETY: Mutates active isolate telemetry counter on active VM thread.
+    unsafe {
+        let jit = &mut *current_jit_ptr();
+        jit.hits = jit.hits.saturating_add(1);
     }
 }
 
@@ -219,7 +1219,7 @@ pub fn current_function_def_epoch() -> u64 {
 /// Return a stable pointer to the active isolate's `function_def_epoch` field.
 #[inline(always)]
 pub(crate) fn function_def_epoch_ptr() -> *const u64 {
-    // SAFETY: `IsolateJitState` lives on heap in `Box` (or static `OnceLock`), giving a stable field pointer.
+    // SAFETY: `IsolateJitState` lives on heap in `Box`, giving a stable field pointer.
     unsafe { &raw const (*current_jit_ptr()).function_def_epoch }
 }
 
@@ -250,6 +1250,39 @@ pub(crate) fn bytecode_call_ic_store(
     target: usize,
     template: isize,
 ) {
+    bytecode_call_ic_store_closure(
+        pc,
+        sym,
+        epoch,
+        kind,
+        target,
+        template,
+        0,
+        0,
+        core::ptr::null(),
+        core::ptr::null(),
+        0,
+        0,
+    );
+}
+
+/// Store a resolved closure (or subr) with cached bytecode/constants pointers into the bytecode IC.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(crate) fn bytecode_call_ic_store_closure(
+    pc: usize,
+    sym: usize,
+    epoch: u64,
+    kind: u8,
+    target: usize,
+    template: isize,
+    bytestr: usize,
+    vector: usize,
+    bytestr_data: *const u8,
+    vectorp: *const Lisp_Object,
+    const_len: ptrdiff_t,
+    bytestr_len: ptrdiff_t,
+) {
     let idx = (pc >> 2) & 1023;
     // SAFETY: Short-scoped indexed write into the active isolate's IC table (`idx < 1024`).
     unsafe {
@@ -259,12 +1292,19 @@ pub(crate) fn bytecode_call_ic_store(
             epoch,
             target,
             template,
+            max_stack: -1,
             kind,
+            bytestr,
+            vector,
+            bytestr_data,
+            vectorp,
+            const_len,
+            bytestr_len,
         };
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn is_jit_enabled() -> bool {
     #[cfg(not(feature = "cranelift_jit"))]
     {
@@ -285,16 +1325,6 @@ fn hot_threshold() -> u64 {
         return ovr;
     }
     env_hot_threshold()
-}
-
-#[inline]
-fn hash_bytes(bytes: &[u8], template: isize) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325 ^ (template as u64);
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
 }
 
 /// Fast-path lookup & auto-Tier-1 dispatch for fixed-arity lexical bytecode closures.
@@ -318,8 +1348,6 @@ pub unsafe fn try_execute_closure(
     }
     #[cfg(feature = "cranelift_jit")]
     {
-        // Only Tier-1 compile fixed-arity closures without &rest/&optional mismatch complexity
-        // so argument setup is exact and fast.
         let min_args = args_template & 0x7f;
         let has_rest = (args_template & 0x80) != 0;
         let max_args = (args_template >> 8) & 0x7f;
@@ -332,59 +1360,62 @@ pub unsafe fn try_execute_closure(
             let bytestr = AREF(fun, CLOSURE_CODE as isize);
             let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
             let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
-            let code_len = SCHARS(bytestr) as usize;
-            let code_ptr = SDATA(bytestr) as *const u8;
-            let code_slice = core::slice::from_raw_parts(code_ptr, code_len);
-            let key = JitCacheKey {
-                bytestr_ptr: bytestr as usize,
-                vector_ptr: vector as usize,
-                args_template,
-                code_hash: hash_bytes(code_slice, args_template),
-            };
 
-            enum LookupAction {
-                Hit(*const u8),
-                NeedCompile,
-                Skip,
+            let mut hit_full: *const u8 = core::ptr::null();
+            let mut hit_leaf: *const u8 = core::ptr::null();
+            let mut hit_ics: *mut runtime::JitCallSiteIc = core::ptr::null_mut();
+            let mut need_compile = false;
+
+            {
+                let thresh = hot_threshold();
+                let jit = &mut *current_jit_ptr();
+                let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
+                match &mut jit.dispatch.slots[idx].state {
+                    DispatchSlotState::Compiled(entry) => {
+                        hit_full = entry.full_entry;
+                        hit_leaf = entry.leaf_entry;
+                        hit_ics = entry
+                            .call_ics
+                            .as_mut()
+                            .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr());
+                    }
+                    DispatchSlotState::Rejected => return None,
+                    DispatchSlotState::Counting(cnt) => {
+                        *cnt += 1;
+                        if *cnt < thresh {
+                            return None;
+                        }
+                        need_compile = true;
+                    }
+                    DispatchSlotState::Empty | DispatchSlotState::Tombstone => unreachable!(),
+                }
             }
 
-            let thresh = hot_threshold();
-            let action = {
-                let jit = &mut *current_jit_ptr();
-                if let Some(&(ptr, _len)) = jit.compiled.get(&key) {
-                    jit.hits += 1;
-                    LookupAction::Hit(ptr)
-                } else if jit.rejected.contains(&key) {
-                    LookupAction::Skip
-                } else {
-                    let count = jit.counts.entry(key).or_insert(0);
-                    *count += 1;
-                    if *count < thresh {
-                        LookupAction::Skip
-                    } else {
-                        LookupAction::NeedCompile
-                    }
-                }
-            };
+            if need_compile {
+                let code_len = SCHARS(bytestr) as usize;
+                let code_slice = core::slice::from_raw_parts(SDATA(bytestr) as *const u8, code_len);
+                let meta = compile_and_insert(
+                    bytestr,
+                    vector,
+                    args_template,
+                    code_slice,
+                    max_args as usize,
+                    max_stack,
+                    sym_hint,
+                )?;
+                hit_full = meta.full_entry;
+                hit_leaf = meta.leaf_entry;
+                hit_ics = meta.call_ics_ptr;
+            }
 
-            let entry_ptr = match action {
-                LookupAction::Hit(ptr) => ptr,
-                LookupAction::Skip => return None,
-                LookupAction::NeedCompile => {
-                    let ptr = compile_and_cache(
-                        key,
-                        code_slice,
-                        vector,
-                        max_args as usize,
-                        max_stack,
-                        sym_hint,
-                    )?;
-                    (*current_jit_ptr()).hits += 1;
-                    ptr
+            if !hit_leaf.is_null() {
+                if let Some(res) = runtime::invoke_leaf_entry(hit_leaf as usize, args, nargs) {
+                    return Some(res);
                 }
-            };
+            }
 
-            let entry: JitEntryFn = core::mem::transmute(entry_ptr);
+            (*current_jit_ptr()).hits += 1;
+            let entry: JitEntryFn = core::mem::transmute(hit_full);
             Some(runtime::invoke_jit_entry(
                 entry,
                 fun,
@@ -392,28 +1423,318 @@ pub unsafe fn try_execute_closure(
                 nargs,
                 args,
                 sym_hint,
+                hit_ics,
+            ))
+        }
+    }
+}
+
+/// Compile or retrieve cached metadata for an IC target closure immediately upon call-site miss.
+#[cfg(feature = "cranelift_jit")]
+pub(crate) unsafe fn lookup_or_compile_for_ic(
+    fun: Lisp_Object,
+    args_template: ptrdiff_t,
+    sym_hint: Option<Lisp_Object>,
+) -> Option<IcCompileMeta> {
+    if !is_jit_enabled() {
+        return None;
+    }
+    let min_args = args_template & 0x7f;
+    let has_rest = (args_template & 0x80) != 0;
+    let max_args = (args_template >> 8) & 0x7f;
+    if has_rest || min_args != max_args {
+        return None;
+    }
+    // SAFETY: Caller supplies a live fixed-arity lexical `CLOSUREP(fun)` on active Lisp thread.
+    unsafe {
+        let bytestr = AREF(fun, CLOSURE_CODE as isize);
+        let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
+        let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
+        {
+            let jit = &mut *current_jit_ptr();
+            if let Some(idx) = jit.dispatch.find_slot_index(bytestr, vector, args_template) {
+                match &mut jit.dispatch.slots[idx].state {
+                    DispatchSlotState::Compiled(entry) => {
+                        return Some(IcCompileMeta {
+                            full_entry: entry.full_entry,
+                            leaf_entry: entry.leaf_entry,
+                            call_ics_ptr: entry
+                                .call_ics
+                                .as_mut()
+                                .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr()),
+                            vectorp: entry.vectorp,
+                            max_stack: entry.max_stack,
+                            leaf_shape: entry.leaf_shape,
+                            leaf_imm: entry.leaf_imm,
+                        });
+                    }
+                    DispatchSlotState::Rejected => return None,
+                    DispatchSlotState::Counting(_)
+                    | DispatchSlotState::Empty
+                    | DispatchSlotState::Tombstone => {}
+                }
+            }
+        }
+        let code_len = SCHARS(bytestr) as usize;
+        let code_slice = core::slice::from_raw_parts(SDATA(bytestr) as *const u8, code_len);
+        compile_and_insert(
+            bytestr,
+            vector,
+            args_template,
+            code_slice,
+            max_args as usize,
+            max_stack,
+            sym_hint,
+        )
+    }
+}
+
+/// Compile or retrieve a 1-arg dynamic-binding bytecode closure leaf entry for `IC_KIND_DYN_LEAF`.
+#[cfg(feature = "cranelift_jit")]
+pub(crate) unsafe fn lookup_or_compile_dyn_leaf_for_ic(
+    fun: Lisp_Object,
+    arg_sym: Lisp_Object,
+) -> Option<(*const u8, u8, i64)> {
+    if !is_jit_enabled() {
+        return None;
+    }
+    // SAFETY: Caller verified 1-arg dynamic closure with bytecode `STRINGP(CLOSURE_CODE)` on VM thread.
+    unsafe {
+        let bytestr = AREF(fun, CLOSURE_CODE as isize);
+        let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
+        {
+            let jit = &*current_jit_ptr();
+            if let Some(cached) = jit.dyn_leaf_table.lookup(bytestr, vector, arg_sym) {
+                return cached.ok();
+            }
+        }
+        let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
+        let code_len = SCHARS(bytestr) as usize;
+        let code_slice = core::slice::from_raw_parts(SDATA(bytestr) as *const u8, code_len);
+        let const_len = ASIZE(vector) as usize;
+        let ptr = fam_base(core::ptr::addr_of_mut!((*XVECTOR(vector)).contents)) as *const u64;
+        let constants_raw = core::slice::from_raw_parts(ptr, const_len).to_vec();
+        let t0 = std::time::Instant::now();
+        let res = compiler::compile_leaf_fast_entry(
+            code_slice,
+            const_len,
+            &constants_raw,
+            1,
+            max_stack,
+            Qt() as u64,
+            Some(arg_sym as u64),
+        );
+        let elapsed_ns = t0.elapsed().as_nanos() as u64;
+        let jit = &mut *current_jit_ptr();
+        jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
+        match res {
+            Ok(Some((leaf_code, leaf_shape, leaf_imm))) => match jit.slab.allocate(&leaf_code) {
+                Ok(leaf_ptr) => {
+                    jit.compiles += 1;
+                    jit.leaf_compiles += 1;
+                    jit.dyn_leaf_table.insert(
+                        bytestr,
+                        vector,
+                        arg_sym,
+                        DynLeafSlotState::Compiled {
+                            leaf_entry: leaf_ptr,
+                            leaf_shape,
+                            leaf_imm,
+                        },
+                    );
+                    Some((leaf_ptr, leaf_shape, leaf_imm))
+                }
+                Err(_) => {
+                    jit.bailouts += 1;
+                    jit.dyn_leaf_table
+                        .insert(bytestr, vector, arg_sym, DynLeafSlotState::Rejected);
+                    None
+                }
+            },
+            Ok(None) | Err(_) => {
+                jit.dyn_leaf_table
+                    .insert(bytestr, vector, arg_sym, DynLeafSlotState::Rejected);
+                None
+            }
+        }
+    }
+}
+
+/// On-Stack Replacement entry invoked from `exec_byte_code` on hot backward branches.
+#[inline(always)]
+pub unsafe fn try_execute_osr(
+    fun: Lisp_Object,
+    bytestr: Lisp_Object,
+    vector: Lisp_Object,
+    bytestr_data: *const u8,
+    vectorp: *const Lisp_Object,
+    loop_header_pc: usize,
+    frame_base: *mut Lisp_Object,
+    top: *mut Lisp_Object,
+) -> Option<OsrExit> {
+    if !is_jit_enabled() {
+        return None;
+    }
+    #[cfg(not(feature = "cranelift_jit"))]
+    {
+        let _ = (
+            fun,
+            bytestr,
+            vector,
+            bytestr_data,
+            vectorp,
+            loop_header_pc,
+            frame_base,
+            top,
+        );
+        None
+    }
+    #[cfg(feature = "cranelift_jit")]
+    {
+        // SAFETY: Caller executes `fun` inside live `bc_frame` on active VM thread.
+        unsafe {
+            let depth_signed = top.offset_from(frame_base) + 1;
+            if depth_signed < 0 {
+                return None;
+            }
+            let entry_depth = depth_signed as usize;
+
+            let mut hit_entry: *const u8 = core::ptr::null();
+            let mut hit_max_stack = 0usize;
+            let mut hit_ics: *mut runtime::JitCallSiteIc = core::ptr::null_mut();
+            {
+                let jit = &mut *current_jit_ptr();
+                if let Some(idx) =
+                    jit.osr_table
+                        .find_slot_index(bytestr, vector, loop_header_pc, entry_depth)
+                {
+                    match &mut jit.osr_table.slots[idx].state {
+                        OsrSlotState::Compiled(entry) => {
+                            hit_entry = entry.entry;
+                            hit_max_stack = entry.max_stack;
+                            hit_ics = entry
+                                .call_ics
+                                .as_mut()
+                                .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr());
+                        }
+                        OsrSlotState::Rejected => return None,
+                        OsrSlotState::Empty | OsrSlotState::Tombstone => {}
+                    }
+                }
+            }
+
+            if hit_entry.is_null() {
+                let code_len = SCHARS(bytestr) as usize;
+                let code_slice = core::slice::from_raw_parts(bytestr_data, code_len);
+                let const_len = ASIZE(vector) as usize;
+                let constants_raw =
+                    core::slice::from_raw_parts(vectorp as *const u64, const_len).to_vec();
+                let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)).max(1) as usize;
+                let t0 = std::time::Instant::now();
+                let res = compiler::compile_bytecode_osr(
+                    code_slice,
+                    const_len,
+                    &constants_raw,
+                    loop_header_pc,
+                    entry_depth,
+                    max_stack,
+                );
+                let elapsed_ns = t0.elapsed().as_nanos() as u64;
+                let jit = &mut *current_jit_ptr();
+                jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
+                let artifact = match res {
+                    Ok(art) => art,
+                    Err(_) => {
+                        jit.bailouts += 1;
+                        jit.osr_table.insert_state(
+                            bytestr,
+                            vector,
+                            loop_header_pc,
+                            entry_depth,
+                            OsrSlotState::Rejected,
+                        );
+                        return None;
+                    }
+                };
+                let code_size = artifact.code.len();
+                let ptr = match jit.slab.allocate(&artifact.code) {
+                    Ok(p) => p,
+                    Err(_) => {
+                        jit.bailouts += 1;
+                        jit.osr_table.insert_state(
+                            bytestr,
+                            vector,
+                            loop_header_pc,
+                            entry_depth,
+                            OsrSlotState::Rejected,
+                        );
+                        return None;
+                    }
+                };
+                let mut call_ics_box = if artifact.call_site_count > 0 {
+                    Some(vec![runtime::JitCallSiteIc::EMPTY; artifact.call_site_count].into_boxed_slice())
+                } else {
+                    None
+                };
+                hit_ics = call_ics_box
+                    .as_mut()
+                    .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr());
+                hit_entry = ptr;
+                hit_max_stack = max_stack;
+                jit.compiles += 1;
+                jit.osr_compiles += 1;
+                jit.osr_table.insert_state(
+                    bytestr,
+                    vector,
+                    loop_header_pc,
+                    entry_depth,
+                    OsrSlotState::Compiled(OsrCompiledEntry {
+                        entry: ptr,
+                        code_len: code_size,
+                        max_stack,
+                        call_ics: call_ics_box,
+                    }),
+                );
+            }
+
+            {
+                let jit = &mut *current_jit_ptr();
+                jit.hits += 1;
+                jit.osr_hits += 1;
+            }
+            let osr_fn: runtime::OsrEntryFn = core::mem::transmute(hit_entry);
+            Some(runtime::invoke_jit_osr_entry(
+                osr_fn,
+                fun,
+                vectorp as *const u64,
+                frame_base,
+                entry_depth,
+                hit_max_stack,
+                hit_ics,
             ))
         }
     }
 }
 
 #[cfg(feature = "cranelift_jit")]
-unsafe fn compile_and_cache(
-    key: JitCacheKey,
-    code_slice: &[u8],
+unsafe fn compile_and_insert(
+    bytestr: Lisp_Object,
     vector: Lisp_Object,
+    args_template: isize,
+    code_slice: &[u8],
     nargs: usize,
     max_stack: usize,
     sym_hint: Option<Lisp_Object>,
-) -> Option<*const u8> {
+) -> Option<IcCompileMeta> {
     let t0 = std::time::Instant::now();
     // SAFETY: `vector` is a live `Lisp_Vector` on the active Lisp thread; no `IsolateJitState`
     // borrow is active while compiling.
-    let (const_len, constants_raw): (usize, Vec<u64>) = unsafe {
+    let (const_len, vectorp, constants_raw): (usize, *const u64, Vec<u64>) = unsafe {
         let len = ASIZE(vector) as usize;
         let ptr = fam_base(core::ptr::addr_of_mut!((*XVECTOR(vector)).contents)) as *const u64;
-        (len, core::slice::from_raw_parts(ptr, len).to_vec())
+        (len, ptr, core::slice::from_raw_parts(ptr, len).to_vec())
     };
+    let qt_raw = unsafe { Qt() as u64 };
     let res = compiler::compile_bytecode(
         code_slice,
         const_len,
@@ -421,6 +1742,8 @@ unsafe fn compile_and_cache(
         nargs,
         max_stack,
         sym_hint.map(|s| s as u64),
+        qt_raw,
+        true,
     );
     let elapsed_ns = t0.elapsed().as_nanos() as u64;
 
@@ -431,24 +1754,69 @@ unsafe fn compile_and_cache(
         Ok(art) => art,
         Err(_err) => {
             jit.bailouts += 1;
-            jit.rejected.insert(key);
+            let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
+            if matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Compiled(_)) {
+                jit.dispatch.compiled_count = jit.dispatch.compiled_count.saturating_sub(1);
+            }
+            jit.dispatch.slots[idx].state = DispatchSlotState::Rejected;
             return None;
         }
     };
 
     let code_len = artifact.code.len();
-    let ptr = match jit.slab.allocate(&artifact.code) {
+    let full_entry = match jit.slab.allocate(&artifact.code) {
         Ok(p) => p,
         Err(_err) => {
             jit.bailouts += 1;
-            jit.rejected.insert(key);
+            let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
+            jit.dispatch.slots[idx].state = DispatchSlotState::Rejected;
             return None;
         }
     };
+    let leaf_entry = if let Some(ref leaf_bytes) = artifact.leaf_code {
+        jit.slab.allocate(leaf_bytes).unwrap_or(core::ptr::null())
+    } else {
+        core::ptr::null()
+    };
+
+    let mut call_ics_box = if artifact.call_site_count > 0 {
+        Some(vec![runtime::JitCallSiteIc::EMPTY; artifact.call_site_count].into_boxed_slice())
+    } else {
+        None
+    };
+    let call_ics_ptr = call_ics_box
+        .as_mut()
+        .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr());
 
     jit.compiles += 1;
-    jit.compiled.insert(key, (ptr, code_len));
-    Some(ptr)
+    if !leaf_entry.is_null() {
+        jit.leaf_compiles += 1;
+    }
+
+    let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
+    if !matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Compiled(_)) {
+        jit.dispatch.compiled_count += 1;
+    }
+    jit.dispatch.slots[idx].state = DispatchSlotState::Compiled(CompiledDispatchEntry {
+        full_entry,
+        leaf_entry,
+        leaf_shape: artifact.leaf_shape,
+        leaf_imm: artifact.leaf_imm,
+        code_len,
+        vectorp,
+        max_stack,
+        call_ics: call_ics_box,
+    });
+
+    Some(IcCompileMeta {
+        full_entry,
+        leaf_entry,
+        call_ics_ptr,
+        vectorp,
+        max_stack,
+        leaf_shape: artifact.leaf_shape,
+        leaf_imm: artifact.leaf_imm,
+    })
 }
 
 /// Compile bytecode function `fun` eagerly for Lisp `(femacs-jit-compile FUN)`.
@@ -481,16 +1849,12 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
             let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
             let code_len = SCHARS(bytestr) as usize;
             let code_slice = core::slice::from_raw_parts(SDATA(bytestr) as *const u8, code_len);
-            let key = JitCacheKey {
-                bytestr_ptr: bytestr as usize,
-                vector_ptr: vector as usize,
-                args_template,
-                code_hash: hash_bytes(code_slice, args_template),
-            };
             {
                 let jit = &*current_jit_ptr();
-                if let Some(&(_ptr, len)) = jit.compiled.get(&key) {
-                    return Ok(len);
+                if let Some(idx) = jit.dispatch.find_slot_index(bytestr, vector, args_template) {
+                    if let DispatchSlotState::Compiled(ref entry) = jit.dispatch.slots[idx].state {
+                        return Ok(entry.code_len);
+                    }
                 }
             }
             let const_len = ASIZE(vector) as usize;
@@ -505,14 +1869,45 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
                 max_args as usize,
                 max_stack,
                 sym_hint.map(|s| s as u64),
+                Qt() as u64,
+                true,
             )?;
             let elapsed_ns = t0.elapsed().as_nanos() as u64;
             let code_size = artifact.code.len();
             let jit = &mut *current_jit_ptr();
             jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
             let exec_ptr = jit.slab.allocate(&artifact.code)?;
+            let leaf_ptr = if let Some(ref leaf_bytes) = artifact.leaf_code {
+                jit.slab.allocate(leaf_bytes).unwrap_or(core::ptr::null())
+            } else {
+                core::ptr::null()
+            };
+            let call_ics_box = if artifact.call_site_count > 0 {
+                Some(
+                    vec![runtime::JitCallSiteIc::EMPTY; artifact.call_site_count]
+                        .into_boxed_slice(),
+                )
+            } else {
+                None
+            };
             jit.compiles += 1;
-            jit.compiled.insert(key, (exec_ptr, code_size));
+            if !leaf_ptr.is_null() {
+                jit.leaf_compiles += 1;
+            }
+            let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
+            if !matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Compiled(_)) {
+                jit.dispatch.compiled_count += 1;
+            }
+            jit.dispatch.slots[idx].state = DispatchSlotState::Compiled(CompiledDispatchEntry {
+                full_entry: exec_ptr,
+                leaf_entry: leaf_ptr,
+                leaf_shape: artifact.leaf_shape,
+                leaf_imm: artifact.leaf_imm,
+                code_len: code_size,
+                vectorp: ptr,
+                max_stack,
+                call_ics: call_ics_box,
+            });
             Ok(code_size)
         }
     }
@@ -644,11 +2039,26 @@ DEFUN!(
     doc: "Return pure-Rust Cranelift JIT and Tier-2 AOT runtime statistics.",
     (),
     {
-        let (cached, compiles, hits, bailouts, compile_ns, aot_units, aot_bytes, enabled, thresh) = {
+        let (
+            cached,
+            compiles,
+            hits,
+            bailouts,
+            compile_ns,
+            aot_units,
+            aot_bytes,
+            enabled,
+            thresh,
+            leaf_compiles,
+            leaf_hits,
+            osr_compiles,
+            osr_hits,
+            ic_misses,
+        ) = {
             // SAFETY: Short-scoped snapshot copy before calling Lisp object allocators.
             let jit = unsafe { &*current_jit_ptr() };
             #[cfg(feature = "cranelift_jit")]
-            let cached = jit.compiled.len() as intmax_t;
+            let cached = jit.dispatch.compiled_count as intmax_t;
             #[cfg(not(feature = "cranelift_jit"))]
             let cached = 0 as intmax_t;
             let enabled = is_jit_enabled();
@@ -663,6 +2073,11 @@ DEFUN!(
                 jit.aot_bytes,
                 enabled,
                 thresh,
+                jit.leaf_compiles,
+                jit.leaf_hits,
+                jit.osr_compiles,
+                jit.osr_hits,
+                jit.ic_misses,
             )
         };
         let mut items = [
@@ -686,6 +2101,16 @@ DEFUN!(
             make_int(aot_bytes as intmax_t),
             intern_c_string(c":compile-us".as_ptr()),
             make_int((compile_ns / 1000) as intmax_t),
+            intern_c_string(c":leaf-compiles".as_ptr()),
+            make_int(leaf_compiles as intmax_t),
+            intern_c_string(c":leaf-hits".as_ptr()),
+            make_int(leaf_hits as intmax_t),
+            intern_c_string(c":osr-compiles".as_ptr()),
+            make_int(osr_compiles as intmax_t),
+            intern_c_string(c":osr-hits".as_ptr()),
+            make_int(osr_hits as intmax_t),
+            intern_c_string(c":ic-misses".as_ptr()),
+            make_int(ic_misses as intmax_t),
         ];
         crate::common::Flist(items.len() as ptrdiff_t, items.as_mut_ptr())
     }
@@ -784,11 +2209,15 @@ DEFUN!(
             let jit = &mut *current_jit_ptr();
             #[cfg(feature = "cranelift_jit")]
             {
-                jit.counts.clear();
-                jit.rejected.clear();
+                jit.dispatch.clear_counts_and_rejected();
+                jit.osr_table.clear_rejected();
+                jit.dyn_leaf_table.clear_rejected();
             }
             jit.hits = 0;
             jit.bailouts = 0;
+            jit.leaf_hits = 0;
+            jit.osr_hits = 0;
+            jit.ic_misses = 0;
         }
         Qnil()
     }
@@ -877,5 +2306,47 @@ mod tests {
             }
             assert!(bytecode_call_ic_lookup(0x100, 0x200, 2).is_none());
         }
+    }
+
+    #[cfg(feature = "cranelift_jit")]
+    #[test]
+    fn phase3_dispatch_table_rehash_and_active_frame_ic_deferral() {
+        assert_eq!(core::mem::size_of::<ClosureFastMeta>(), 64);
+
+        let mut table = JitDispatchTable::new();
+        for i in 1usize..=320usize {
+            let bs = (i * 0x100) as Lisp_Object;
+            let vec = (i * 0x200) as Lisp_Object;
+            let idx = table.find_or_insert_index(bs, vec, 0x101);
+            table.slots[idx].state = DispatchSlotState::Counting(i as u64);
+        }
+        assert_eq!(table.occupied, 320);
+        for i in 1usize..=320usize {
+            let bs = (i * 0x100) as Lisp_Object;
+            let vec = (i * 0x200) as Lisp_Object;
+            assert!(table.find_slot_index(bs, vec, 0x101).is_some());
+        }
+        table.clear_counts_and_rejected();
+        assert_eq!(table.occupied, 0);
+
+        let mut state = IsolateJitState::new();
+        state.active_jit_frames = 1;
+        let idx = state.dispatch.find_or_insert_index(0x1000 as Lisp_Object, 0x2000 as Lisp_Object, 0x101);
+        state.dispatch.slots[idx].state = DispatchSlotState::Compiled(CompiledDispatchEntry {
+            full_entry: core::ptr::null(),
+            leaf_entry: core::ptr::null(),
+            leaf_shape: 0,
+            leaf_imm: 0,
+            code_len: 16,
+            vectorp: core::ptr::null(),
+            max_stack: 2,
+            call_ics: Some(vec![runtime::JitCallSiteIc::EMPTY; 2].into_boxed_slice()),
+        });
+        state.dispatch.compiled_count = 1;
+        state.teardown();
+        assert_eq!(state.retired_call_ics.len(), 1);
+        state.active_jit_frames = 0;
+        state.teardown();
+        assert!(state.retired_call_ics.is_empty());
     }
 }

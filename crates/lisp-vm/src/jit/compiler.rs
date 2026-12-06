@@ -30,13 +30,20 @@ use super::runtime::{
     BUF_OP0_EOBP, BUF_OP0_EOLP, BUF_OP0_FOLLOWING_CHAR, BUF_OP0_POINT, BUF_OP0_POINT_MAX,
     BUF_OP0_POINT_MIN, BUF_OP0_PRECEDING_CHAR, BUF_OP1_CHAR_AFTER, BUF_OP1_GOTO_CHAR,
     BUF_OP1_INDENT_TO, BUF_OP1_SET_BUFFER, CMP_OP_EQ_NUM, CMP_OP_GE, CMP_OP_GT, CMP_OP_LE,
-    CMP_OP_LT, CTX_OFF_DEPTH_LEFT, CTX_OFF_EPOCH_PTR, CTX_OFF_EXPECTED_EPOCH, CTX_OFF_HELPERS,
-    CTX_OFF_QT_VAL, CTX_OFF_QUIT_COUNTER, CTX_OFF_SELF_ENTRY, CTX_OFF_SELF_SYM, CTX_OFF_SP_SLOTS,
+    CMP_OP_LT, CTX_OFF_CALL_ICS, CTX_OFF_DEBUG_PTR, CTX_OFF_DEPTH_LEFT, CTX_OFF_EPOCH_PTR,
+    CTX_OFF_EXPECTED_EPOCH, CTX_OFF_HELPERS, CTX_OFF_LISPSYM_BASE, CTX_OFF_OSR_EXIT_DEPTH,
+    CTX_OFF_OSR_EXIT_KIND, CTX_OFF_OSR_EXIT_PC, CTX_OFF_QT_VAL, CTX_OFF_QUIT_COUNTER,
+    CTX_OFF_QUNBOUND_VAL, CTX_OFF_SELF_ENTRY, CTX_OFF_SELF_SYM, CTX_OFF_SP_SLOTS,
     CTX_OFF_UNWIND_PENDING, CTX_OFF_VECTORP, H_AREF, H_ARITH_BIN, H_ARITH_UN, H_ASET,
-    H_BUFFER_OP0, H_BUFFER_OP1, H_CALL_N, H_CALL_SELF, H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW,
-    H_CONCAT_N, H_CONS, H_EQ_SLOW, H_EQUAL, H_FSET_FN, H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N,
-    H_MEMQ, H_NTH, H_SAFEPOINT, H_SET_FN, H_SUBSTRING, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND,
-    H_VARBIND, H_VARREF, H_VARSET, UNARY_OP_ADD1, UNARY_OP_NEGATE, UNARY_OP_SUB1,
+    H_BUFFER_OP0, H_BUFFER_OP1, H_CALL_IC_FULL, H_CALL_IC_MISS, H_CALL_N, H_CALL_SELF,
+    H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N, H_CONS, H_EQ_SLOW, H_EQUAL, H_FSET_FN,
+    H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N, H_MEMQ, H_NTH, H_SAFEPOINT, H_SET_FN, H_SUBSTRING,
+    H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND, H_VARBIND, H_VARREF, H_VARSET, IC_KIND_DYN_LEAF,
+    IC_KIND_EMPTY, IC_OFF_DYN_ARG_SYM, IC_OFF_EXPECTED_CALLEE, IC_OFF_EXPECTED_EPOCH, IC_OFF_KIND,
+    IC_OFF_LEAF_ENTRY, IC_OFF_LEAF_IMM, IC_OFF_LEAF_SHAPE, IC_SIZE, OSR_EXIT_CONTINUE,
+    OSR_EXIT_RETURN, SYM_OFF_BITS, SYM_OFF_VAL, SYM_REDIRECT_AND_TRAP_MASK_I64,
+    SYM_REDIRECT_MASK_I64, SYM_TAG_MASK, TINY_LEAF_ADD_CONST, TINY_LEAF_IDENTITY,
+    TINY_LEAF_MUL_CONST, TINY_LEAF_NONE, UNARY_OP_ADD1, UNARY_OP_NEGATE, UNARY_OP_SUB1,
 };
 
 const FIXNUM_MASK: i64 = 3;
@@ -107,6 +114,7 @@ enum BcOp {
     CdrSafe,
     StackSet(usize),
     DiscardN { count: usize, preserve_tos: bool },
+    OsrBail(usize),
 }
 
 impl BcOp {
@@ -157,6 +165,7 @@ impl BcOp {
             BcOp::Equal => (-1, None),
             BcOp::StackSet(_) => (-1, None),
             BcOp::DiscardN { count, .. } => (-(count as isize), None),
+            BcOp::OsrBail(_) => (0, None),
         };
         Ok(out)
     }
@@ -219,7 +228,8 @@ impl BcOp {
             | BcOp::Unbind(_)
             | BcOp::BufOp0(_)
             | BcOp::Constant(_)
-            | BcOp::Goto(_) => 0,
+            | BcOp::Goto(_)
+            | BcOp::OsrBail(_) => 0,
         }
     }
 }
@@ -227,6 +237,7 @@ impl BcOp {
 #[derive(Clone, Debug)]
 struct DecodedInsn {
     pc: usize,
+    #[allow(dead_code)]
     next_pc: usize,
     op: BcOp,
 }
@@ -238,6 +249,8 @@ struct VerifiedBytecode {
     entry_depths: Vec<Option<usize>>,
     block_leaders: BTreeSet<usize>,
     max_depth: usize,
+    entry_idx: usize,
+    has_backedge_to_entry: bool,
 }
 
 fn decode_u8(code: &[u8], pc: &mut usize) -> Result<usize, String> {
@@ -262,8 +275,10 @@ fn decode_u16(code: &[u8], pc: &mut usize) -> Result<usize, String> {
 fn decode_and_verify(
     code: &[u8],
     const_len: usize,
-    nargs: usize,
+    entry_pc: usize,
+    entry_depth: usize,
     max_stack: usize,
+    allow_osr_bail: bool,
 ) -> Result<VerifiedBytecode, String> {
     if code.is_empty() {
         return Err("empty bytecode".into());
@@ -294,7 +309,13 @@ fn decode_and_verify(
             0o050..=0o055 => BcOp::Unbind(b - 0o050),
             0o056 => BcOp::Unbind(decode_u8(code, &mut pc)?),
             0o057 => BcOp::Unbind(decode_u16(code, &mut pc)?),
+            0o060 if allow_osr_bail => BcOp::OsrBail(start_pc),
+            0o061 | 0o062 if allow_osr_bail => {
+                let _ = decode_u16(code, &mut pc)?;
+                BcOp::OsrBail(start_pc)
+            }
             0o070 => BcOp::Nth,
+            0o071 if allow_osr_bail => BcOp::OsrBail(start_pc),
             0o072 => BcOp::Consp,
             0o073 => BcOp::Stringp,
             0o074 => BcOp::Listp,
@@ -334,6 +355,7 @@ fn decode_and_verify(
             0o136 => BcOp::Min,
             0o137 => BcOp::Mult,
             0o140 => BcOp::BufOp0(BUF_OP0_POINT),
+            0o141 if allow_osr_bail => BcOp::OsrBail(start_pc),
             0o142 => BcOp::BufOp1(BUF_OP1_GOTO_CHAR),
             0o143 => BcOp::InsertN(1),
             0o144 => BcOp::BufOp0(BUF_OP0_POINT_MAX),
@@ -349,6 +371,7 @@ fn decode_and_verify(
             0o157 => BcOp::BufOp0(BUF_OP0_BOBP),
             0o160 => BcOp::BufOp0(BUF_OP0_CURRENT_BUFFER),
             0o161 => BcOp::BufOp1(BUF_OP1_SET_BUFFER),
+            0o162 | 0o164..=0o177 if allow_osr_bail => BcOp::OsrBail(start_pc),
             0o201 => BcOp::Constant(decode_u16(code, &mut pc)?),
             0o202 => BcOp::Goto(decode_u16(code, &mut pc)?),
             0o203 => BcOp::GotoIfNil(decode_u16(code, &mut pc)?),
@@ -358,8 +381,13 @@ fn decode_and_verify(
             0o207 => BcOp::Return,
             0o210 => BcOp::Discard,
             0o211 => BcOp::Dup,
+            0o212..=0o221 | 0o223..=0o231 | 0o233..=0o241 | 0o244 | 0o247..=0o250 | 0o267
+                if allow_osr_bail =>
+            {
+                BcOp::OsrBail(start_pc)
+            }
             0o232 => BcOp::Equal,
-            0o240 => BcOp::Set,  // handled separately if Bsetcar? keep 0o240 bailout if Bsetcar needed!
+            0o240 => return Err("Bsetcar uses bytecode slow path".into()),
             0o242 => BcOp::CarSafe,
             0o243 => BcOp::CdrSafe,
             0o245 => BcOp::Quo,
@@ -397,9 +425,6 @@ fn decode_and_verify(
             0o300..=0o377 => BcOp::Constant(b - 0o300),
             other => return Err(format!("unsupported bytecode opcode 0o{other:o}")),
         };
-        if matches!(b, 0o240) {
-            return Err("Bsetcar uses bytecode slow path".into());
-        }
         match op {
             BcOp::VarRef(idx) | BcOp::VarSet(idx) | BcOp::VarBind(idx) | BcOp::Constant(idx) => {
                 if idx >= const_len {
@@ -416,22 +441,29 @@ fn decode_and_verify(
         });
     }
 
+    let Some(&entry_idx) = pc_to_idx.get(&entry_pc) else {
+        return Err(format!("invalid entry pc {entry_pc}"));
+    };
     let mut entry_depths: Vec<Option<usize>> = vec![None; insns.len()];
     let mut block_leaders = BTreeSet::new();
-    block_leaders.insert(0usize);
+    block_leaders.insert(entry_idx);
     let mut queue = VecDeque::new();
 
-    if nargs > max_stack {
-        return Err("nargs exceeds max_stack".into());
+    if entry_depth > max_stack {
+        return Err("entry depth exceeds max_stack".into());
     }
-    entry_depths[0] = Some(nargs);
-    queue.push_back(0usize);
-    let mut observed_max = nargs;
+    entry_depths[entry_idx] = Some(entry_depth);
+    queue.push_back(entry_idx);
+    let mut observed_max = entry_depth;
+    let mut has_backedge_to_entry = false;
 
     while let Some(idx) = queue.pop_front() {
         let cur_depth = entry_depths[idx].unwrap();
         observed_max = observed_max.max(cur_depth);
         let insn = &insns[idx];
+        if matches!(insn.op, BcOp::OsrBail(_)) {
+            continue;
+        }
         let need_pop = insn.op.pops_count();
         if cur_depth < need_pop {
             return Err(format!("stack underflow at pc {}", insn.pc));
@@ -442,6 +474,9 @@ fn decode_and_verify(
             let Some(&t_idx) = pc_to_idx.get(&target_pc) else {
                 return Err(format!("invalid branch target pc {target_pc}"));
             };
+            if target_pc <= insn.pc && target_pc == entry_pc {
+                has_backedge_to_entry = true;
+            }
             let b_depth = (cur_depth as isize + bdelta) as usize;
             observed_max = observed_max.max(b_depth);
             if b_depth > max_stack {
@@ -460,7 +495,7 @@ fn decode_and_verify(
             }
         }
 
-        if !matches!(insn.op, BcOp::Goto(_) | BcOp::Return) {
+        if !matches!(insn.op, BcOp::Goto(_) | BcOp::Return | BcOp::OsrBail(_)) {
             let next_idx = idx + 1;
             if next_idx >= insns.len() {
                 return Err("bytecode falls off end".into());
@@ -492,12 +527,244 @@ fn decode_and_verify(
         entry_depths,
         block_leaders,
         max_depth: observed_max.max(max_stack),
+        entry_idx,
+        has_backedge_to_entry,
     })
 }
 
 #[derive(Clone, Debug)]
 pub struct CompiledArtifact {
     pub code: Vec<u8>,
+    pub leaf_code: Option<Vec<u8>>,
+    pub leaf_shape: u8,
+    pub leaf_imm: i64,
+    pub call_site_count: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct CompiledOsrArtifact {
+    pub code: Vec<u8>,
+    pub call_site_count: usize,
+}
+
+const LEAF_FIXNUM_MAX: i64 = i64::MAX >> 2;
+const LEAF_FIXNUM_MIN: i64 = -1 - LEAF_FIXNUM_MAX;
+
+#[derive(Clone, Copy)]
+enum TinySymVal {
+    AddArg(i64),
+    MulArg(i64),
+    ConstFix(i64),
+}
+
+/// Recognize ultra-compact 1-arg pure functions (`id`, `(+ x k)`, `(1+ x)`, `(- x k)`, `(* x k)`)
+/// for direct zero-call inline expansion at monomorphic `BcOp::Call` IC sites.
+fn classify_tiny_leaf(
+    verified: &VerifiedBytecode,
+    constants_raw: &[u64],
+    nargs: usize,
+    dyn_arg_sym: Option<u64>,
+) -> (u8, i64) {
+    if nargs != 1 || verified.insns.len() > 8 {
+        return (TINY_LEAF_NONE, 0);
+    }
+    let mut stk: Vec<TinySymVal> = if dyn_arg_sym.is_some() {
+        Vec::new()
+    } else {
+        vec![TinySymVal::AddArg(0)]
+    };
+    for insn in &verified.insns {
+        match insn.op {
+            BcOp::Dup => {
+                let Some(&top) = stk.last() else {
+                    return (TINY_LEAF_NONE, 0);
+                };
+                stk.push(top);
+            }
+            BcOp::StackRef(off) => {
+                if off >= stk.len() {
+                    return (TINY_LEAF_NONE, 0);
+                }
+                let v = stk[stk.len() - 1 - off];
+                stk.push(v);
+            }
+            BcOp::VarRef(cidx) => {
+                let Some(sym) = dyn_arg_sym else {
+                    return (TINY_LEAF_NONE, 0);
+                };
+                if constants_raw.get(cidx).copied() != Some(sym) {
+                    return (TINY_LEAF_NONE, 0);
+                }
+                stk.push(TinySymVal::AddArg(0));
+            }
+            BcOp::Constant(cidx) => {
+                let Some(&raw) = constants_raw.get(cidx) else {
+                    return (TINY_LEAF_NONE, 0);
+                };
+                let s = raw as i64;
+                if (s & FIXNUM_MASK) != FIXNUM_TAG {
+                    return (TINY_LEAF_NONE, 0);
+                }
+                stk.push(TinySymVal::ConstFix(s >> 2));
+            }
+            BcOp::Add1 => {
+                let Some(TinySymVal::AddArg(k)) = stk.pop() else {
+                    return (TINY_LEAF_NONE, 0);
+                };
+                let Some(next) = k.checked_add(1) else {
+                    return (TINY_LEAF_NONE, 0);
+                };
+                stk.push(TinySymVal::AddArg(next));
+            }
+            BcOp::Sub1 => {
+                let Some(TinySymVal::AddArg(k)) = stk.pop() else {
+                    return (TINY_LEAF_NONE, 0);
+                };
+                let Some(next) = k.checked_sub(1) else {
+                    return (TINY_LEAF_NONE, 0);
+                };
+                stk.push(TinySymVal::AddArg(next));
+            }
+            BcOp::Plus => {
+                if stk.len() < 2 {
+                    return (TINY_LEAF_NONE, 0);
+                }
+                let b = stk.pop().unwrap();
+                let a = stk.pop().unwrap();
+                match (a, b) {
+                    (TinySymVal::AddArg(k1), TinySymVal::ConstFix(k2))
+                    | (TinySymVal::ConstFix(k2), TinySymVal::AddArg(k1)) => {
+                        let Some(sum) = k1.checked_add(k2) else {
+                            return (TINY_LEAF_NONE, 0);
+                        };
+                        stk.push(TinySymVal::AddArg(sum));
+                    }
+                    _ => return (TINY_LEAF_NONE, 0),
+                }
+            }
+            BcOp::Diff => {
+                if stk.len() < 2 {
+                    return (TINY_LEAF_NONE, 0);
+                }
+                let b = stk.pop().unwrap();
+                let a = stk.pop().unwrap();
+                match (a, b) {
+                    (TinySymVal::AddArg(k1), TinySymVal::ConstFix(k2)) => {
+                        let Some(diff) = k1.checked_sub(k2) else {
+                            return (TINY_LEAF_NONE, 0);
+                        };
+                        stk.push(TinySymVal::AddArg(diff));
+                    }
+                    _ => return (TINY_LEAF_NONE, 0),
+                }
+            }
+            BcOp::Mult => {
+                if stk.len() < 2 {
+                    return (TINY_LEAF_NONE, 0);
+                }
+                let b = stk.pop().unwrap();
+                let a = stk.pop().unwrap();
+                match (a, b) {
+                    (TinySymVal::AddArg(0), TinySymVal::ConstFix(k))
+                    | (TinySymVal::ConstFix(k), TinySymVal::AddArg(0)) => {
+                        stk.push(TinySymVal::MulArg(k));
+                    }
+                    _ => return (TINY_LEAF_NONE, 0),
+                }
+            }
+            BcOp::Return => {
+                return match stk.pop() {
+                    Some(TinySymVal::AddArg(0)) | Some(TinySymVal::MulArg(1)) => {
+                        (TINY_LEAF_IDENTITY, 0)
+                    }
+                    Some(TinySymVal::AddArg(k))
+                        if (LEAF_FIXNUM_MIN..=LEAF_FIXNUM_MAX).contains(&k) =>
+                    {
+                        (TINY_LEAF_ADD_CONST, (k as u64).wrapping_shl(2) as i64)
+                    }
+                    Some(TinySymVal::MulArg(k))
+                        if (LEAF_FIXNUM_MIN..=LEAF_FIXNUM_MAX).contains(&k) =>
+                    {
+                        (TINY_LEAF_MUL_CONST, k)
+                    }
+                    _ => (TINY_LEAF_NONE, 0),
+                };
+            }
+            _ => return (TINY_LEAF_NONE, 0),
+        }
+    }
+    (TINY_LEAF_NONE, 0)
+}
+
+fn is_leaf_pure(
+    verified: &VerifiedBytecode,
+    constants_raw: &[u64],
+    nargs: usize,
+    qt_raw: u64,
+    dyn_arg_sym: Option<u64>,
+) -> bool {
+    if nargs > 4 || verified.insns.len() > 64 {
+        return false;
+    }
+    for (idx, insn) in verified.insns.iter().enumerate() {
+        if verified.entry_depths[idx].is_none() {
+            continue;
+        }
+        match insn.op {
+            BcOp::StackRef(_)
+            | BcOp::StackSet(_)
+            | BcOp::Dup
+            | BcOp::Discard
+            | BcOp::DiscardN { .. }
+            | BcOp::Add1
+            | BcOp::Sub1
+            | BcOp::Negate
+            | BcOp::Plus
+            | BcOp::Diff
+            | BcOp::Mult
+            | BcOp::Max
+            | BcOp::Min
+            | BcOp::Eqlsign
+            | BcOp::Lss
+            | BcOp::Gtr
+            | BcOp::Leq
+            | BcOp::Geq
+            | BcOp::Not
+            | BcOp::Consp
+            | BcOp::Stringp
+            | BcOp::Listp
+            | BcOp::Eq
+            | BcOp::Return => {}
+            BcOp::Constant(cidx) => {
+                let Some(&raw) = constants_raw.get(cidx) else {
+                    return false;
+                };
+                let is_fix = (raw as i64 & FIXNUM_MASK) == FIXNUM_TAG;
+                if raw != 0 && raw != qt_raw && !is_fix {
+                    return false;
+                }
+            }
+            BcOp::VarRef(cidx) => {
+                let Some(sym) = dyn_arg_sym else {
+                    return false;
+                };
+                if constants_raw.get(cidx).copied() != Some(sym) {
+                    return false;
+                }
+            }
+            BcOp::Goto(t)
+            | BcOp::GotoIfNil(t)
+            | BcOp::GotoIfNonNil(t)
+            | BcOp::GotoIfNilElsePop(t)
+            | BcOp::GotoIfNonNilElsePop(t) => {
+                if t <= insn.pc {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn build_host_isa() -> Result<(std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, CallConv), String> {
@@ -509,7 +776,7 @@ fn build_host_isa() -> Result<(std::sync::Arc<dyn cranelift_codegen::isa::Target
         .set("is_pic", "true")
         .map_err(|e| format!("cranelift is_pic: {e}"))?;
     flag_builder
-        .set("enable_verifier", "false")
+        .set("enable_verifier", if cfg!(test) { "true" } else { "false" })
         .map_err(|e| format!("cranelift enable_verifier: {e}"))?;
     let isa_builder =
         cranelift_native::builder().map_err(|e| format!("cranelift host isa: {e}"))?;
@@ -520,22 +787,365 @@ fn build_host_isa() -> Result<(std::sync::Arc<dyn cranelift_codegen::isa::Target
     Ok((isa, call_conv))
 }
 
-/// Compile a bytecode closure into relocation-free native machine code bytes (`Tier 1`).
-pub fn compile_bytecode(
+/// Compile a zero-frame register-ABI pure leaf (`FastLeafFn`), returning `Ok(None)` if not eligible.
+pub fn compile_leaf_fast_entry(
     code: &[u8],
     const_vec_len: usize,
-    _constants_raw: &[u64],
+    constants_raw: &[u64],
     nargs: usize,
     max_stack: usize,
+    qt_raw: u64,
+    dyn_arg_sym: Option<u64>,
+) -> Result<Option<(Vec<u8>, u8, i64)>, String> {
+    let entry_depth = if dyn_arg_sym.is_some() { 0 } else { nargs };
+    let verified = decode_and_verify(code, const_vec_len, 0, entry_depth, max_stack, false)?;
+    if !is_leaf_pure(&verified, constants_raw, nargs, qt_raw, dyn_arg_sym) {
+        return Ok(None);
+    }
+    let (leaf_shape, leaf_imm) = classify_tiny_leaf(&verified, constants_raw, nargs, dyn_arg_sym);
+
+    let (isa, call_conv) = build_host_isa()?;
+    let mut sig = ir::Signature::new(call_conv);
+    for _ in 0..6 {
+        sig.params.push(AbiParam::new(types::I64)); // a0, a1, a2, a3, fallback_out, qt_val
+    }
+    sig.returns.push(AbiParam::new(types::I64));
+
+    let mut func = Function::with_name_signature(ir::UserFuncName::user(0, 0), sig);
+    let mut fb_ctx = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
+
+    let entry_block = builder.create_block();
+    builder.append_block_params_for_function_params(entry_block);
+    let deopt_block = builder.create_block();
+
+    builder.switch_to_block(entry_block);
+    let params: Vec<Value> = builder.block_params(entry_block).to_vec();
+    let fb_ptr_val = params[4];
+    let qt_val = params[5];
+    let nil_val = builder.ins().iconst(types::I64, 0);
+
+    let slot_count = verified.max_depth.max(nargs).max(1);
+    let mut stack_vars: Vec<Variable> = Vec::with_capacity(slot_count);
+    for _ in 0..slot_count {
+        stack_vars.push(builder.declare_var(types::I64));
+    }
+    for i in 0..entry_depth {
+        builder.def_var(stack_vars[i], params[i]);
+    }
+    for i in entry_depth..slot_count {
+        builder.def_var(stack_vars[i], nil_val);
+    }
+
+    let mut leader_blocks: HashMap<usize, Block> = HashMap::new();
+    for &leader in &verified.block_leaders {
+        leader_blocks.insert(leader, builder.create_block());
+    }
+    builder.ins().jump(leader_blocks[&verified.entry_idx], &[]);
+
+    builder.set_cold_block(deopt_block);
+    builder.switch_to_block(deopt_block);
+    let one8 = builder.ins().iconst(types::I8, 1);
+    builder.ins().store(MemFlags::trusted(), one8, fb_ptr_val, 0);
+    builder.ins().return_(&[nil_val]);
+
+    for (idx, insn) in verified.insns.iter().enumerate() {
+        let Some(entry_depth) = verified.entry_depths[idx] else {
+            continue;
+        };
+        if let Some(&blk) = leader_blocks.get(&idx) {
+            if idx > 0 && verified.entry_depths[idx - 1].is_some() {
+                let prev = &verified.insns[idx - 1];
+                if !matches!(
+                    prev.op,
+                    BcOp::Goto(_)
+                        | BcOp::Return
+                        | BcOp::GotoIfNil(_)
+                        | BcOp::GotoIfNonNil(_)
+                        | BcOp::GotoIfNilElsePop(_)
+                        | BcOp::GotoIfNonNilElsePop(_)
+                ) {
+                    builder.ins().jump(blk, &[]);
+                }
+            }
+            builder.switch_to_block(blk);
+        }
+
+        let mut depth = entry_depth;
+        let pop = |d: &mut usize, b: &mut FunctionBuilder| -> Value {
+            *d -= 1;
+            b.use_var(stack_vars[*d])
+        };
+        let push = |d: &mut usize, b: &mut FunctionBuilder, v: Value| {
+            b.def_var(stack_vars[*d], v);
+            *d += 1;
+        };
+        let peek = |d: usize, off: usize, b: &mut FunctionBuilder| -> Value {
+            b.use_var(stack_vars[d - 1 - off])
+        };
+
+        match insn.op {
+            BcOp::StackRef(off) => {
+                let v = peek(depth, off, &mut builder);
+                push(&mut depth, &mut builder, v);
+            }
+            BcOp::Dup => {
+                let v = peek(depth, 0, &mut builder);
+                push(&mut depth, &mut builder, v);
+            }
+            BcOp::Discard => depth -= 1,
+            BcOp::DiscardN {
+                count,
+                preserve_tos,
+            } => {
+                if preserve_tos {
+                    let tos = builder.use_var(stack_vars[depth - 1]);
+                    builder.def_var(stack_vars[depth - 1 - count], tos);
+                }
+                depth -= count;
+            }
+            BcOp::StackSet(off) => {
+                let v = pop(&mut depth, &mut builder);
+                if off > 0 {
+                    builder.def_var(stack_vars[depth - off], v);
+                }
+            }
+            BcOp::Constant(cidx) => {
+                let raw = constants_raw[cidx];
+                let v = if raw == qt_raw {
+                    qt_val
+                } else {
+                    builder.ins().iconst(types::I64, raw as i64)
+                };
+                push(&mut depth, &mut builder, v);
+            }
+            BcOp::VarRef(_) => {
+                push(&mut depth, &mut builder, params[0]);
+            }
+            BcOp::Add1 | BcOp::Sub1 | BcOp::Negate => {
+                let x = pop(&mut depth, &mut builder);
+                let fast_blk = builder.create_block();
+                let ok_blk = builder.create_block();
+                let tag = builder.ins().band_imm(x, FIXNUM_MASK);
+                let is_fix = builder.ins().icmp_imm(IntCC::Equal, tag, FIXNUM_TAG);
+                builder.ins().brif(is_fix, fast_blk, &[], deopt_block, &[]);
+
+                builder.switch_to_block(fast_blk);
+                let raw = builder.ins().sshr_imm(x, 2);
+                let cand = match insn.op {
+                    BcOp::Add1 => builder.ins().iadd_imm(raw, 1),
+                    BcOp::Sub1 => builder.ins().iadd_imm(raw, -1),
+                    _ => builder.ins().ineg(raw),
+                };
+                let shifted = builder.ins().ishl_imm(cand, 2);
+                let roundtrip = builder.ins().sshr_imm(shifted, 2);
+                let ok = builder.ins().icmp(IntCC::Equal, roundtrip, cand);
+                builder.ins().brif(ok, ok_blk, &[], deopt_block, &[]);
+
+                builder.switch_to_block(ok_blk);
+                let tagged = builder.ins().bor_imm(shifted, FIXNUM_TAG);
+                push(&mut depth, &mut builder, tagged);
+            }
+            BcOp::Plus | BcOp::Diff | BcOp::Mult | BcOp::Max | BcOp::Min => {
+                let rhs = pop(&mut depth, &mut builder);
+                let lhs = pop(&mut depth, &mut builder);
+                let fast_blk = builder.create_block();
+                let t1 = builder.ins().band_imm(lhs, FIXNUM_MASK);
+                let t2 = builder.ins().band_imm(rhs, FIXNUM_MASK);
+                let c1 = builder.ins().icmp_imm(IntCC::Equal, t1, FIXNUM_TAG);
+                let c2 = builder.ins().icmp_imm(IntCC::Equal, t2, FIXNUM_TAG);
+                let both = builder.ins().band(c1, c2);
+                builder.ins().brif(both, fast_blk, &[], deopt_block, &[]);
+
+                builder.switch_to_block(fast_blk);
+                let r1 = builder.ins().sshr_imm(lhs, 2);
+                let r2 = builder.ins().sshr_imm(rhs, 2);
+                let res = match insn.op {
+                    BcOp::Max => {
+                        let use_lhs = builder.ins().icmp(IntCC::SignedGreaterThan, r1, r2);
+                        builder.ins().select(use_lhs, lhs, rhs)
+                    }
+                    BcOp::Min => {
+                        let use_lhs = builder.ins().icmp(IntCC::SignedLessThan, r1, r2);
+                        builder.ins().select(use_lhs, lhs, rhs)
+                    }
+                    _ => {
+                        let cand = match insn.op {
+                            BcOp::Plus => builder.ins().iadd(r1, r2),
+                            BcOp::Diff => builder.ins().isub(r1, r2),
+                            BcOp::Mult => {
+                                let (prod, ovf) = builder.ins().smul_overflow(r1, r2);
+                                let mul_ok_blk = builder.create_block();
+                                builder.ins().brif(ovf, deopt_block, &[], mul_ok_blk, &[]);
+                                builder.switch_to_block(mul_ok_blk);
+                                prod
+                            }
+                            _ => unreachable!(),
+                        };
+                        let shifted = builder.ins().ishl_imm(cand, 2);
+                        let roundtrip = builder.ins().sshr_imm(shifted, 2);
+                        let ok = builder.ins().icmp(IntCC::Equal, roundtrip, cand);
+                        let ok_blk = builder.create_block();
+                        builder.ins().brif(ok, ok_blk, &[], deopt_block, &[]);
+                        builder.switch_to_block(ok_blk);
+                        builder.ins().bor_imm(shifted, FIXNUM_TAG)
+                    }
+                };
+                push(&mut depth, &mut builder, res);
+            }
+            BcOp::Eqlsign | BcOp::Lss | BcOp::Gtr | BcOp::Leq | BcOp::Geq => {
+                let rhs = pop(&mut depth, &mut builder);
+                let lhs = pop(&mut depth, &mut builder);
+                let fast_blk = builder.create_block();
+                let t1 = builder.ins().band_imm(lhs, FIXNUM_MASK);
+                let t2 = builder.ins().band_imm(rhs, FIXNUM_MASK);
+                let c1 = builder.ins().icmp_imm(IntCC::Equal, t1, FIXNUM_TAG);
+                let c2 = builder.ins().icmp_imm(IntCC::Equal, t2, FIXNUM_TAG);
+                let both = builder.ins().band(c1, c2);
+                builder.ins().brif(both, fast_blk, &[], deopt_block, &[]);
+
+                builder.switch_to_block(fast_blk);
+                let cc = match insn.op {
+                    BcOp::Eqlsign => IntCC::Equal,
+                    BcOp::Lss => IntCC::SignedLessThan,
+                    BcOp::Gtr => IntCC::SignedGreaterThan,
+                    BcOp::Leq => IntCC::SignedLessThanOrEqual,
+                    _ => IntCC::SignedGreaterThanOrEqual,
+                };
+                let cond = builder.ins().icmp(cc, lhs, rhs);
+                let fast_res = builder.ins().select(cond, qt_val, nil_val);
+                push(&mut depth, &mut builder, fast_res);
+            }
+            BcOp::Not => {
+                let x = pop(&mut depth, &mut builder);
+                let is_nil = builder.ins().icmp_imm(IntCC::Equal, x, 0);
+                let res = builder.ins().select(is_nil, qt_val, nil_val);
+                push(&mut depth, &mut builder, res);
+            }
+            BcOp::Consp => {
+                let x = pop(&mut depth, &mut builder);
+                let tag = builder.ins().band_imm(x, TAG_MASK);
+                let cond = builder.ins().icmp_imm(IntCC::Equal, tag, CONS_TAG);
+                let res = builder.ins().select(cond, qt_val, nil_val);
+                push(&mut depth, &mut builder, res);
+            }
+            BcOp::Stringp => {
+                let x = pop(&mut depth, &mut builder);
+                let tag = builder.ins().band_imm(x, TAG_MASK);
+                let cond = builder.ins().icmp_imm(IntCC::Equal, tag, STRING_TAG);
+                let res = builder.ins().select(cond, qt_val, nil_val);
+                push(&mut depth, &mut builder, res);
+            }
+            BcOp::Listp => {
+                let x = pop(&mut depth, &mut builder);
+                let is_nil = builder.ins().icmp_imm(IntCC::Equal, x, 0);
+                let tag = builder.ins().band_imm(x, TAG_MASK);
+                let is_cons = builder.ins().icmp_imm(IntCC::Equal, tag, CONS_TAG);
+                let cond = builder.ins().bor(is_nil, is_cons);
+                let res = builder.ins().select(cond, qt_val, nil_val);
+                push(&mut depth, &mut builder, res);
+            }
+            BcOp::Eq => {
+                let rhs = pop(&mut depth, &mut builder);
+                let lhs = pop(&mut depth, &mut builder);
+                let same_blk = builder.create_block();
+                let diff_blk = builder.create_block();
+                let ok_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, types::I64);
+
+                let fast_eq = builder.ins().icmp(IntCC::Equal, lhs, rhs);
+                builder.ins().brif(fast_eq, same_blk, &[], diff_blk, &[]);
+                builder.switch_to_block(same_blk);
+                builder.ins().jump(merge_blk, &[qt_val.into()]);
+
+                builder.switch_to_block(diff_blk);
+                let t1 = builder.ins().band_imm(lhs, TAG_MASK);
+                let t2 = builder.ins().band_imm(rhs, TAG_MASK);
+                let v1 = builder.ins().icmp_imm(IntCC::Equal, t1, VECTORLIKE_TAG);
+                let v2 = builder.ins().icmp_imm(IntCC::Equal, t2, VECTORLIKE_TAG);
+                let maybe_sympos = builder.ins().bor(v1, v2);
+                builder.ins().brif(maybe_sympos, deopt_block, &[], ok_blk, &[]);
+
+                builder.switch_to_block(ok_blk);
+                builder.ins().jump(merge_blk, &[nil_val.into()]);
+
+                builder.switch_to_block(merge_blk);
+                let final_v = builder.block_params(merge_blk)[0];
+                push(&mut depth, &mut builder, final_v);
+            }
+            BcOp::Goto(target_pc) => {
+                let target_blk = leader_blocks[&verified.pc_to_idx[&target_pc]];
+                builder.ins().jump(target_blk, &[]);
+            }
+            BcOp::GotoIfNil(target_pc) | BcOp::GotoIfNonNil(target_pc) => {
+                let cond_v = pop(&mut depth, &mut builder);
+                let target_blk = leader_blocks[&verified.pc_to_idx[&target_pc]];
+                let fall_blk = leader_blocks[&(idx + 1)];
+                let cc = if matches!(insn.op, BcOp::GotoIfNil(_)) {
+                    IntCC::Equal
+                } else {
+                    IntCC::NotEqual
+                };
+                let take = builder.ins().icmp_imm(cc, cond_v, 0);
+                builder.ins().brif(take, target_blk, &[], fall_blk, &[]);
+            }
+            BcOp::GotoIfNilElsePop(target_pc) | BcOp::GotoIfNonNilElsePop(target_pc) => {
+                let cond_v = builder.use_var(stack_vars[depth - 1]);
+                let target_blk = leader_blocks[&verified.pc_to_idx[&target_pc]];
+                let fall_blk = leader_blocks[&(idx + 1)];
+                let cc = if matches!(insn.op, BcOp::GotoIfNilElsePop(_)) {
+                    IntCC::Equal
+                } else {
+                    IntCC::NotEqual
+                };
+                let take = builder.ins().icmp_imm(cc, cond_v, 0);
+                builder.ins().brif(take, target_blk, &[], fall_blk, &[]);
+            }
+            BcOp::Return => {
+                let ret = pop(&mut depth, &mut builder);
+                builder.ins().return_(&[ret]);
+            }
+            _ => unreachable!("is_leaf_pure rejected unsupported opcode"),
+        }
+    }
+
+    builder.seal_all_blocks();
+    builder.finalize();
+
+    let mut ctx = Context::for_function(func);
+    let mut ctrl_plane = ControlPlane::default();
+    let compiled = ctx
+        .compile(&*isa, &mut ctrl_plane)
+        .map_err(|e| format!("cranelift leaf compile error: {}", e.inner))?;
+    if !compiled.buffer.relocs().is_empty() {
+        return Err(format!(
+            "expected relocation-free FastLeaf code, got {} relocs",
+            compiled.buffer.relocs().len()
+        ));
+    }
+    Ok(Some((
+        compiled.code_buffer().to_vec(),
+        leaf_shape,
+        leaf_imm,
+    )))
+}
+
+fn compile_body(
+    verified: &VerifiedBytecode,
+    nargs: usize,
     self_sym_raw: Option<u64>,
-) -> Result<CompiledArtifact, String> {
-    let verified = decode_and_verify(code, const_vec_len, nargs, max_stack)?;
+    allow_call_ic: bool,
+    is_osr: bool,
+) -> Result<(Vec<u8>, usize), String> {
     let (isa, call_conv) = build_host_isa()?;
 
     let mut sig = ir::Signature::new(call_conv);
     sig.params.push(AbiParam::new(types::I64)); // ctx
-    sig.params.push(AbiParam::new(types::I64)); // args_ptr
-    sig.params.push(AbiParam::new(types::I64)); // nargs
+    if !is_osr {
+        sig.params.push(AbiParam::new(types::I64)); // args_ptr
+        sig.params.push(AbiParam::new(types::I64)); // nargs
+    }
     sig.returns.push(AbiParam::new(types::I64));
 
     let mut func = Function::with_name_signature(ir::UserFuncName::user(0, 0), sig);
@@ -548,13 +1158,25 @@ pub fn compile_bytecode(
 
     builder.switch_to_block(entry_block);
     let ctx_val = builder.block_params(entry_block)[0];
-    let args_ptr_val = builder.block_params(entry_block)[1];
 
     let helpers_val = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFF_HELPERS);
     let vectorp_val = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFF_VECTORP);
     let sp_slots_val =
         builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFF_SP_SLOTS);
     let qt_val = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFF_QT_VAL);
+    let lispsym_base_val =
+        builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFF_LISPSYM_BASE);
+    let qunbound_val =
+        builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFF_QUNBOUND_VAL);
+    let debug_ptr_val =
+        builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFF_DEBUG_PTR);
+    let epoch_ptr_val =
+        builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFF_EPOCH_PTR);
+    let call_ics_val = if allow_call_ic {
+        builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFF_CALL_ICS)
+    } else {
+        builder.ins().iconst(types::I64, 0)
+    };
     let nil_val = builder.ins().iconst(types::I64, 0);
 
     // Common helper call signatures.
@@ -571,31 +1193,64 @@ pub fn compile_bytecode(
         &[types::I64, types::I64, types::I64, types::I64],
         types::I64,
     ));
+    let sig_leaf = builder.import_signature(make_sig(
+        call_conv,
+        &[
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+        ],
+        types::I64,
+    ));
 
-    let slot_count = verified.max_depth.max(nargs).max(1);
+    let entry_depth_init = verified.entry_depths[verified.entry_idx].unwrap();
+    let slot_count = verified.max_depth.max(nargs).max(entry_depth_init).max(1);
     let mut stack_vars: Vec<Variable> = Vec::with_capacity(slot_count);
     for _ in 0..slot_count {
         let var = builder.declare_var(types::I64);
         stack_vars.push(var);
     }
-    for i in 0..nargs {
-        let v = builder.ins().load(
-            types::I64,
-            MemFlags::trusted(),
-            args_ptr_val,
-            (i * 8) as i32,
-        );
-        builder.def_var(stack_vars[i], v);
-    }
-    for i in nargs..slot_count {
-        builder.def_var(stack_vars[i], nil_val);
+    if is_osr {
+        for i in 0..entry_depth_init {
+            let v = builder.ins().load(
+                types::I64,
+                MemFlags::trusted(),
+                sp_slots_val,
+                (i * 8) as i32,
+            );
+            builder.def_var(stack_vars[i], v);
+        }
+        for i in entry_depth_init..slot_count {
+            builder.def_var(stack_vars[i], nil_val);
+        }
+    } else {
+        let args_ptr_val = builder.block_params(entry_block)[1];
+        for i in 0..nargs {
+            let v = builder.ins().load(
+                types::I64,
+                MemFlags::trusted(),
+                args_ptr_val,
+                (i * 8) as i32,
+            );
+            builder.def_var(stack_vars[i], v);
+        }
+        for i in nargs..slot_count {
+            builder.def_var(stack_vars[i], nil_val);
+        }
     }
 
-    // Create a stack scratch buffer for small multi-arg helper calls (list_n / concat_n / call_n).
     let call_scratch_bytes = ((slot_count + 2) * 8) as u32;
     let call_scratch = builder.create_sized_stack_slot(StackSlotData::new(
         StackSlotKind::ExplicitSlot,
         call_scratch_bytes,
+        3,
+    ));
+    let leaf_fb_slot = builder.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        8,
         3,
     ));
 
@@ -605,31 +1260,31 @@ pub fn compile_bytecode(
         leader_blocks.insert(leader, blk);
     }
 
-    let first_blk = leader_blocks[&0];
+    let first_blk = leader_blocks[&verified.entry_idx];
     builder.ins().jump(first_blk, &[]);
 
     builder.switch_to_block(abort_block);
     builder.ins().return_(&[nil_val]);
+
+    let mut next_ic_idx = 0usize;
 
     for (idx, insn) in verified.insns.iter().enumerate() {
         let Some(entry_depth) = verified.entry_depths[idx] else {
             continue;
         };
         if let Some(&blk) = leader_blocks.get(&idx) {
-            if idx != 0 {
-                // Previous instruction fell through unless it already emitted a block terminator.
+            if idx > 0 && verified.entry_depths[idx - 1].is_some() {
                 let prev = &verified.insns[idx - 1];
-                if verified.entry_depths[idx - 1].is_some()
-                    && !matches!(
-                        prev.op,
-                        BcOp::Goto(_)
-                            | BcOp::Return
-                            | BcOp::GotoIfNil(_)
-                            | BcOp::GotoIfNonNil(_)
-                            | BcOp::GotoIfNilElsePop(_)
-                            | BcOp::GotoIfNonNilElsePop(_)
-                    )
-                {
+                if !matches!(
+                    prev.op,
+                    BcOp::Goto(_)
+                        | BcOp::Return
+                        | BcOp::OsrBail(_)
+                        | BcOp::GotoIfNil(_)
+                        | BcOp::GotoIfNonNil(_)
+                        | BcOp::GotoIfNilElsePop(_)
+                        | BcOp::GotoIfNonNilElsePop(_)
+                ) {
                     builder.ins().jump(blk, &[]);
                 }
             }
@@ -666,6 +1321,28 @@ pub fn compile_bytecode(
         };
 
         match insn.op {
+            BcOp::OsrBail(bail_pc) => {
+                spill_live(depth, &mut builder);
+                let kind_v = builder.ins().iconst(types::I32, OSR_EXIT_CONTINUE as i64);
+                let depth_v = builder.ins().iconst(types::I32, depth as i64);
+                let pc_v = builder.ins().iconst(types::I64, bail_pc as i64);
+                builder.ins().store(
+                    MemFlags::trusted(),
+                    kind_v,
+                    ctx_val,
+                    CTX_OFF_OSR_EXIT_KIND,
+                );
+                builder.ins().store(
+                    MemFlags::trusted(),
+                    depth_v,
+                    ctx_val,
+                    CTX_OFF_OSR_EXIT_DEPTH,
+                );
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), pc_v, ctx_val, CTX_OFF_OSR_EXIT_PC);
+                builder.ins().return_(&[nil_val]);
+            }
             BcOp::StackRef(off) => {
                 let v = peek(depth, off, &mut builder);
                 push(&mut depth, &mut builder, v);
@@ -709,6 +1386,39 @@ pub fn compile_bytecode(
                     vectorp_val,
                     (cidx * 8) as i32,
                 );
+                let fast_blk = builder.create_block();
+                let chk_val_blk = builder.create_block();
+                let ok_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.append_block_param(merge_blk, types::I64);
+                builder.set_cold_block(slow_blk);
+
+                let tag = builder.ins().band_imm(sym, SYM_TAG_MASK);
+                let is_sym = builder.ins().icmp_imm(IntCC::Equal, tag, 0);
+                builder.ins().brif(is_sym, fast_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(fast_blk);
+                let sym_ptr = builder.ins().iadd(lispsym_base_val, sym);
+                let bits = builder
+                    .ins()
+                    .load(types::I32, MemFlags::trusted(), sym_ptr, SYM_OFF_BITS);
+                let bits64 = builder.ins().uextend(types::I64, bits);
+                let redir = builder.ins().band_imm(bits64, SYM_REDIRECT_MASK_I64);
+                let is_plain = builder.ins().icmp_imm(IntCC::Equal, redir, 0);
+                builder.ins().brif(is_plain, chk_val_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(chk_val_blk);
+                let sval = builder
+                    .ins()
+                    .load(types::I64, MemFlags::trusted(), sym_ptr, SYM_OFF_VAL);
+                let not_unbound = builder.ins().icmp(IntCC::NotEqual, sval, qunbound_val);
+                builder.ins().brif(not_unbound, ok_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(ok_blk);
+                builder.ins().jump(merge_blk, &[sval.into()]);
+
+                builder.switch_to_block(slow_blk);
                 spill_live(depth, &mut builder);
                 let fptr =
                     builder
@@ -718,7 +1428,11 @@ pub fn compile_bytecode(
                 let res = builder.inst_results(call)[0];
                 let cont = builder.create_block();
                 check_unwind(&mut builder, cont);
-                push(&mut depth, &mut builder, res);
+                builder.ins().jump(merge_blk, &[res.into()]);
+
+                builder.switch_to_block(merge_blk);
+                let final_v = builder.block_params(merge_blk)[0];
+                push(&mut depth, &mut builder, final_v);
             }
             BcOp::VarSet(cidx) => {
                 let sym = builder.ins().load(
@@ -729,6 +1443,44 @@ pub fn compile_bytecode(
                 );
                 let pre_pop_depth = depth;
                 let val = pop(&mut depth, &mut builder);
+
+                let chk_sym_blk = builder.create_block();
+                let chk_bits_blk = builder.create_block();
+                let fast_blk = builder.create_block();
+                let slow_blk = builder.create_block();
+                let merge_blk = builder.create_block();
+                builder.set_cold_block(slow_blk);
+
+                // Only bypass `H_VARSET` for immediate fixnum / `nil` values so heap objects
+                // always pass through `SET_SYMBOL_VAL` -> `write_barrier_slot`.
+                let vtag = builder.ins().band_imm(val, FIXNUM_MASK);
+                let is_fix = builder.ins().icmp_imm(IntCC::Equal, vtag, FIXNUM_TAG);
+                let is_nil = builder.ins().icmp_imm(IntCC::Equal, val, 0);
+                let is_imm = builder.ins().bor(is_fix, is_nil);
+                builder.ins().brif(is_imm, chk_sym_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(chk_sym_blk);
+                let stag = builder.ins().band_imm(sym, SYM_TAG_MASK);
+                let is_sym = builder.ins().icmp_imm(IntCC::Equal, stag, 0);
+                builder.ins().brif(is_sym, chk_bits_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(chk_bits_blk);
+                let sym_ptr = builder.ins().iadd(lispsym_base_val, sym);
+                let bits = builder
+                    .ins()
+                    .load(types::I32, MemFlags::trusted(), sym_ptr, SYM_OFF_BITS);
+                let bits64 = builder.ins().uextend(types::I64, bits);
+                let masked = builder.ins().band_imm(bits64, SYM_REDIRECT_AND_TRAP_MASK_I64);
+                let plain_untrapped = builder.ins().icmp_imm(IntCC::Equal, masked, 0);
+                builder.ins().brif(plain_untrapped, fast_blk, &[], slow_blk, &[]);
+
+                builder.switch_to_block(fast_blk);
+                builder
+                    .ins()
+                    .store(MemFlags::trusted(), val, sym_ptr, SYM_OFF_VAL);
+                builder.ins().jump(merge_blk, &[]);
+
+                builder.switch_to_block(slow_blk);
                 spill_live(pre_pop_depth, &mut builder);
                 let fptr =
                     builder
@@ -739,6 +1491,9 @@ pub fn compile_bytecode(
                     .call_indirect(sig_ctx_3, fptr, &[ctx_val, sym, val]);
                 let cont = builder.create_block();
                 check_unwind(&mut builder, cont);
+                builder.ins().jump(merge_blk, &[]);
+
+                builder.switch_to_block(merge_blk);
             }
             BcOp::VarBind(cidx) => {
                 let sym = builder.ins().load(
@@ -774,24 +1529,48 @@ pub fn compile_bytecode(
                 check_unwind(&mut builder, cont);
             }
             BcOp::Call(call_nargs) => {
-                // Keep all call arguments and callee rooted in `sp_slots` across helpers.
-                spill_live(depth, &mut builder);
+                let pre_call_depth = depth;
                 let base_slot = depth - 1 - call_nargs;
                 let fun_val = builder.use_var(stack_vars[base_slot]);
-                for s in 0..=call_nargs {
-                    let v = builder.use_var(stack_vars[base_slot + s]);
-                    builder.ins().stack_store(v, call_scratch, (s * 8) as i32);
-                }
+                let arg_vals: [Value; 4] = [
+                    if call_nargs >= 1 {
+                        builder.use_var(stack_vars[base_slot + 1])
+                    } else {
+                        nil_val
+                    },
+                    if call_nargs >= 2 {
+                        builder.use_var(stack_vars[base_slot + 2])
+                    } else {
+                        nil_val
+                    },
+                    if call_nargs >= 3 {
+                        builder.use_var(stack_vars[base_slot + 3])
+                    } else {
+                        nil_val
+                    },
+                    if call_nargs >= 4 {
+                        builder.use_var(stack_vars[base_slot + 4])
+                    } else {
+                        nil_val
+                    },
+                ];
                 depth = base_slot;
-                let scratch_addr = builder.ins().stack_addr(types::I64, call_scratch, 0);
                 let nargs_v = builder.ins().iconst(types::I64, call_nargs as i64);
 
-                let res = if call_nargs == nargs && self_sym_raw.is_some() {
+                let store_call_scratch = |b: &mut FunctionBuilder| {
+                    for s in 0..=call_nargs {
+                        let v = b.use_var(stack_vars[base_slot + s]);
+                        b.ins().stack_store(v, call_scratch, (s * 8) as i32);
+                    }
+                };
+
+                let res = if !is_osr && call_nargs == nargs && self_sym_raw.is_some() {
                     let fast_blk = builder.create_block();
                     let ep_ok_blk = builder.create_block();
                     let slow_blk = builder.create_block();
                     let merge_blk = builder.create_block();
                     builder.append_block_param(merge_blk, types::I64);
+                    builder.set_cold_block(slow_blk);
 
                     let expected_sym = builder.ins().load(
                         types::I64,
@@ -801,17 +1580,17 @@ pub fn compile_bytecode(
                     );
                     let sym_nonzero = builder.ins().icmp_imm(IntCC::NotEqual, expected_sym, 0);
                     let same_fun = builder.ins().icmp(IntCC::Equal, fun_val, expected_sym);
+                    let dbg = builder.ins().load(types::I8, MemFlags::trusted(), debug_ptr_val, 0);
+                    let no_dbg = builder.ins().icmp_imm(IntCC::Equal, dbg, 0);
                     let sym_match = builder.ins().band(sym_nonzero, same_fun);
-                    builder.ins().brif(sym_match, ep_ok_blk, &[], slow_blk, &[]);
+                    let guard1 = builder.ins().band(sym_match, no_dbg);
+                    builder.ins().brif(guard1, ep_ok_blk, &[], slow_blk, &[]);
 
                     builder.switch_to_block(ep_ok_blk);
-                    let ep_ptr = builder.ins().load(
-                        types::I64,
-                        MemFlags::trusted(),
-                        ctx_val,
-                        CTX_OFF_EPOCH_PTR,
-                    );
-                    let cur_ep = builder.ins().load(types::I64, MemFlags::trusted(), ep_ptr, 0);
+                    let cur_ep =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlags::trusted(), epoch_ptr_val, 0);
                     let exp_ep = builder.ins().load(
                         types::I64,
                         MemFlags::trusted(),
@@ -822,6 +1601,8 @@ pub fn compile_bytecode(
                     builder.ins().brif(same_ep, fast_blk, &[], slow_blk, &[]);
 
                     builder.switch_to_block(fast_blk);
+                    spill_live(pre_call_depth, &mut builder);
+                    store_call_scratch(&mut builder);
                     let args_addr = builder.ins().stack_addr(types::I64, call_scratch, 8);
                     let fptr_self = builder.ins().load(
                         types::I64,
@@ -833,9 +1614,14 @@ pub fn compile_bytecode(
                         .ins()
                         .call_indirect(sig_ctx_3, fptr_self, &[ctx_val, args_addr, nargs_v]);
                     let r_fast = builder.inst_results(c_fast)[0];
+                    let cont_fast = builder.create_block();
+                    check_unwind(&mut builder, cont_fast);
                     builder.ins().jump(merge_blk, &[r_fast.into()]);
 
                     builder.switch_to_block(slow_blk);
+                    spill_live(pre_call_depth, &mut builder);
+                    store_call_scratch(&mut builder);
+                    let scratch_addr = builder.ins().stack_addr(types::I64, call_scratch, 0);
                     let fptr_slow =
                         builder
                             .ins()
@@ -846,11 +1632,300 @@ pub fn compile_bytecode(
                         &[ctx_val, scratch_addr, nargs_v],
                     );
                     let r_slow = builder.inst_results(c_slow)[0];
+                    let cont_slow = builder.create_block();
+                    check_unwind(&mut builder, cont_slow);
+                    builder.ins().jump(merge_blk, &[r_slow.into()]);
+
+                    builder.switch_to_block(merge_blk);
+                    builder.block_params(merge_blk)[0]
+                } else if allow_call_ic && call_nargs <= 4 {
+                    let ic_idx = next_ic_idx;
+                    next_ic_idx += 1;
+                    let ic_byte_off = (ic_idx as i64) * i64::from(IC_SIZE);
+                    let ic_ptr = builder.ins().iadd_imm(call_ics_val, ic_byte_off);
+                    let ic_idx_v = builder.ins().iconst(types::I64, ic_idx as i64);
+
+                    let check_ep_blk = builder.create_block();
+                    let hit_blk = builder.create_block();
+                    let check_dyn_blk = builder.create_block();
+                    let check_tiny_blk = builder.create_block();
+                    let check_leaf_blk = builder.create_block();
+                    let run_leaf_blk = builder.create_block();
+                    let ic_full_blk = builder.create_block();
+                    let miss_blk = builder.create_block();
+                    let leaf_deopt_blk = builder.create_block();
+                    let merge_blk = builder.create_block();
+                    builder.append_block_param(merge_blk, types::I64);
+                    builder.set_cold_block(miss_blk);
+                    builder.set_cold_block(leaf_deopt_blk);
+
+                    let exp_callee = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        ic_ptr,
+                        IC_OFF_EXPECTED_CALLEE,
+                    );
+                    let same_callee = builder.ins().icmp(IntCC::Equal, fun_val, exp_callee);
+                    builder.ins().brif(same_callee, check_ep_blk, &[], miss_blk, &[]);
+
+                    builder.switch_to_block(check_ep_blk);
+                    let cur_ep =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlags::trusted(), epoch_ptr_val, 0);
+                    let exp_ep = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        ic_ptr,
+                        IC_OFF_EXPECTED_EPOCH,
+                    );
+                    let dbg = builder.ins().load(types::I8, MemFlags::trusted(), debug_ptr_val, 0);
+                    let same_ep = builder.ins().icmp(IntCC::Equal, cur_ep, exp_ep);
+                    let no_dbg = builder.ins().icmp_imm(IntCC::Equal, dbg, 0);
+                    let ep_ok = builder.ins().band(same_ep, no_dbg);
+                    builder.ins().brif(ep_ok, hit_blk, &[], miss_blk, &[]);
+
+                    builder.switch_to_block(hit_blk);
+                    let kind =
+                        builder
+                            .ins()
+                            .load(types::I8, MemFlags::trusted(), ic_ptr, IC_OFF_KIND);
+                    let non_empty =
+                        builder
+                            .ins()
+                            .icmp_imm(IntCC::NotEqual, kind, IC_KIND_EMPTY as i64);
+                    let kind_ok_blk = builder.create_block();
+                    builder.ins().brif(non_empty, kind_ok_blk, &[], miss_blk, &[]);
+
+                    builder.switch_to_block(kind_ok_blk);
+                    let is_dyn =
+                        builder
+                            .ins()
+                            .icmp_imm(IntCC::Equal, kind, IC_KIND_DYN_LEAF as i64);
+                    builder
+                        .ins()
+                        .brif(is_dyn, check_dyn_blk, &[], check_tiny_blk, &[]);
+
+                    builder.switch_to_block(check_dyn_blk);
+                    let dyn_sym = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        ic_ptr,
+                        IC_OFF_DYN_ARG_SYM,
+                    );
+                    let d_ptr = builder.ins().iadd(lispsym_base_val, dyn_sym);
+                    let d_bits = builder.ins().load(
+                        types::I32,
+                        MemFlags::trusted(),
+                        d_ptr,
+                        SYM_OFF_BITS,
+                    );
+                    let d_bits64 = builder.ins().uextend(types::I64, d_bits);
+                    let d_mask = builder
+                        .ins()
+                        .band_imm(d_bits64, SYM_REDIRECT_AND_TRAP_MASK_I64);
+                    let d_ok = builder.ins().icmp_imm(IntCC::Equal, d_mask, 0);
+                    builder
+                        .ins()
+                        .brif(d_ok, check_tiny_blk, &[], miss_blk, &[]);
+
+                    builder.switch_to_block(check_tiny_blk);
+                    if call_nargs == 1 {
+                        let a0 = arg_vals[0];
+                        let shape = builder.ins().load(
+                            types::I8,
+                            MemFlags::trusted(),
+                            ic_ptr,
+                            IC_OFF_LEAF_SHAPE,
+                        );
+                        let is_add = builder.ins().icmp_imm(
+                            IntCC::Equal,
+                            shape,
+                            TINY_LEAF_ADD_CONST as i64,
+                        );
+                        let tiny_add_blk = builder.create_block();
+                        let not_add_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(is_add, tiny_add_blk, &[], not_add_blk, &[]);
+
+                        builder.switch_to_block(tiny_add_blk);
+                        let tag = builder.ins().band_imm(a0, FIXNUM_MASK);
+                        let is_fix = builder.ins().icmp_imm(IntCC::Equal, tag, FIXNUM_TAG);
+                        let tiny_add_do_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(is_fix, tiny_add_do_blk, &[], leaf_deopt_blk, &[]);
+                        builder.switch_to_block(tiny_add_do_blk);
+                        let imm = builder.ins().load(
+                            types::I64,
+                            MemFlags::trusted(),
+                            ic_ptr,
+                            IC_OFF_LEAF_IMM,
+                        );
+                        let (sum, ovf) = builder.ins().sadd_overflow(a0, imm);
+                        builder
+                            .ins()
+                            .brif(ovf, leaf_deopt_blk, &[], merge_blk, &[sum.into()]);
+
+                        builder.switch_to_block(not_add_blk);
+                        let is_id = builder.ins().icmp_imm(
+                            IntCC::Equal,
+                            shape,
+                            TINY_LEAF_IDENTITY as i64,
+                        );
+                        let not_id_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(is_id, merge_blk, &[a0.into()], not_id_blk, &[]);
+
+                        builder.switch_to_block(not_id_blk);
+                        let is_mul = builder.ins().icmp_imm(
+                            IntCC::Equal,
+                            shape,
+                            TINY_LEAF_MUL_CONST as i64,
+                        );
+                        let tiny_mul_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(is_mul, tiny_mul_blk, &[], check_leaf_blk, &[]);
+
+                        builder.switch_to_block(tiny_mul_blk);
+                        let mtag = builder.ins().band_imm(a0, FIXNUM_MASK);
+                        let mfix = builder.ins().icmp_imm(IntCC::Equal, mtag, FIXNUM_TAG);
+                        let tiny_mul_do_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(mfix, tiny_mul_do_blk, &[], leaf_deopt_blk, &[]);
+                        builder.switch_to_block(tiny_mul_do_blk);
+                        let r0 = builder.ins().sshr_imm(a0, 2);
+                        let k = builder.ins().load(
+                            types::I64,
+                            MemFlags::trusted(),
+                            ic_ptr,
+                            IC_OFF_LEAF_IMM,
+                        );
+                        let (prod, movf) = builder.ins().smul_overflow(r0, k);
+                        let mul_fit_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(movf, leaf_deopt_blk, &[], mul_fit_blk, &[]);
+                        builder.switch_to_block(mul_fit_blk);
+                        let msh = builder.ins().ishl_imm(prod, 2);
+                        let mrt = builder.ins().sshr_imm(msh, 2);
+                        let mfit = builder.ins().icmp(IntCC::Equal, mrt, prod);
+                        let mul_ok_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(mfit, mul_ok_blk, &[], leaf_deopt_blk, &[]);
+                        builder.switch_to_block(mul_ok_blk);
+                        let mtagged = builder.ins().bor_imm(msh, FIXNUM_TAG);
+                        builder.ins().jump(merge_blk, &[mtagged.into()]);
+                    } else {
+                        builder.ins().jump(check_leaf_blk, &[]);
+                    }
+
+                    builder.switch_to_block(check_leaf_blk);
+                    let leaf_ptr = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        ic_ptr,
+                        IC_OFF_LEAF_ENTRY,
+                    );
+                    let has_leaf = builder.ins().icmp_imm(IntCC::NotEqual, leaf_ptr, 0);
+                    builder
+                        .ins()
+                        .brif(has_leaf, run_leaf_blk, &[], ic_full_blk, &[]);
+
+                    builder.switch_to_block(run_leaf_blk);
+                    let zero8 = builder.ins().iconst(types::I8, 0);
+                    builder.ins().stack_store(zero8, leaf_fb_slot, 0);
+                    let fb_addr = builder.ins().stack_addr(types::I64, leaf_fb_slot, 0);
+                    let c_leaf = builder.ins().call_indirect(
+                        sig_leaf,
+                        leaf_ptr,
+                        &[
+                            arg_vals[0],
+                            arg_vals[1],
+                            arg_vals[2],
+                            arg_vals[3],
+                            fb_addr,
+                            qt_val,
+                        ],
+                    );
+                    let l_res = builder.inst_results(c_leaf)[0];
+                    let fb_v = builder.ins().stack_load(types::I8, leaf_fb_slot, 0);
+                    let fb_zero = builder.ins().icmp_imm(IntCC::Equal, fb_v, 0);
+                    builder
+                        .ins()
+                        .brif(fb_zero, merge_blk, &[l_res.into()], leaf_deopt_blk, &[]);
+
+                    builder.switch_to_block(ic_full_blk);
+                    spill_live(pre_call_depth, &mut builder);
+                    store_call_scratch(&mut builder);
+                    let scratch_full = builder.ins().stack_addr(types::I64, call_scratch, 0);
+                    let fptr_full = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        helpers_val,
+                        H_CALL_IC_FULL,
+                    );
+                    let c_full = builder.ins().call_indirect(
+                        sig_ctx_4,
+                        fptr_full,
+                        &[ctx_val, ic_idx_v, scratch_full, nargs_v],
+                    );
+                    let r_full = builder.inst_results(c_full)[0];
+                    let cont_full = builder.create_block();
+                    check_unwind(&mut builder, cont_full);
+                    builder.ins().jump(merge_blk, &[r_full.into()]);
+
+                    builder.switch_to_block(miss_blk);
+                    spill_live(pre_call_depth, &mut builder);
+                    store_call_scratch(&mut builder);
+                    let scratch_miss = builder.ins().stack_addr(types::I64, call_scratch, 0);
+                    let fptr_miss = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        helpers_val,
+                        H_CALL_IC_MISS,
+                    );
+                    let c_miss = builder.ins().call_indirect(
+                        sig_ctx_4,
+                        fptr_miss,
+                        &[ctx_val, ic_idx_v, scratch_miss, nargs_v],
+                    );
+                    let r_miss = builder.inst_results(c_miss)[0];
+                    let cont_miss = builder.create_block();
+                    check_unwind(&mut builder, cont_miss);
+                    builder.ins().jump(merge_blk, &[r_miss.into()]);
+
+                    builder.switch_to_block(leaf_deopt_blk);
+                    spill_live(pre_call_depth, &mut builder);
+                    store_call_scratch(&mut builder);
+                    let scratch_deopt = builder.ins().stack_addr(types::I64, call_scratch, 0);
+                    let fptr_slow = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        helpers_val,
+                        H_CALL_N,
+                    );
+                    let c_slow = builder.ins().call_indirect(
+                        sig_ctx_3,
+                        fptr_slow,
+                        &[ctx_val, scratch_deopt, nargs_v],
+                    );
+                    let r_slow = builder.inst_results(c_slow)[0];
+                    let cont_deopt = builder.create_block();
+                    check_unwind(&mut builder, cont_deopt);
                     builder.ins().jump(merge_blk, &[r_slow.into()]);
 
                     builder.switch_to_block(merge_blk);
                     builder.block_params(merge_blk)[0]
                 } else {
+                    spill_live(pre_call_depth, &mut builder);
+                    store_call_scratch(&mut builder);
+                    let scratch_addr = builder.ins().stack_addr(types::I64, call_scratch, 0);
                     let fptr =
                         builder
                             .ins()
@@ -860,11 +1935,12 @@ pub fn compile_bytecode(
                         fptr,
                         &[ctx_val, scratch_addr, nargs_v],
                     );
-                    builder.inst_results(call)[0]
+                    let slow_r = builder.inst_results(call)[0];
+                    let cont = builder.create_block();
+                    check_unwind(&mut builder, cont);
+                    slow_r
                 };
 
-                let cont = builder.create_block();
-                check_unwind(&mut builder, cont);
                 push(&mut depth, &mut builder, res);
             }
             BcOp::Add1 | BcOp::Sub1 | BcOp::Negate => {
@@ -1455,6 +2531,15 @@ pub fn compile_bytecode(
             }
             BcOp::Return => {
                 let ret = pop(&mut depth, &mut builder);
+                if is_osr {
+                    let ret_kind = builder.ins().iconst(types::I32, OSR_EXIT_RETURN as i64);
+                    builder.ins().store(
+                        MemFlags::trusted(),
+                        ret_kind,
+                        ctx_val,
+                        CTX_OFF_OSR_EXIT_KIND,
+                    );
+                }
                 builder.ins().return_(&[ret]);
             }
         }
@@ -1476,8 +2561,74 @@ pub fn compile_bytecode(
         ));
     }
 
+    Ok((compiled.code_buffer().to_vec(), next_ic_idx))
+}
+
+/// Compile a bytecode closure into relocation-free native machine code bytes (`Tier 1`),
+/// optionally synthesizing a zero-frame `FastLeafFn` and per-site `JitCallSiteIc` dispatch.
+pub fn compile_bytecode(
+    code: &[u8],
+    const_vec_len: usize,
+    constants_raw: &[u64],
+    nargs: usize,
+    max_stack: usize,
+    self_sym_raw: Option<u64>,
+    qt_raw: u64,
+    allow_call_ic: bool,
+) -> Result<CompiledArtifact, String> {
+    let verified = decode_and_verify(code, const_vec_len, 0, nargs, max_stack, false)?;
+    let (full_code, call_site_count) =
+        compile_body(&verified, nargs, self_sym_raw, allow_call_ic, false)?;
+    let (leaf_code, leaf_shape, leaf_imm) = if allow_call_ic && nargs <= 4 {
+        match compile_leaf_fast_entry(
+            code,
+            const_vec_len,
+            constants_raw,
+            nargs,
+            max_stack,
+            qt_raw,
+            None,
+        )? {
+            Some((lc, shape, imm)) => (Some(lc), shape, imm),
+            None => (None, TINY_LEAF_NONE, 0),
+        }
+    } else {
+        (None, TINY_LEAF_NONE, 0)
+    };
     Ok(CompiledArtifact {
-        code: compiled.code_buffer().to_vec(),
+        code: full_code,
+        leaf_code,
+        leaf_shape,
+        leaf_imm,
+        call_site_count,
+    })
+}
+
+/// Compile a hot bytecode loop beginning at `loop_header_pc` (`entry_depth` live stack words)
+/// for on-stack replacement (`OSR`) directly inside `exec_byte_code`.
+pub fn compile_bytecode_osr(
+    code: &[u8],
+    const_vec_len: usize,
+    _constants_raw: &[u64],
+    loop_header_pc: usize,
+    entry_depth: usize,
+    max_stack: usize,
+) -> Result<CompiledOsrArtifact, String> {
+    let verified = decode_and_verify(
+        code,
+        const_vec_len,
+        loop_header_pc,
+        entry_depth,
+        max_stack,
+        true,
+    )?;
+    if !verified.has_backedge_to_entry {
+        return Err("OSR target has no reachable backedge inside native subgraph".into());
+    }
+    let (osr_code, call_site_count) = compile_body(&verified, 0, None, true, true)?;
+    Ok(CompiledOsrArtifact {
+        code: osr_code,
+        call_site_count,
     })
 }
 
@@ -1498,6 +2649,8 @@ pub fn compile_bytecode_to_object(
         nargs,
         max_stack,
         self_sym_raw,
+        0,
+        false,
     )?;
 
     let format = if cfg!(target_os = "macos") {
@@ -1602,10 +2755,11 @@ mod tests {
     fn compile_tier1_and_tier2_object_emit_reloc_free_code() {
         // Bytecode: Constant(0); Add1; Return.
         let code = [0o300, 0o124, 0o207];
-        let consts = [0x04u64];
-        let tier1 = compile_bytecode(&code, consts.len(), &consts, 0, 4, None)
+        let consts = [0x06u64]; // tagged fixnum 1
+        let tier1 = compile_bytecode(&code, consts.len(), &consts, 0, 4, None, 0x30, true)
             .expect("Tier 1 Cranelift compile failed");
         assert!(!tier1.code.is_empty());
+        assert!(tier1.leaf_code.is_some());
 
         let obj = compile_bytecode_to_object(
             "femacs_jit_test_fn",
@@ -1624,7 +2778,64 @@ mod tests {
 
     #[test]
     fn malformed_or_out_of_range_bytecode_bails_out_cleanly() {
-        assert!(compile_bytecode(&[0o300, 0o207], 0, &[], 0, 2, None).is_err());
-        assert!(compile_bytecode(&[0o277, 0o207], 0, &[], 0, 2, None).is_err());
+        assert!(compile_bytecode(&[0o300, 0o207], 0, &[], 0, 2, None, 0, false).is_err());
+        assert!(compile_bytecode(&[0o277, 0o207], 0, &[], 0, 2, None, 0, false).is_err());
+    }
+
+    #[test]
+    fn phase3_tiny_leaf_and_dyn_leaf_classification() {
+        let sym = 0x100u64;
+        // Lexical: Dup; Constant(0)=3; Plus; Return -> ADD_CONST(3 << 2 = 12).
+        let lex_add = [0o211, 0o300, 0o134, 0o207];
+        let consts = [((3i64) << 2 | FIXNUM_TAG) as u64, sym];
+        let art = compile_bytecode(&lex_add, consts.len(), &consts, 1, 3, None, 0x30, true)
+            .expect("lexical leaf compile failed");
+        assert_eq!(art.leaf_shape, super::super::runtime::TINY_LEAF_ADD_CONST);
+        assert_eq!(art.leaf_imm, 3 << 2);
+        assert!(art.leaf_code.is_some());
+
+        // Dynamic 1-arg: VarRef(1)=sym; Constant(0)=3; Plus; Return -> entry_depth = 0.
+        let dyn_add = [0o011, 0o300, 0o134, 0o207];
+        let dyn_leaf = compile_leaf_fast_entry(
+            &dyn_add,
+            consts.len(),
+            &consts,
+            1,
+            2,
+            0x30,
+            Some(sym),
+        )
+        .expect("dyn leaf compile failed")
+        .expect("dyn leaf should be classified");
+        assert_eq!(dyn_leaf.1, super::super::runtime::TINY_LEAF_ADD_CONST);
+        assert_eq!(dyn_leaf.2, 3 << 2);
+        assert!(!dyn_leaf.0.is_empty());
+    }
+
+    #[test]
+    fn phase3_osr_nested_fallthrough_and_bail() {
+        // Test fallthrough from `Discard` (idx-1) into `loop_header_pc` (`entry_idx > 0`),
+        // plus backward edge and `OsrBail` inside the OSR subgraph under Cranelift IR verifier.
+        // Bytecode layout:
+        //  0: Constant(0)=1  (1B)
+        //  1: Discard        (1B) -> zero-IR op falling straight into loop_header_pc = 2
+        //  2: Constant(0)=1  (1B) <- loop_header_pc (entry_depth = 1)
+        //  3: GotoIfNil(10)  (3B -> 6)
+        //  6: Add1           (1B)
+        //  7: Goto(2)        (3B -> 10)
+        // 10: Return         (1B)
+        let code = [
+            0o300, // 0: Constant(0)
+            0o210, // 1: Discard
+            0o300, // 2: Constant(0) [loop header]
+            0o203, 10, 0, // 3: GotoIfNil -> 10
+            0o124, // 6: Add1
+            0o202, 2, 0, // 7: Goto -> 2
+            0o207, // 10: Return
+        ];
+        let consts = [((1i64) << 2 | FIXNUM_TAG) as u64];
+        let osr = compile_bytecode_osr(&code, consts.len(), &consts, 2, 1, 4)
+            .expect("OSR fallthrough compile failed");
+        assert!(!osr.code.is_empty());
     }
 }
