@@ -2967,6 +2967,7 @@ DEFUN! ("fillarray", Ffillarray, Sfillarray, 2, 2, 0,
 		}
 	    }
 	}
+      crate::jit::on_string_mutated (array);
     }
   else if BOOL_VECTOR_P (array)
     { return bool_vector_fill (array, item); }
@@ -2989,6 +2990,7 @@ DEFUN! ("clear-string", Fclear_string, Sclear_string, 1, 1, 0,
       memset (SDATA (string) as *mut c_void, 0, len as usize);
       STRING_SET_CHARS (string, len);
       STRING_SET_UNIBYTE (&raw mut string);
+      crate::jit::on_string_mutated (string);
     }
   return Qnil ();
 });

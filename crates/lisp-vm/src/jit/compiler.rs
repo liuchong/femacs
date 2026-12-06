@@ -30,20 +30,22 @@ use super::runtime::{
     BUF_OP0_EOBP, BUF_OP0_EOLP, BUF_OP0_FOLLOWING_CHAR, BUF_OP0_POINT, BUF_OP0_POINT_MAX,
     BUF_OP0_POINT_MIN, BUF_OP0_PRECEDING_CHAR, BUF_OP1_CHAR_AFTER, BUF_OP1_GOTO_CHAR,
     BUF_OP1_INDENT_TO, BUF_OP1_SET_BUFFER, CMP_OP_EQ_NUM, CMP_OP_GE, CMP_OP_GT, CMP_OP_LE,
-    CMP_OP_LT, CTX_OFF_CALL_ICS, CTX_OFF_DEBUG_PTR, CTX_OFF_DEPTH_LEFT, CTX_OFF_EPOCH_PTR,
-    CTX_OFF_EXPECTED_EPOCH, CTX_OFF_HELPERS, CTX_OFF_LISPSYM_BASE, CTX_OFF_OSR_EXIT_DEPTH,
-    CTX_OFF_OSR_EXIT_KIND, CTX_OFF_OSR_EXIT_PC, CTX_OFF_QT_VAL, CTX_OFF_QUIT_COUNTER,
-    CTX_OFF_QUNBOUND_VAL, CTX_OFF_SELF_ENTRY, CTX_OFF_SELF_SYM, CTX_OFF_SP_SLOTS,
-    CTX_OFF_UNWIND_PENDING, CTX_OFF_VECTORP, H_AREF, H_ARITH_BIN, H_ARITH_UN, H_ASET,
-    H_BUFFER_OP0, H_BUFFER_OP1, H_CALL_IC_FULL, H_CALL_IC_MISS, H_CALL_N, H_CALL_SELF,
-    H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N, H_CONS, H_EQ_SLOW, H_EQUAL, H_FSET_FN,
-    H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N, H_MEMQ, H_NTH, H_SAFEPOINT, H_SET_FN, H_SUBSTRING,
-    H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND, H_VARBIND, H_VARREF, H_VARSET, IC_KIND_DYN_LEAF,
-    IC_KIND_EMPTY, IC_OFF_DYN_ARG_SYM, IC_OFF_EXPECTED_CALLEE, IC_OFF_EXPECTED_EPOCH, IC_OFF_KIND,
-    IC_OFF_LEAF_ENTRY, IC_OFF_LEAF_IMM, IC_OFF_LEAF_SHAPE, IC_SIZE, OSR_EXIT_CONTINUE,
-    OSR_EXIT_RETURN, SYM_OFF_BITS, SYM_OFF_VAL, SYM_REDIRECT_AND_TRAP_MASK_I64,
-    SYM_REDIRECT_MASK_I64, SYM_TAG_MASK, TINY_LEAF_ADD_CONST, TINY_LEAF_IDENTITY,
-    TINY_LEAF_MUL_CONST, TINY_LEAF_NONE, UNARY_OP_ADD1, UNARY_OP_NEGATE, UNARY_OP_SUB1,
+    CMP_OP_LT, CONS_OFF_CAR, CONS_OFF_CDR, CTX_OFF_CALL_ICS, CTX_OFF_DEBUG_PTR,
+    CTX_OFF_DEPTH_LEFT, CTX_OFF_EPOCH_PTR, CTX_OFF_EXPECTED_EPOCH, CTX_OFF_HELPERS,
+    CTX_OFF_LISPSYM_BASE, CTX_OFF_OSR_EXIT_DEPTH, CTX_OFF_OSR_EXIT_KIND, CTX_OFF_OSR_EXIT_PC,
+    CTX_OFF_QT_VAL, CTX_OFF_QUIT_COUNTER, CTX_OFF_QUNBOUND_VAL, CTX_OFF_SELF_ENTRY,
+    CTX_OFF_SELF_SYM, CTX_OFF_SP_SLOTS, CTX_OFF_UNWIND_PENDING, CTX_OFF_VECTORP, H_AREF,
+    H_ARITH_BIN, H_ARITH_UN, H_ASET, H_BUFFER_OP0, H_BUFFER_OP1, H_CALL_IC_FULL, H_CALL_IC_MISS,
+    H_CALL_N, H_CALL_SELF, H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N, H_CONS, H_EQ_SLOW,
+    H_EQUAL, H_FSET_FN, H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N, H_MEMQ, H_NTH, H_SAFEPOINT,
+    H_SET_FN, H_SUBSTRING, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND, H_VARBIND, H_VARREF,
+    H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
+    IC_OFF_EXPECTED_CALLEE, IC_OFF_EXPECTED_EPOCH, IC_OFF_KIND, IC_OFF_LEAF_ENTRY,
+    IC_OFF_LEAF_PARAM, IC_OFF_LEAF_SHAPE, IC_OFF_TARGET_CLOSURE, IC_OFF_TARGET_VECTORP, IC_SIZE,
+    OSR_EXIT_CONTINUE, OSR_EXIT_RETURN, SYM_OFF_BITS, SYM_OFF_VAL, SYM_REDIRECT_AND_TRAP_MASK_I64,
+    SYM_REDIRECT_MASK_I64, SYM_TAG_MASK, TINY_LEAF_ADD_CONST_SLOT, TINY_LEAF_ADD_IMM,
+    TINY_LEAF_IDENTITY, TINY_LEAF_MUL_CONST_SLOT, TINY_LEAF_NONE, TINY_LEAF_SUB_CONST_SLOT,
+    UNARY_OP_ADD1, UNARY_OP_NEGATE, UNARY_OP_SUB1, VEC_OFF_CONTENTS,
 };
 
 const FIXNUM_MASK: i64 = 3;
@@ -537,7 +539,7 @@ pub struct CompiledArtifact {
     pub code: Vec<u8>,
     pub leaf_code: Option<Vec<u8>>,
     pub leaf_shape: u8,
-    pub leaf_imm: i64,
+    pub leaf_param: i64,
     pub call_site_count: usize,
 }
 
@@ -552,155 +554,166 @@ const LEAF_FIXNUM_MIN: i64 = -1 - LEAF_FIXNUM_MAX;
 
 #[derive(Clone, Copy)]
 enum TinySymVal {
-    AddArg(i64),
-    MulArg(i64),
-    ConstFix(i64),
+    Arg,
+    AddImm(i64),
+    AddSlot(usize),
+    SubSlot(usize),
+    MulSlot(usize),
+    ConstSlot(usize),
 }
 
-/// Recognize ultra-compact 1-arg pure functions (`id`, `(+ x k)`, `(1+ x)`, `(- x k)`, `(* x k)`)
-/// for direct zero-call inline expansion at monomorphic `BcOp::Call` IC sites.
+/// Recognize ultra-compact 1-arg pure functions (`id`, `(1+ x)`, `(1- x)`, `(+ x slot)`, `(- x slot)`,
+/// `(* x slot)`) for direct zero-call inline expansion at monomorphic `BcOp::Call` IC sites.
+/// Constants are always addressed by live slot index so in-place `(aset (aref f 2) ...)` updates apply.
 fn classify_tiny_leaf(
     verified: &VerifiedBytecode,
     constants_raw: &[u64],
     nargs: usize,
     dyn_arg_sym: Option<u64>,
-) -> (u8, i64) {
+) -> (u8, i64, Option<usize>) {
     if nargs != 1 || verified.insns.len() > 8 {
-        return (TINY_LEAF_NONE, 0);
+        return (TINY_LEAF_NONE, 0, None);
     }
+    let mut dyn_sym_cidx: Option<usize> = None;
     let mut stk: Vec<TinySymVal> = if dyn_arg_sym.is_some() {
         Vec::new()
     } else {
-        vec![TinySymVal::AddArg(0)]
+        vec![TinySymVal::Arg]
     };
     for insn in &verified.insns {
         match insn.op {
             BcOp::Dup => {
                 let Some(&top) = stk.last() else {
-                    return (TINY_LEAF_NONE, 0);
+                    return (TINY_LEAF_NONE, 0, None);
                 };
                 stk.push(top);
             }
             BcOp::StackRef(off) => {
                 if off >= stk.len() {
-                    return (TINY_LEAF_NONE, 0);
+                    return (TINY_LEAF_NONE, 0, None);
                 }
                 let v = stk[stk.len() - 1 - off];
                 stk.push(v);
             }
             BcOp::VarRef(cidx) => {
                 let Some(sym) = dyn_arg_sym else {
-                    return (TINY_LEAF_NONE, 0);
+                    return (TINY_LEAF_NONE, 0, None);
                 };
                 if constants_raw.get(cidx).copied() != Some(sym) {
-                    return (TINY_LEAF_NONE, 0);
+                    return (TINY_LEAF_NONE, 0, None);
                 }
-                stk.push(TinySymVal::AddArg(0));
+                if let Some(prev) = dyn_sym_cidx {
+                    if prev != cidx {
+                        return (TINY_LEAF_NONE, 0, None);
+                    }
+                } else {
+                    dyn_sym_cidx = Some(cidx);
+                }
+                stk.push(TinySymVal::Arg);
             }
             BcOp::Constant(cidx) => {
-                let Some(&raw) = constants_raw.get(cidx) else {
-                    return (TINY_LEAF_NONE, 0);
-                };
-                let s = raw as i64;
-                if (s & FIXNUM_MASK) != FIXNUM_TAG {
-                    return (TINY_LEAF_NONE, 0);
+                if cidx >= constants_raw.len() {
+                    return (TINY_LEAF_NONE, 0, None);
                 }
-                stk.push(TinySymVal::ConstFix(s >> 2));
+                stk.push(TinySymVal::ConstSlot(cidx));
             }
-            BcOp::Add1 => {
-                let Some(TinySymVal::AddArg(k)) = stk.pop() else {
-                    return (TINY_LEAF_NONE, 0);
-                };
-                let Some(next) = k.checked_add(1) else {
-                    return (TINY_LEAF_NONE, 0);
-                };
-                stk.push(TinySymVal::AddArg(next));
-            }
-            BcOp::Sub1 => {
-                let Some(TinySymVal::AddArg(k)) = stk.pop() else {
-                    return (TINY_LEAF_NONE, 0);
-                };
-                let Some(next) = k.checked_sub(1) else {
-                    return (TINY_LEAF_NONE, 0);
-                };
-                stk.push(TinySymVal::AddArg(next));
-            }
+            BcOp::Add1 => match stk.pop() {
+                Some(TinySymVal::Arg) => stk.push(TinySymVal::AddImm(1)),
+                Some(TinySymVal::AddImm(k)) => {
+                    let Some(next) = k.checked_add(1) else {
+                        return (TINY_LEAF_NONE, 0, None);
+                    };
+                    stk.push(TinySymVal::AddImm(next));
+                }
+                _ => return (TINY_LEAF_NONE, 0, None),
+            },
+            BcOp::Sub1 => match stk.pop() {
+                Some(TinySymVal::Arg) => stk.push(TinySymVal::AddImm(-1)),
+                Some(TinySymVal::AddImm(k)) => {
+                    let Some(next) = k.checked_sub(1) else {
+                        return (TINY_LEAF_NONE, 0, None);
+                    };
+                    stk.push(TinySymVal::AddImm(next));
+                }
+                _ => return (TINY_LEAF_NONE, 0, None),
+            },
             BcOp::Plus => {
                 if stk.len() < 2 {
-                    return (TINY_LEAF_NONE, 0);
+                    return (TINY_LEAF_NONE, 0, None);
                 }
                 let b = stk.pop().unwrap();
                 let a = stk.pop().unwrap();
                 match (a, b) {
-                    (TinySymVal::AddArg(k1), TinySymVal::ConstFix(k2))
-                    | (TinySymVal::ConstFix(k2), TinySymVal::AddArg(k1)) => {
-                        let Some(sum) = k1.checked_add(k2) else {
-                            return (TINY_LEAF_NONE, 0);
-                        };
-                        stk.push(TinySymVal::AddArg(sum));
+                    (TinySymVal::Arg, TinySymVal::ConstSlot(cidx))
+                    | (TinySymVal::ConstSlot(cidx), TinySymVal::Arg) => {
+                        stk.push(TinySymVal::AddSlot(cidx));
                     }
-                    _ => return (TINY_LEAF_NONE, 0),
+                    _ => return (TINY_LEAF_NONE, 0, None),
                 }
             }
             BcOp::Diff => {
                 if stk.len() < 2 {
-                    return (TINY_LEAF_NONE, 0);
+                    return (TINY_LEAF_NONE, 0, None);
                 }
                 let b = stk.pop().unwrap();
                 let a = stk.pop().unwrap();
                 match (a, b) {
-                    (TinySymVal::AddArg(k1), TinySymVal::ConstFix(k2)) => {
-                        let Some(diff) = k1.checked_sub(k2) else {
-                            return (TINY_LEAF_NONE, 0);
-                        };
-                        stk.push(TinySymVal::AddArg(diff));
+                    (TinySymVal::Arg, TinySymVal::ConstSlot(cidx)) => {
+                        stk.push(TinySymVal::SubSlot(cidx));
                     }
-                    _ => return (TINY_LEAF_NONE, 0),
+                    _ => return (TINY_LEAF_NONE, 0, None),
                 }
             }
             BcOp::Mult => {
                 if stk.len() < 2 {
-                    return (TINY_LEAF_NONE, 0);
+                    return (TINY_LEAF_NONE, 0, None);
                 }
                 let b = stk.pop().unwrap();
                 let a = stk.pop().unwrap();
                 match (a, b) {
-                    (TinySymVal::AddArg(0), TinySymVal::ConstFix(k))
-                    | (TinySymVal::ConstFix(k), TinySymVal::AddArg(0)) => {
-                        stk.push(TinySymVal::MulArg(k));
+                    (TinySymVal::Arg, TinySymVal::ConstSlot(cidx))
+                    | (TinySymVal::ConstSlot(cidx), TinySymVal::Arg) => {
+                        stk.push(TinySymVal::MulSlot(cidx));
                     }
-                    _ => return (TINY_LEAF_NONE, 0),
+                    _ => return (TINY_LEAF_NONE, 0, None),
                 }
             }
             BcOp::Return => {
                 return match stk.pop() {
-                    Some(TinySymVal::AddArg(0)) | Some(TinySymVal::MulArg(1)) => {
-                        (TINY_LEAF_IDENTITY, 0)
+                    Some(TinySymVal::Arg) | Some(TinySymVal::AddImm(0)) => {
+                        (TINY_LEAF_IDENTITY, 0, dyn_sym_cidx)
                     }
-                    Some(TinySymVal::AddArg(k))
+                    Some(TinySymVal::AddImm(k))
                         if (LEAF_FIXNUM_MIN..=LEAF_FIXNUM_MAX).contains(&k) =>
                     {
-                        (TINY_LEAF_ADD_CONST, (k as u64).wrapping_shl(2) as i64)
+                        (
+                            TINY_LEAF_ADD_IMM,
+                            (k as u64).wrapping_shl(2) as i64,
+                            dyn_sym_cidx,
+                        )
                     }
-                    Some(TinySymVal::MulArg(k))
-                        if (LEAF_FIXNUM_MIN..=LEAF_FIXNUM_MAX).contains(&k) =>
-                    {
-                        (TINY_LEAF_MUL_CONST, k)
+                    Some(TinySymVal::AddSlot(cidx)) => {
+                        (TINY_LEAF_ADD_CONST_SLOT, cidx as i64, dyn_sym_cidx)
                     }
-                    _ => (TINY_LEAF_NONE, 0),
+                    Some(TinySymVal::SubSlot(cidx)) => {
+                        (TINY_LEAF_SUB_CONST_SLOT, cidx as i64, dyn_sym_cidx)
+                    }
+                    Some(TinySymVal::MulSlot(cidx)) => {
+                        (TINY_LEAF_MUL_CONST_SLOT, cidx as i64, dyn_sym_cidx)
+                    }
+                    _ => (TINY_LEAF_NONE, 0, None),
                 };
             }
-            _ => return (TINY_LEAF_NONE, 0),
+            _ => return (TINY_LEAF_NONE, 0, None),
         }
     }
-    (TINY_LEAF_NONE, 0)
+    (TINY_LEAF_NONE, 0, None)
 }
 
 fn is_leaf_pure(
     verified: &VerifiedBytecode,
     constants_raw: &[u64],
     nargs: usize,
-    qt_raw: u64,
     dyn_arg_sym: Option<u64>,
 ) -> bool {
     if nargs > 4 || verified.insns.len() > 64 {
@@ -736,11 +749,7 @@ fn is_leaf_pure(
             | BcOp::Eq
             | BcOp::Return => {}
             BcOp::Constant(cidx) => {
-                let Some(&raw) = constants_raw.get(cidx) else {
-                    return false;
-                };
-                let is_fix = (raw as i64 & FIXNUM_MASK) == FIXNUM_TAG;
-                if raw != 0 && raw != qt_raw && !is_fix {
+                if cidx >= constants_raw.len() {
                     return false;
                 }
             }
@@ -794,20 +803,21 @@ pub fn compile_leaf_fast_entry(
     constants_raw: &[u64],
     nargs: usize,
     max_stack: usize,
-    qt_raw: u64,
+    _qt_raw: u64,
     dyn_arg_sym: Option<u64>,
-) -> Result<Option<(Vec<u8>, u8, i64)>, String> {
+) -> Result<Option<(Vec<u8>, u8, i64, Option<usize>)>, String> {
     let entry_depth = if dyn_arg_sym.is_some() { 0 } else { nargs };
     let verified = decode_and_verify(code, const_vec_len, 0, entry_depth, max_stack, false)?;
-    if !is_leaf_pure(&verified, constants_raw, nargs, qt_raw, dyn_arg_sym) {
+    if !is_leaf_pure(&verified, constants_raw, nargs, dyn_arg_sym) {
         return Ok(None);
     }
-    let (leaf_shape, leaf_imm) = classify_tiny_leaf(&verified, constants_raw, nargs, dyn_arg_sym);
+    let (leaf_shape, leaf_param, dyn_sym_cidx) =
+        classify_tiny_leaf(&verified, constants_raw, nargs, dyn_arg_sym);
 
     let (isa, call_conv) = build_host_isa()?;
     let mut sig = ir::Signature::new(call_conv);
-    for _ in 0..6 {
-        sig.params.push(AbiParam::new(types::I64)); // a0, a1, a2, a3, fallback_out, qt_val
+    for _ in 0..7 {
+        sig.params.push(AbiParam::new(types::I64)); // a0, a1, a2, a3, fallback_out, qt_val, vectorp
     }
     sig.returns.push(AbiParam::new(types::I64));
 
@@ -823,6 +833,7 @@ pub fn compile_leaf_fast_entry(
     let params: Vec<Value> = builder.block_params(entry_block).to_vec();
     let fb_ptr_val = params[4];
     let qt_val = params[5];
+    let vectorp_val = params[6];
     let nil_val = builder.ins().iconst(types::I64, 0);
 
     let slot_count = verified.max_depth.max(nargs).max(1);
@@ -911,15 +922,27 @@ pub fn compile_leaf_fast_entry(
                 }
             }
             BcOp::Constant(cidx) => {
-                let raw = constants_raw[cidx];
-                let v = if raw == qt_raw {
-                    qt_val
-                } else {
-                    builder.ins().iconst(types::I64, raw as i64)
-                };
+                let v = builder.ins().load(
+                    types::I64,
+                    MemFlags::trusted(),
+                    vectorp_val,
+                    (cidx * 8) as i32,
+                );
                 push(&mut depth, &mut builder, v);
             }
-            BcOp::VarRef(_) => {
+            BcOp::VarRef(cidx) => {
+                if let Some(exp_sym) = dyn_arg_sym {
+                    let cur_sym = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        vectorp_val,
+                        (cidx * 8) as i32,
+                    );
+                    let sym_ok = builder.ins().icmp_imm(IntCC::Equal, cur_sym, exp_sym as i64);
+                    let ok_blk = builder.create_block();
+                    builder.ins().brif(sym_ok, ok_blk, &[], deopt_block, &[]);
+                    builder.switch_to_block(ok_blk);
+                }
                 push(&mut depth, &mut builder, params[0]);
             }
             BcOp::Add1 | BcOp::Sub1 | BcOp::Negate => {
@@ -1127,7 +1150,8 @@ pub fn compile_leaf_fast_entry(
     Ok(Some((
         compiled.code_buffer().to_vec(),
         leaf_shape,
-        leaf_imm,
+        leaf_param,
+        dyn_sym_cidx,
     )))
 }
 
@@ -1196,6 +1220,7 @@ fn compile_body(
     let sig_leaf = builder.import_signature(make_sig(
         call_conv,
         &[
+            types::I64,
             types::I64,
             types::I64,
             types::I64,
@@ -1725,9 +1750,78 @@ fn compile_body(
                         .ins()
                         .band_imm(d_bits64, SYM_REDIRECT_AND_TRAP_MASK_I64);
                     let d_ok = builder.ins().icmp_imm(IntCC::Equal, d_mask, 0);
+                    let dyn_arglist_blk = builder.create_block();
+                    let dyn_arglist_cons_blk = builder.create_block();
+                    let dyn_sym_slot_blk = builder.create_block();
+                    let dyn_sym_slot_load_blk = builder.create_block();
                     builder
                         .ins()
-                        .brif(d_ok, check_tiny_blk, &[], miss_blk, &[]);
+                        .brif(d_ok, dyn_arglist_blk, &[], miss_blk, &[]);
+
+                    // Re-verify live `(aref target_closure 0)` is `(dyn_arg_sym)` in case user mutated arglist.
+                    builder.switch_to_block(dyn_arglist_blk);
+                    let tc = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        ic_ptr,
+                        IC_OFF_TARGET_CLOSURE,
+                    );
+                    let tc_ptr = builder.ins().iadd_imm(tc, -VECTORLIKE_TAG);
+                    let arglist = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        tc_ptr,
+                        VEC_OFF_CONTENTS,
+                    );
+                    let al_tag = builder.ins().band_imm(arglist, TAG_MASK);
+                    let al_is_cons = builder.ins().icmp_imm(IntCC::Equal, al_tag, CONS_TAG);
+                    builder
+                        .ins()
+                        .brif(al_is_cons, dyn_arglist_cons_blk, &[], miss_blk, &[]);
+
+                    builder.switch_to_block(dyn_arglist_cons_blk);
+                    let cons_ptr = builder.ins().iadd_imm(arglist, -CONS_TAG);
+                    let al_car = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        cons_ptr,
+                        CONS_OFF_CAR,
+                    );
+                    let al_cdr = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        cons_ptr,
+                        CONS_OFF_CDR,
+                    );
+                    let car_ok = builder.ins().icmp(IntCC::Equal, al_car, dyn_sym);
+                    let cdr_ok = builder.ins().icmp_imm(IntCC::Equal, al_cdr, 0);
+                    let pair_ok = builder.ins().band(car_ok, cdr_ok);
+                    builder
+                        .ins()
+                        .brif(pair_ok, dyn_sym_slot_blk, &[], miss_blk, &[]);
+
+                    // Re-verify constant slot holding `VarRef`'s symbol matches `dyn_sym` if mutated in-place.
+                    builder.switch_to_block(dyn_sym_slot_blk);
+                    let sym_slot_ptr = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        ic_ptr,
+                        IC_OFF_DYN_SYM_SLOT_PTR,
+                    );
+                    let has_sym_slot = builder.ins().icmp_imm(IntCC::NotEqual, sym_slot_ptr, 0);
+                    builder
+                        .ins()
+                        .brif(has_sym_slot, dyn_sym_slot_load_blk, &[], check_tiny_blk, &[]);
+
+                    builder.switch_to_block(dyn_sym_slot_load_blk);
+                    let slot_sym =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlags::trusted(), sym_slot_ptr, 0);
+                    let slot_sym_ok = builder.ins().icmp(IntCC::Equal, slot_sym, dyn_sym);
+                    builder
+                        .ins()
+                        .brif(slot_sym_ok, check_tiny_blk, &[], miss_blk, &[]);
 
                     builder.switch_to_block(check_tiny_blk);
                     if call_nargs == 1 {
@@ -1738,37 +1832,42 @@ fn compile_body(
                             ic_ptr,
                             IC_OFF_LEAF_SHAPE,
                         );
-                        let is_add = builder.ins().icmp_imm(
+                        let is_add_slot = builder.ins().icmp_imm(
                             IntCC::Equal,
                             shape,
-                            TINY_LEAF_ADD_CONST as i64,
+                            TINY_LEAF_ADD_CONST_SLOT as i64,
                         );
-                        let tiny_add_blk = builder.create_block();
-                        let not_add_blk = builder.create_block();
+                        let tiny_add_slot_blk = builder.create_block();
+                        let not_add_slot_blk = builder.create_block();
                         builder
                             .ins()
-                            .brif(is_add, tiny_add_blk, &[], not_add_blk, &[]);
+                            .brif(is_add_slot, tiny_add_slot_blk, &[], not_add_slot_blk, &[]);
 
-                        builder.switch_to_block(tiny_add_blk);
-                        let tag = builder.ins().band_imm(a0, FIXNUM_MASK);
-                        let is_fix = builder.ins().icmp_imm(IntCC::Equal, tag, FIXNUM_TAG);
-                        let tiny_add_do_blk = builder.create_block();
-                        builder
-                            .ins()
-                            .brif(is_fix, tiny_add_do_blk, &[], leaf_deopt_blk, &[]);
-                        builder.switch_to_block(tiny_add_do_blk);
-                        let imm = builder.ins().load(
+                        builder.switch_to_block(tiny_add_slot_blk);
+                        let add_ptr = builder.ins().load(
                             types::I64,
                             MemFlags::trusted(),
                             ic_ptr,
-                            IC_OFF_LEAF_IMM,
+                            IC_OFF_LEAF_PARAM,
                         );
-                        let (sum, ovf) = builder.ins().sadd_overflow(a0, imm);
+                        let c_add = builder.ins().load(types::I64, MemFlags::trusted(), add_ptr, 0);
+                        let a0_x = builder.ins().bxor_imm(a0, FIXNUM_TAG);
+                        let ca_x = builder.ins().bxor_imm(c_add, FIXNUM_TAG);
+                        let comb_a = builder.ins().bor(a0_x, ca_x);
+                        let bad_a = builder.ins().band_imm(comb_a, FIXNUM_MASK);
+                        let both_fix_a = builder.ins().icmp_imm(IntCC::Equal, bad_a, 0);
+                        let tiny_add_do_blk = builder.create_block();
                         builder
                             .ins()
-                            .brif(ovf, leaf_deopt_blk, &[], merge_blk, &[sum.into()]);
+                            .brif(both_fix_a, tiny_add_do_blk, &[], leaf_deopt_blk, &[]);
+                        builder.switch_to_block(tiny_add_do_blk);
+                        let c_add_shift = builder.ins().iadd_imm(c_add, -FIXNUM_TAG);
+                        let (sum_slot, ovf_slot) = builder.ins().sadd_overflow(a0, c_add_shift);
+                        builder
+                            .ins()
+                            .brif(ovf_slot, leaf_deopt_blk, &[], merge_blk, &[sum_slot.into()]);
 
-                        builder.switch_to_block(not_add_blk);
+                        builder.switch_to_block(not_add_slot_blk);
                         let is_id = builder.ins().icmp_imm(
                             IntCC::Equal,
                             shape,
@@ -1780,32 +1879,38 @@ fn compile_body(
                             .brif(is_id, merge_blk, &[a0.into()], not_id_blk, &[]);
 
                         builder.switch_to_block(not_id_blk);
-                        let is_mul = builder.ins().icmp_imm(
+                        let is_mul_slot = builder.ins().icmp_imm(
                             IntCC::Equal,
                             shape,
-                            TINY_LEAF_MUL_CONST as i64,
+                            TINY_LEAF_MUL_CONST_SLOT as i64,
                         );
                         let tiny_mul_blk = builder.create_block();
+                        let not_mul_slot_blk = builder.create_block();
                         builder
                             .ins()
-                            .brif(is_mul, tiny_mul_blk, &[], check_leaf_blk, &[]);
+                            .brif(is_mul_slot, tiny_mul_blk, &[], not_mul_slot_blk, &[]);
 
                         builder.switch_to_block(tiny_mul_blk);
-                        let mtag = builder.ins().band_imm(a0, FIXNUM_MASK);
-                        let mfix = builder.ins().icmp_imm(IntCC::Equal, mtag, FIXNUM_TAG);
-                        let tiny_mul_do_blk = builder.create_block();
-                        builder
-                            .ins()
-                            .brif(mfix, tiny_mul_do_blk, &[], leaf_deopt_blk, &[]);
-                        builder.switch_to_block(tiny_mul_do_blk);
-                        let r0 = builder.ins().sshr_imm(a0, 2);
-                        let k = builder.ins().load(
+                        let mul_ptr = builder.ins().load(
                             types::I64,
                             MemFlags::trusted(),
                             ic_ptr,
-                            IC_OFF_LEAF_IMM,
+                            IC_OFF_LEAF_PARAM,
                         );
-                        let (prod, movf) = builder.ins().smul_overflow(r0, k);
+                        let c_mul = builder.ins().load(types::I64, MemFlags::trusted(), mul_ptr, 0);
+                        let m_a0_x = builder.ins().bxor_imm(a0, FIXNUM_TAG);
+                        let m_cm_x = builder.ins().bxor_imm(c_mul, FIXNUM_TAG);
+                        let m_comb = builder.ins().bor(m_a0_x, m_cm_x);
+                        let m_bad = builder.ins().band_imm(m_comb, FIXNUM_MASK);
+                        let m_both_fix = builder.ins().icmp_imm(IntCC::Equal, m_bad, 0);
+                        let tiny_mul_do_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(m_both_fix, tiny_mul_do_blk, &[], leaf_deopt_blk, &[]);
+                        builder.switch_to_block(tiny_mul_do_blk);
+                        let r0 = builder.ins().sshr_imm(a0, 2);
+                        let rk = builder.ins().sshr_imm(c_mul, 2);
+                        let (prod, movf) = builder.ins().smul_overflow(r0, rk);
                         let mul_fit_blk = builder.create_block();
                         builder
                             .ins()
@@ -1821,6 +1926,72 @@ fn compile_body(
                         builder.switch_to_block(mul_ok_blk);
                         let mtagged = builder.ins().bor_imm(msh, FIXNUM_TAG);
                         builder.ins().jump(merge_blk, &[mtagged.into()]);
+
+                        builder.switch_to_block(not_mul_slot_blk);
+                        let is_sub_slot = builder.ins().icmp_imm(
+                            IntCC::Equal,
+                            shape,
+                            TINY_LEAF_SUB_CONST_SLOT as i64,
+                        );
+                        let tiny_sub_slot_blk = builder.create_block();
+                        let not_sub_slot_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(is_sub_slot, tiny_sub_slot_blk, &[], not_sub_slot_blk, &[]);
+
+                        builder.switch_to_block(tiny_sub_slot_blk);
+                        let sub_ptr = builder.ins().load(
+                            types::I64,
+                            MemFlags::trusted(),
+                            ic_ptr,
+                            IC_OFF_LEAF_PARAM,
+                        );
+                        let c_sub = builder.ins().load(types::I64, MemFlags::trusted(), sub_ptr, 0);
+                        let s_a0_x = builder.ins().bxor_imm(a0, FIXNUM_TAG);
+                        let s_cs_x = builder.ins().bxor_imm(c_sub, FIXNUM_TAG);
+                        let s_comb = builder.ins().bor(s_a0_x, s_cs_x);
+                        let s_bad = builder.ins().band_imm(s_comb, FIXNUM_MASK);
+                        let s_both_fix = builder.ins().icmp_imm(IntCC::Equal, s_bad, 0);
+                        let tiny_sub_do_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(s_both_fix, tiny_sub_do_blk, &[], leaf_deopt_blk, &[]);
+                        builder.switch_to_block(tiny_sub_do_blk);
+                        let c_sub_shift = builder.ins().iadd_imm(c_sub, -FIXNUM_TAG);
+                        let (diff_slot, ovf_sub) = builder.ins().ssub_overflow(a0, c_sub_shift);
+                        builder
+                            .ins()
+                            .brif(ovf_sub, leaf_deopt_blk, &[], merge_blk, &[diff_slot.into()]);
+
+                        builder.switch_to_block(not_sub_slot_blk);
+                        let is_add_imm = builder.ins().icmp_imm(
+                            IntCC::Equal,
+                            shape,
+                            TINY_LEAF_ADD_IMM as i64,
+                        );
+                        let tiny_add_imm_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(is_add_imm, tiny_add_imm_blk, &[], check_leaf_blk, &[]);
+
+                        builder.switch_to_block(tiny_add_imm_blk);
+                        let imm_tag = builder.ins().band_imm(a0, FIXNUM_MASK);
+                        let imm_fix = builder.ins().icmp_imm(IntCC::Equal, imm_tag, FIXNUM_TAG);
+                        let tiny_add_imm_do_blk = builder.create_block();
+                        builder
+                            .ins()
+                            .brif(imm_fix, tiny_add_imm_do_blk, &[], leaf_deopt_blk, &[]);
+                        builder.switch_to_block(tiny_add_imm_do_blk);
+                        let imm_v = builder.ins().load(
+                            types::I64,
+                            MemFlags::trusted(),
+                            ic_ptr,
+                            IC_OFF_LEAF_PARAM,
+                        );
+                        let (sum_imm, ovf_imm) = builder.ins().sadd_overflow(a0, imm_v);
+                        builder
+                            .ins()
+                            .brif(ovf_imm, leaf_deopt_blk, &[], merge_blk, &[sum_imm.into()]);
                     } else {
                         builder.ins().jump(check_leaf_blk, &[]);
                     }
@@ -1841,6 +2012,12 @@ fn compile_body(
                     let zero8 = builder.ins().iconst(types::I8, 0);
                     builder.ins().stack_store(zero8, leaf_fb_slot, 0);
                     let fb_addr = builder.ins().stack_addr(types::I64, leaf_fb_slot, 0);
+                    let target_vp = builder.ins().load(
+                        types::I64,
+                        MemFlags::trusted(),
+                        ic_ptr,
+                        IC_OFF_TARGET_VECTORP,
+                    );
                     let c_leaf = builder.ins().call_indirect(
                         sig_leaf,
                         leaf_ptr,
@@ -1851,6 +2028,7 @@ fn compile_body(
                             arg_vals[3],
                             fb_addr,
                             qt_val,
+                            target_vp,
                         ],
                     );
                     let l_res = builder.inst_results(c_leaf)[0];
@@ -2579,7 +2757,7 @@ pub fn compile_bytecode(
     let verified = decode_and_verify(code, const_vec_len, 0, nargs, max_stack, false)?;
     let (full_code, call_site_count) =
         compile_body(&verified, nargs, self_sym_raw, allow_call_ic, false)?;
-    let (leaf_code, leaf_shape, leaf_imm) = if allow_call_ic && nargs <= 4 {
+    let (leaf_code, leaf_shape, leaf_param) = if allow_call_ic && nargs <= 4 {
         match compile_leaf_fast_entry(
             code,
             const_vec_len,
@@ -2589,7 +2767,7 @@ pub fn compile_bytecode(
             qt_raw,
             None,
         )? {
-            Some((lc, shape, imm)) => (Some(lc), shape, imm),
+            Some((lc, shape, param, _)) => (Some(lc), shape, param),
             None => (None, TINY_LEAF_NONE, 0),
         }
     } else {
@@ -2599,7 +2777,7 @@ pub fn compile_bytecode(
         code: full_code,
         leaf_code,
         leaf_shape,
-        leaf_imm,
+        leaf_param,
         call_site_count,
     })
 }
@@ -2785,16 +2963,37 @@ mod tests {
     #[test]
     fn phase3_tiny_leaf_and_dyn_leaf_classification() {
         let sym = 0x100u64;
-        // Lexical: Dup; Constant(0)=3; Plus; Return -> ADD_CONST(3 << 2 = 12).
+        // Lexical: Dup; Constant(0); Plus; Return -> ADD_CONST_SLOT(slot 0), without baking const value.
         let lex_add = [0o211, 0o300, 0o134, 0o207];
         let consts = [((3i64) << 2 | FIXNUM_TAG) as u64, sym];
         let art = compile_bytecode(&lex_add, consts.len(), &consts, 1, 3, None, 0x30, true)
             .expect("lexical leaf compile failed");
-        assert_eq!(art.leaf_shape, super::super::runtime::TINY_LEAF_ADD_CONST);
-        assert_eq!(art.leaf_imm, 3 << 2);
+        assert_eq!(art.leaf_shape, super::super::runtime::TINY_LEAF_ADD_CONST_SLOT);
+        assert_eq!(art.leaf_param, 0);
         assert!(art.leaf_code.is_some());
 
-        // Dynamic 1-arg: VarRef(1)=sym; Constant(0)=3; Plus; Return -> entry_depth = 0.
+        // Same-length Diff: Dup; Constant(0); Diff; Return -> SUB_CONST_SLOT(slot 0).
+        let lex_sub = [0o211, 0o300, 0o132, 0o207];
+        let sub_art = compile_bytecode(&lex_sub, consts.len(), &consts, 1, 3, None, 0x30, true)
+            .expect("lexical sub leaf compile failed");
+        assert_eq!(
+            sub_art.leaf_shape,
+            super::super::runtime::TINY_LEAF_SUB_CONST_SLOT
+        );
+        assert_eq!(sub_art.leaf_param, 0);
+
+        // Non-fixnum constant (e.g. mutated to float/vectorlike) still classifies by slot and compiles cleanly.
+        let non_fix_consts = [0x12345u64, sym];
+        let mut_art =
+            compile_bytecode(&lex_add, non_fix_consts.len(), &non_fix_consts, 1, 3, None, 0x30, true)
+                .expect("slot leaf with non-fixnum slot compile failed");
+        assert_eq!(
+            mut_art.leaf_shape,
+            super::super::runtime::TINY_LEAF_ADD_CONST_SLOT
+        );
+        assert_eq!(mut_art.leaf_param, 0);
+
+        // Dynamic 1-arg: VarRef(1)=sym; Constant(0); Plus; Return -> entry_depth = 0, dyn_sym_cidx = Some(1).
         let dyn_add = [0o011, 0o300, 0o134, 0o207];
         let dyn_leaf = compile_leaf_fast_entry(
             &dyn_add,
@@ -2807,8 +3006,9 @@ mod tests {
         )
         .expect("dyn leaf compile failed")
         .expect("dyn leaf should be classified");
-        assert_eq!(dyn_leaf.1, super::super::runtime::TINY_LEAF_ADD_CONST);
-        assert_eq!(dyn_leaf.2, 3 << 2);
+        assert_eq!(dyn_leaf.1, super::super::runtime::TINY_LEAF_ADD_CONST_SLOT);
+        assert_eq!(dyn_leaf.2, 0);
+        assert_eq!(dyn_leaf.3, Some(1));
         assert!(!dyn_leaf.0.is_empty());
     }
 

@@ -19,8 +19,8 @@ use crate::nonlocal::{
 pub type JitEntryFn = unsafe extern "C" fn(*mut JitCallCtx, *const u64, i64) -> u64;
 
 /// Zero-frame register-ABI signature for pure leaf functions (`nargs <= 4`):
-/// `(a0, a1, a2, a3, fallback_out: *mut u8, qt_val: u64) -> u64`.
-pub type FastLeafFn = unsafe extern "C" fn(u64, u64, u64, u64, *mut u8, u64) -> u64;
+/// `(a0, a1, a2, a3, fallback_out: *mut u8, qt_val: u64, vectorp: *const u64) -> u64`.
+pub type FastLeafFn = unsafe extern "C" fn(u64, u64, u64, u64, *mut u8, u64, *const u64) -> u64;
 
 /// On-stack replacement (OSR) loop entry signature sharing caller `bc_frame`:
 /// `(ctx: *mut JitCallCtx) -> u64`.
@@ -32,15 +32,20 @@ pub const IC_KIND_LEX_FULL: u8 = 2;
 pub const IC_KIND_DYN_LEAF: u8 = 3;
 
 pub const TINY_LEAF_NONE: u8 = 0;
-pub const TINY_LEAF_ADD_CONST: u8 = 1;
-pub const TINY_LEAF_MUL_CONST: u8 = 2;
-pub const TINY_LEAF_IDENTITY: u8 = 3;
+pub const TINY_LEAF_ADD_IMM: u8 = 1;
+pub const TINY_LEAF_ADD_CONST_SLOT: u8 = 2;
+pub const TINY_LEAF_SUB_CONST_SLOT: u8 = 3;
+pub const TINY_LEAF_MUL_CONST_SLOT: u8 = 4;
+pub const TINY_LEAF_IDENTITY: u8 = 5;
 
 pub const OSR_EXIT_RETURN: u32 = 0;
 pub const OSR_EXIT_CONTINUE: u32 = 1;
 
 pub const SYM_OFF_BITS: i32 = offset_of!(Lisp_Symbol_s, bits) as i32;
 pub const SYM_OFF_VAL: i32 = offset_of!(Lisp_Symbol_s, val) as i32;
+pub const VEC_OFF_CONTENTS: i32 = offset_of!(Lisp_Vector, contents) as i32;
+pub const CONS_OFF_CAR: i32 = offset_of!(Lisp_Cons_s, car) as i32;
+pub const CONS_OFF_CDR: i32 = offset_of!(Lisp_Cons_s, u) as i32;
 pub const SYM_TAG_MASK: i64 = 7;
 pub const SYM_REDIRECT_MASK_I64: i64 = SYMBOL_REDIRECT_MASK as i64;
 pub const SYM_REDIRECT_AND_TRAP_MASK_I64: i64 =
@@ -48,6 +53,7 @@ pub const SYM_REDIRECT_AND_TRAP_MASK_I64: i64 =
 
 const _: () = core::assert!(Lisp_Type::Lisp_Symbol as i64 == 0);
 const _: () = core::assert!(core::mem::size_of::<bool>() == 1);
+const _: () = core::assert!(offset_of!(Lisp_Cons, u) == 0);
 
 /// Per-call-site monomorphic inline cache slot (`JitCallSiteIc`) owned by compiled closure
 /// metadata inside `IsolateJitState`.
@@ -61,8 +67,9 @@ pub struct JitCallSiteIc {
     pub leaf_entry: usize,
     pub target_call_ics: *mut JitCallSiteIc,
     pub target_vectorp: *const u64,
+    pub dyn_sym_slot_ptr: *const u64,
     pub dyn_arg_sym: u64,
-    pub leaf_imm: i64,
+    pub leaf_param: i64,
     pub max_stack: u32,
     pub nargs: u16,
     pub kind: u8,
@@ -81,8 +88,9 @@ impl JitCallSiteIc {
         leaf_entry: 0,
         target_call_ics: core::ptr::null_mut(),
         target_vectorp: core::ptr::null(),
+        dyn_sym_slot_ptr: core::ptr::null(),
         dyn_arg_sym: 0,
-        leaf_imm: 0,
+        leaf_param: 0,
         max_stack: 0,
         nargs: 0,
         kind: IC_KIND_EMPTY,
@@ -93,9 +101,12 @@ impl JitCallSiteIc {
 pub const IC_SIZE: i32 = core::mem::size_of::<JitCallSiteIc>() as i32;
 pub const IC_OFF_EXPECTED_CALLEE: i32 = offset_of!(JitCallSiteIc, expected_callee) as i32;
 pub const IC_OFF_EXPECTED_EPOCH: i32 = offset_of!(JitCallSiteIc, expected_epoch) as i32;
+pub const IC_OFF_TARGET_CLOSURE: i32 = offset_of!(JitCallSiteIc, target_closure) as i32;
 pub const IC_OFF_LEAF_ENTRY: i32 = offset_of!(JitCallSiteIc, leaf_entry) as i32;
+pub const IC_OFF_TARGET_VECTORP: i32 = offset_of!(JitCallSiteIc, target_vectorp) as i32;
+pub const IC_OFF_DYN_SYM_SLOT_PTR: i32 = offset_of!(JitCallSiteIc, dyn_sym_slot_ptr) as i32;
 pub const IC_OFF_DYN_ARG_SYM: i32 = offset_of!(JitCallSiteIc, dyn_arg_sym) as i32;
-pub const IC_OFF_LEAF_IMM: i32 = offset_of!(JitCallSiteIc, leaf_imm) as i32;
+pub const IC_OFF_LEAF_PARAM: i32 = offset_of!(JitCallSiteIc, leaf_param) as i32;
 pub const IC_OFF_KIND: i32 = offset_of!(JitCallSiteIc, kind) as i32;
 pub const IC_OFF_LEAF_SHAPE: i32 = offset_of!(JitCallSiteIc, leaf_shape) as i32;
 
@@ -713,6 +724,16 @@ unsafe extern "C" fn helper_call_ic_miss(
                                 } else {
                                     IC_KIND_LEX_FULL
                                 };
+                                let ic_leaf_param = match meta.leaf_shape {
+                                    TINY_LEAF_ADD_CONST_SLOT
+                                    | TINY_LEAF_SUB_CONST_SLOT
+                                    | TINY_LEAF_MUL_CONST_SLOT => {
+                                        // SAFETY: `meta.vectorp` points into the live constants vector
+                                        // and `meta.leaf_param` is a verified slot index `< ASIZE(vector)`.
+                                        unsafe { meta.vectorp.add(meta.leaf_param as usize) as usize as i64 }
+                                    }
+                                    _ => meta.leaf_param,
+                                };
                                 let ic_ptr = (*ctx).call_ics.add(ic_idx as usize);
                                 *ic_ptr = JitCallSiteIc {
                                     expected_callee: callee as u64,
@@ -722,8 +743,9 @@ unsafe extern "C" fn helper_call_ic_miss(
                                     leaf_entry: meta.leaf_entry as usize,
                                     target_call_ics: meta.call_ics_ptr,
                                     target_vectorp: meta.vectorp,
+                                    dyn_sym_slot_ptr: core::ptr::null(),
                                     dyn_arg_sym: 0,
-                                    leaf_imm: meta.leaf_imm,
+                                    leaf_param: ic_leaf_param,
                                     max_stack: meta.max_stack as u32,
                                     nargs: nargs as u16,
                                     kind,
@@ -734,6 +756,7 @@ unsafe extern "C" fn helper_call_ic_miss(
                                         meta.leaf_entry as usize,
                                         args,
                                         nargs as ptrdiff_t,
+                                        meta.vectorp,
                                     ) {
                                         return v;
                                     }
@@ -746,16 +769,35 @@ unsafe extern "C" fn helper_call_ic_miss(
                         && STRINGP(AREF(target, CLOSURE_CODE as isize))
                     {
                         let arg_sym = XCAR(tmpl);
+                        let const_vec = AREF(target, CLOSURE_CONSTANTS as isize);
                         if BARE_SYMBOL_P(arg_sym)
+                            && VECTORP(const_vec)
                             && !BASE_EQ(arg_sym, Qand_rest())
                             && !BASE_EQ(arg_sym, Qand_optional())
                             && (((*XBARE_SYMBOL(arg_sym)).u.s.bits
                                 & (SYMBOL_REDIRECT_MASK | SYMBOL_TRAPPED_WRITE_MASK))
                                 == 0)
                         {
-                            if let Some((leaf_ptr, leaf_shape, leaf_imm)) =
+                            let vecp = fam_base(core::ptr::addr_of_mut!(
+                                (*XVECTOR(const_vec)).contents
+                            )) as *const u64;
+                            if let Some((leaf_ptr, leaf_shape, leaf_param, dyn_sym_cidx)) =
                                 crate::jit::lookup_or_compile_dyn_leaf_for_ic(target, arg_sym)
                             {
+                                let ic_leaf_param = match leaf_shape {
+                                    TINY_LEAF_ADD_CONST_SLOT
+                                    | TINY_LEAF_SUB_CONST_SLOT
+                                    | TINY_LEAF_MUL_CONST_SLOT => {
+                                        // SAFETY: `leaf_param` is a verified constant slot index `< ASIZE(const_vec)`.
+                                        unsafe { vecp.add(leaf_param as usize) as usize as i64 }
+                                    }
+                                    _ => leaf_param,
+                                };
+                                let dyn_sym_slot_ptr = dyn_sym_cidx.map_or(
+                                    core::ptr::null(),
+                                    // SAFETY: `dyn_sym_cidx` was verified `< ASIZE(const_vec)`.
+                                    |cidx| unsafe { vecp.add(cidx) },
+                                );
                                 let epoch_now = crate::jit::current_function_def_epoch();
                                 let ic_ptr = (*ctx).call_ics.add(ic_idx as usize);
                                 *ic_ptr = JitCallSiteIc {
@@ -765,15 +807,16 @@ unsafe extern "C" fn helper_call_ic_miss(
                                     full_entry: 0,
                                     leaf_entry: leaf_ptr as usize,
                                     target_call_ics: core::ptr::null_mut(),
-                                    target_vectorp: core::ptr::null(),
+                                    target_vectorp: vecp,
+                                    dyn_sym_slot_ptr,
                                     dyn_arg_sym: arg_sym as u64,
-                                    leaf_imm,
+                                    leaf_param: ic_leaf_param,
                                     max_stack: 0,
                                     nargs: 1,
                                     kind: IC_KIND_DYN_LEAF,
                                     leaf_shape,
                                 };
-                                if let Some(v) = invoke_leaf_entry(leaf_ptr as usize, args, 1) {
+                                if let Some(v) = invoke_leaf_entry(leaf_ptr as usize, args, 1, vecp) {
                                     return v;
                                 }
                             }
@@ -1076,11 +1119,13 @@ pub unsafe fn invoke_leaf_entry(
     leaf_entry: usize,
     args: *const Lisp_Object,
     nargs: ptrdiff_t,
+    vectorp: *const u64,
 ) -> Option<Lisp_Object> {
     if leaf_entry == 0 || !(0..=4).contains(&nargs) {
         return None;
     }
-    // SAFETY: Caller passes a valid `FastLeafFn` code pointer and `nargs <= 4` readable `Lisp_Object` slots.
+    // SAFETY: Caller passes a valid `FastLeafFn` code pointer, `nargs <= 4` readable
+    // `Lisp_Object` slots, and a valid live constants vector pointer `vectorp`.
     unsafe {
         let leaf: FastLeafFn = core::mem::transmute(leaf_entry);
         let a0 = if nargs > 0 { *args as u64 } else { 0 };
@@ -1088,7 +1133,7 @@ pub unsafe fn invoke_leaf_entry(
         let a2 = if nargs > 2 { *args.add(2) as u64 } else { 0 };
         let a3 = if nargs > 3 { *args.add(3) as u64 } else { 0 };
         let mut fallback: u8 = 0;
-        let res = leaf(a0, a1, a2, a3, &raw mut fallback, Qt() as u64);
+        let res = leaf(a0, a1, a2, a3, &raw mut fallback, Qt() as u64, vectorp);
         if fallback == 0 {
             crate::jit::record_leaf_hit();
             Some(res as usize as Lisp_Object)

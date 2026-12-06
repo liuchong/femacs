@@ -1191,7 +1191,8 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 		  if FIXNUMP (tmpl_obj) && raw_ms <= (u16::MAX as EMACS_INT)
 		    {
 		      let tv = XFIXNUM (tmpl_obj);
-		      let (leaf_op, leaf_imm) = crate::jit::classify_bc_leaf (tv, bytestr, vector, bytestr_data as *const u8, vectorp as *const Lisp_Object);
+		      let (leaf_op, leaf_param) = crate::jit::classify_bc_leaf (tv, bytestr, vector, bytestr_data as *const u8, vectorp as *const Lisp_Object);
+		      (*jit_state).record_bytestr_bloom (bytestr);
 		      (*jit_state).closure_meta[((fun as usize) >> 4) & 63] = crate::jit::ClosureFastMeta {
 			epoch: ic_ep,
 			fun: fun as usize,
@@ -1199,7 +1200,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 			vector: vector as usize,
 			bytestr_data: bytestr_data as *const u8,
 			vectorp: vectorp as *const Lisp_Object,
-			leaf_imm,
+			leaf_param,
 			template: tv as i32,
 			max_stack: raw_ms as u16,
 			leaf_op,
@@ -1375,11 +1376,11 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 			      *top = arg0;
 			      NEXT! ();
 			    }
-			  crate::jit::BC_LEAF_ADD_CONST =>
+			  crate::jit::BC_LEAF_ADD_IMM =>
 			    {
 			      if FIXNUMP (arg0)
 				{
-				  let res: EMACS_INT = XFIXNUM (arg0).wrapping_add (cm.leaf_imm as EMACS_INT);
+				  let res: EMACS_INT = XFIXNUM (arg0).wrapping_add (cm.leaf_param as EMACS_INT);
 				  if ! FIXNUM_OVERFLOW_P (res)
 				    {
 				      *top = make_fixnum (res);
@@ -1387,11 +1388,38 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 				    }
 				}
 			    }
-			  crate::jit::BC_LEAF_MUL_CONST =>
+			  crate::jit::BC_LEAF_ADD_CONST_SLOT =>
 			    {
-			      if FIXNUMP (arg0)
+			      let k_obj: Lisp_Object = *cm.vectorp.offset (cm.leaf_param as isize);
+			      if FIXNUMP (arg0) && FIXNUMP (k_obj)
 				{
-				  if let Some (res) = (XFIXNUM (arg0) as i64).checked_mul (cm.leaf_imm)
+				  let res: EMACS_INT = XFIXNUM (arg0).wrapping_add (XFIXNUM (k_obj));
+				  if ! FIXNUM_OVERFLOW_P (res)
+				    {
+				      *top = make_fixnum (res);
+				      NEXT! ();
+				    }
+				}
+			    }
+			  crate::jit::BC_LEAF_SUB_CONST_SLOT =>
+			    {
+			      let k_obj: Lisp_Object = *cm.vectorp.offset (cm.leaf_param as isize);
+			      if FIXNUMP (arg0) && FIXNUMP (k_obj)
+				{
+				  let res: EMACS_INT = XFIXNUM (arg0).wrapping_sub (XFIXNUM (k_obj));
+				  if ! FIXNUM_OVERFLOW_P (res)
+				    {
+				      *top = make_fixnum (res);
+				      NEXT! ();
+				    }
+				}
+			    }
+			  crate::jit::BC_LEAF_MUL_CONST_SLOT =>
+			    {
+			      let k_obj: Lisp_Object = *cm.vectorp.offset (cm.leaf_param as isize);
+			      if FIXNUMP (arg0) && FIXNUMP (k_obj)
+				{
+				  if let Some (res) = (XFIXNUM (arg0) as i64).checked_mul (XFIXNUM (k_obj) as i64)
 				    {
 				      if ! FIXNUM_OVERFLOW_P (res as EMACS_INT)
 					{
@@ -1480,7 +1508,8 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 		  let next_vecp = fam_base (core::ptr::addr_of_mut! ((*XVECTOR (next_vec)).contents));
 		  if next_max <= (u16::MAX as EMACS_INT)
 		    {
-		      let (leaf_op, leaf_imm) = crate::jit::classify_bc_leaf (tmpl_val, next_bs, next_vec, next_bs_data as *const u8, next_vecp as *const Lisp_Object);
+		      let (leaf_op, leaf_param) = crate::jit::classify_bc_leaf (tmpl_val, next_bs, next_vec, next_bs_data as *const u8, next_vecp as *const Lisp_Object);
+		      (*jit_state).record_bytestr_bloom (next_bs);
 		      (*jit_state).closure_meta[cm_idx] = crate::jit::ClosureFastMeta {
 			epoch: ic_epoch,
 			fun: call_fun as usize,
@@ -1488,7 +1517,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 			vector: next_vec as usize,
 			bytestr_data: next_bs_data as *const u8,
 			vectorp: next_vecp as *const Lisp_Object,
-			leaf_imm,
+			leaf_param,
 			template: tmpl_val as i32,
 			max_stack: next_max as u16,
 			leaf_op,

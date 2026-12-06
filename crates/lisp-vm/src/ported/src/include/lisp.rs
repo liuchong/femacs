@@ -1038,6 +1038,7 @@ pub fn SSET (string: Lisp_Object, index: usize, new: u8) {
     assert! (STRINGP (string) && index < SBYTES (string) as usize);
     /* SAFETY: `STRINGP(string)` and `index < SBYTES(string)` verified above. */
     unsafe { *SDATA (string).add (index) = new }
+    crate::jit::on_string_mutated (string);
 }
 
 #[inline(always)]

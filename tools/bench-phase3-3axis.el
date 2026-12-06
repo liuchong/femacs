@@ -175,17 +175,18 @@ Return plist (:rc :wall-ms :rss-bytes :stdout)."
                 (let* ((tmp1 (cons i (cons (+ i 1) (cons (+ i 2) nil))))
                        (tmp2 (list (car tmp1) (cadr tmp1) i)))
                   (setq acc (+ acc (car tmp2)))
-                  ;; Periodic long-lived vector retention forces generational promotion & Major cycles
+                  ;; Periodic long-lived non-cons retention forces generational promotion & Major cycles
                   (when (= (% i 16) 0)
-                    (aset retained idx (vector i (list i (1+ i)) (number-to-string i)))
+                    (aset retained idx (vector i (list i (1+ i)) (make-string 96 ?x)))
                     (setq idx (% (1+ idx) len)))))
               acc)))))
     (let ((retained (make-vector 2048 nil))
           (t0 (float-time)))
+      (garbage-collect)
       (femacs-gc-reset-stats)
       ;; Drive multiple Nursery collections and >=1 full Incremental Major cycle
       (let ((gc-cons-threshold 262144))
-        (dotimes (_ 120)
+        (dotimes (_ 160)
           (funcall alloc-fn 1200 retained)))
       (let* ((elapsed-ms (* (- (float-time) t0) 1000.0))
              (st (femacs-gc-stats))
