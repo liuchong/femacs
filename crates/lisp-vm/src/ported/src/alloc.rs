@@ -3381,9 +3381,8 @@ pub unsafe extern "C-unwind" fn free_cons (ptr: *mut Lisp_Cons)
   #[cfg(feature = "femacs_gc_observer")]
   { gc_observation::cons_retire(ptr, true); }
   let nbytes: ptrdiff_t = std::mem::size_of::<Lisp_Cons> () as ptrdiff_t;
-  if crate::gc_engine::is_nursery_ptr (ptr as *const c_void)
+  if crate::gc_engine::try_free_nursery_or_retired_cons (ptr)
     {
-      crate::gc_engine::free_nursery_cons (ptr);
       tally_consing (- nbytes);
       return;
     }
@@ -4316,7 +4315,7 @@ unsafe fn sweep_vectors ()
       lv = *lvprev;
     }
 
-  (*gcstat.as_mut_ptr ()).total_hash_table_bytes = (*hash_table_allocated_bytes.as_mut_ptr ()) as uintptr_t;
+  (*gcstat.as_mut_ptr ()).total_hash_table_bytes = (*hash_table_allocated_bytes.as_mut_ptr ()).max (0) as uintptr_t;
 
   }
 }
@@ -6815,7 +6814,7 @@ unsafe fn total_bytes_of_live_objects () -> byte_ct
   tot = tot.wrapping_add (object_bytes ((*gcstat.as_mut_ptr ()).total_floats, std::mem::size_of::<Lisp_Float> () as ptrdiff_t));
   tot = tot.wrapping_add (object_bytes ((*gcstat.as_mut_ptr ()).total_intervals, std::mem::size_of::<interval> () as ptrdiff_t));
   tot = tot.wrapping_add (object_bytes ((*gcstat.as_mut_ptr ()).total_strings, std::mem::size_of::<Lisp_String> () as ptrdiff_t));
-  tot = tot.wrapping_add ((*gcstat.as_mut_ptr ()).total_hash_table_bytes);
+  tot = tot.wrapping_add (((*gcstat.as_mut_ptr ()).total_hash_table_bytes as isize).max (0) as byte_ct);
   return tot;
 
   }
@@ -7254,7 +7253,14 @@ pub extern "C-unwind" fn maybe_garbage_collect ()
 	{ return; }
       if crate::gc_engine::minor_pending ()
 	{
-	  crate::gc_engine::run_minor_gc ();
+	  let (reclaimed, _promoted) = crate::gc_engine::run_minor_gc ();
+	  if reclaimed > 0
+	    {
+	      let freed_bytes = reclaimed.saturating_mul (std::mem::size_of::<Lisp_Cons> ()) as EMACS_INT;
+	      let cur = *consing_until_gc.as_mut_ptr ();
+	      let cap = (*gc_threshold.as_mut_ptr ()).max ((*gc_cons_threshold.as_mut_ptr ()) as EMACS_INT);
+	      *consing_until_gc.as_mut_ptr () = cur.saturating_add (freed_bytes).min (cap);
+	    }
 	  if bump_consing_until_gc ((*gc_cons_threshold.as_mut_ptr ()) as intmax_t, (*Vgc_cons_percentage.as_mut_ptr ())) < 0
 	    { crate::gc_engine::start_and_step_major (); }
 	  return;
@@ -7705,7 +7711,6 @@ unsafe fn garbage_collect_impl(request: GcRequest)
   /* Accumulate statistics.  */
   if FLOATP ((*Vgc_elapsed.as_mut_ptr ()))
     {
-      static gc_elapsed: VmGlobal<timespec> = VmGlobal::<timespec>::new (timespec { tv_sec: 0, tv_nsec: 0 });
       (*gc_elapsed.as_mut_ptr ()) = timespec_add ((*gc_elapsed.as_mut_ptr ()),
 				 timespec_sub (current_timespec (), start));
       (*Vgc_elapsed.as_mut_ptr ()) = make_float (timespectod ((*gc_elapsed.as_mut_ptr ())));
@@ -9629,6 +9634,7 @@ pub unsafe extern "C-unwind" fn init_alloc ()
   }
   #[cfg(feature = "femacs_gc_observer")]
   { gc_observation::reset_process(); }
+  (*gc_elapsed.as_mut_ptr ()) = timespec { tv_sec: 0, tv_nsec: 0 };
   (*Vgc_elapsed.as_mut_ptr ()) = make_float (0.0);
   (*gcs_done.as_mut_ptr ()) = 0;
 
@@ -9672,6 +9678,20 @@ pub static Vmemory_signal_data: VmGlobal<Lisp_Object> = VmGlobal::<Lisp_Object>:
 pub static Vmemory_full: VmGlobal<Lisp_Object> = VmGlobal::<Lisp_Object>::new (lisp_h_Qnil ());
 #[unsafe(no_mangle)]
 pub static Vgc_elapsed: VmGlobal<Lisp_Object> = VmGlobal::<Lisp_Object>::new (lisp_h_Qnil ());
+static gc_elapsed: VmGlobal<timespec> = VmGlobal::<timespec>::new (timespec { tv_sec: 0, tv_nsec: 0 });
+
+pub(crate) unsafe fn gc_add_elapsed_ns (ns: u64)
+{
+  // SAFETY: Updates per-isolate/VM GC timing statistics on the owning Lisp thread.
+  unsafe {
+    let delta = make_timespec ((ns / 1_000_000_000) as time_t, (ns % 1_000_000_000) as c_long);
+    (*gc_elapsed.as_mut_ptr ()) = timespec_add ((*gc_elapsed.as_mut_ptr ()), delta);
+    if FLOATP ((*Vgc_elapsed.as_mut_ptr ()))
+      {
+	(*Vgc_elapsed.as_mut_ptr ()) = make_float (timespectod ((*gc_elapsed.as_mut_ptr ())));
+      }
+  }
+}
 #[unsafe(no_mangle)]
 pub static gcs_done: VmGlobal<EMACS_INT> = VmGlobal::<EMACS_INT>::new (0);
 #[unsafe(no_mangle)]
@@ -9927,6 +9947,7 @@ pub(crate) fn pre_register_alloc_globals ()
   crate::sys::isolate::pre_register_global (&last_marked);
   crate::sys::isolate::pre_register_global (&zero_vector);
   crate::sys::isolate::pre_register_global (&vector_free_lists);
+  crate::sys::isolate::pre_register_global (&gc_elapsed);
 }
 
 #[cfg (feature = "isolate_vm")]
@@ -10299,6 +10320,21 @@ pub(crate) unsafe fn gc_register_nursery_block (ptr: *mut c_void, bytes: usize) 
   }
 }
 
+/// Remove a registered nursery cons block from `mem_root` before releasing an empty retired arena.
+pub(crate) unsafe fn gc_unregister_nursery_block (ptr: *mut c_void) {
+  // SAFETY: VM lock held; removes a registered nursery cons block from `mem_root`.
+  unsafe {
+    let node = mem_find (ptr);
+    if !node.is_null ()
+      && node != MEM_NIL! ()
+      && (*node).start == ptr
+      && (*node).r#type == mem_type::MEM_TYPE_CONS
+    {
+      mem_delete (node);
+    }
+  }
+}
+
 /// Clear `gcmarkbits` across all old-gen `cons_block`s before incremental marking begins.
 pub(crate) unsafe fn gc_clear_all_cons_markbits () {
   // SAFETY: VM lock held during single-threaded safepoint.
@@ -10408,7 +10444,7 @@ pub(crate) unsafe fn gc_seed_incremental_major_roots () {
 
 /// Atomic Remark + Non-Cons Sweep transition from `Marking` to `Sweeping`.
 pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
-  visited: &std::collections::HashSet<usize>,
+  visited: &crate::gc_engine::FxPtrSet,
   remark_list: &[Lisp_Object],
   dirty: &[Lisp_Object],
   nursery_rem: &[Lisp_Object],
@@ -10425,16 +10461,18 @@ pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
     crate::state::begin_gc_root_cycle ();
     mark_object (Qnil ());
 
-    let mut skip_set: std::collections::HashSet<usize> =
-      remark_list.iter ().map (|&o| o as usize).collect ();
+    let mut skip_set = crate::gc_engine::FxPtrSet::with_capacity (remark_list.len () + new_allocs.len ());
+    for &o in remark_list {
+      let _ = skip_set.insert (o as usize);
+    }
     for &o in new_allocs {
-      skip_set.insert (o as usize);
+      let _ = skip_set.insert (o as usize);
     }
 
     // Pass 1: Mark already-traced non-pdumper heap objects in `visited` directly without
     // re-pushing child slots, skipping `skip_set` so Pass 2 traces newly populated slots.
-    for &raw_obj in visited {
-      if skip_set.contains (&raw_obj) {
+    for raw_obj in visited.iter () {
+      if skip_set.contains (raw_obj) {
         continue;
       }
       let obj = raw_obj as Lisp_Object;
@@ -10480,7 +10518,7 @@ pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
           let next_sym = (*sym).u.s.next;
           if !next_sym.is_null () {
             let next_obj = make_lisp_symbol (next_sym);
-            if !pdumper_object_p (next_sym as *const c_void) && !visited.contains (&(next_obj as usize)) {
+            if !pdumper_object_p (next_sym as *const c_void) && !visited.contains (next_obj as usize) {
               mark_object (next_obj);
             }
           }
@@ -10691,9 +10729,10 @@ pub(crate) unsafe fn gc_sweep_one_cons_block (
 }
 
 /// Finalize incremental Major GC stats and reset `consing_until_gc` threshold.
-pub(crate) unsafe fn gc_finish_incremental_major (used: object_ct, free: object_ct) {
+pub(crate) unsafe fn gc_finish_incremental_major (used: object_ct, free: object_ct, elapsed_ns: u64) {
   // SAFETY: Called on active Lisp thread after last old-gen `cons_block` sweep completes.
   unsafe {
+    gc_add_elapsed_ns (elapsed_ns);
     let (n_used, n_free) = crate::gc_engine::nursery_live_and_free ();
     (*gcstat.as_mut_ptr ()).total_conses = used + n_used as object_ct;
     (*gcstat.as_mut_ptr ()).total_free_conses = free + n_free as object_ct;

@@ -1110,6 +1110,99 @@ fn case_engine_nogil_200_lifecycle_zero_leak() {
     assert_macos_mappings_reclaimed();
 }
 
+fn case_engine_phase2_gc_slot_escape_and_minor_reclaim() {
+    let mut eng = Engine::new().expect("init engine");
+    let ok = eval_int(
+        &mut eng,
+        "(progn
+           (require 'bytecomp)
+           (defun p2-it-eph (n)
+             (let ((lexical-binding t))
+               (eval `(let ((f (lambda (x) (+ x 1))) (i 0) (s 0))
+                        (while (< i ,n)
+                          (setq s (funcall f s) i (1+ i)))
+                        s)
+                     t)))
+           (garbage-collect)
+           (femacs-gc-reset-stats)
+           (let ((t0 gc-elapsed)
+                 (g0 gcs-done))
+             (p2-it-eph 60000)
+             (let* ((st (femacs-gc-stats))
+                    (nbytes (plist-get st :nursery-bytes))
+                    (reclaimed (plist-get st :minor-reclaimed))
+                    (promoted (plist-get st :minor-promoted))
+                    (maj (plist-get st :major-completed))
+                    (dt (- gc-elapsed t0))
+                    (dg (- gcs-done g0))
+                    (ratio (if (> (+ reclaimed promoted) 0)
+                               (/ (float reclaimed) (+ reclaimed promoted))
+                             0.0)))
+               (unless (and (= nbytes 1048576)
+                            (>= (plist-get st :minor-count) 1)
+                            (>= ratio 0.98)
+                            (= maj 0)
+                            (= dg 0)
+                            (> dt 0.0))
+                 (error \"phase2 minor reclaim check failed: %S dt=%S dg=%S\" st dt dg))))
+           (defvar p2-it-bunbind nil)
+           (garbage-collect)
+           (let ((old-vec (make-vector 4 nil))
+                 (old-cons (cons nil nil))
+                 (old-sym (make-symbol \"p2-it-sym\"))
+                 (old-swp (make-symbol \"p2-it-swp\")))
+             (aset old-vec 1 old-sym)
+             (aset old-vec 2 old-swp)
+             (garbage-collect)
+             (let ((mk1 (byte-compile (lambda (v) (aset v 0 (cons 101 202)))))
+                   (mk2 (byte-compile (lambda (c) (setcar c (cons 303 404)))))
+                   (mk3 (byte-compile (lambda (s) (set s (cons 505 606)))))
+                   (mk4 (byte-compile (lambda ()
+                                        (setq p2-it-bunbind (cons 707 808))
+                                        (let ((p2-it-bunbind 'shadowed))
+                                          p2-it-bunbind))))
+                   (mk5 (byte-compile (lambda (s)
+                                        (let ((symbols-with-pos-enabled t))
+                                          (put (position-symbol s 1) 'p2-prop (cons 909 919)))))))
+               (funcall mk1 old-vec)
+               (funcall mk2 old-cons)
+               (funcall mk3 old-sym)
+               (funcall mk4)
+               (funcall mk5 old-swp))
+             (femacs-gc-reset-stats)
+             (p2-it-eph 150000)
+             (let ((st2 (femacs-gc-stats)))
+               (unless (and (equal (aref old-vec 0) '(101 . 202))
+                            (equal (car old-cons) '(303 . 404))
+                            (equal (symbol-value old-sym) '(505 . 606))
+                            (equal p2-it-bunbind '(707 . 808))
+                            (equal (get old-swp 'p2-prop) '(909 . 919))
+                            (>= (plist-get st2 :minor-count) 3))
+                 (error \"phase2 slot escape check failed: %S\" st2)))
+             (let ((saved-nil-plist (copy-sequence (symbol-plist nil))))
+               (unwind-protect
+                   (progn
+                     (setplist nil (list 'p2-nil-prop (cons 111 222)))
+                     (p2-it-eph 100000)
+                     (let ((gc-cons-threshold 80000)
+                           (i 0)
+                           (keep nil))
+                       (while (< i 5000)
+                         (setq keep (cons (make-vector 64 nil) keep)
+                               i (1+ i)))
+                       (setq keep nil)
+                       (let ((j 0))
+                         (while (< j 180000)
+                           (cons j j)
+                           (setq j (1+ j)))))
+                     (unless (equal (get nil 'p2-nil-prop) '(111 . 222))
+                       (error \"phase2 nil plist escape check failed\")))
+                 (setplist nil saved-nil-plist)))
+             1))",
+    );
+    assert_eq!(ok, 1);
+}
+
 fn main() {
     if let Ok(case) = env::var(TEST_ENV_KEY) {
         match case.as_str() {
@@ -1138,6 +1231,9 @@ fn main() {
             "engine_nogil_8thread_gc_jit_isolation" => case_engine_nogil_8thread_gc_jit_isolation(),
             "engine_nogil_4core_scaling" => case_engine_nogil_4core_scaling(),
             "engine_nogil_200_lifecycle_zero_leak" => case_engine_nogil_200_lifecycle_zero_leak(),
+            "engine_phase2_gc_slot_escape_and_minor_reclaim" => {
+                case_engine_phase2_gc_slot_escape_and_minor_reclaim()
+            }
             other => panic!("unknown integration test case: {other}"),
         }
         return;
@@ -1166,6 +1262,7 @@ fn main() {
         "engine_nogil_8thread_gc_jit_isolation",
         "engine_nogil_4core_scaling",
         "engine_nogil_200_lifecycle_zero_leak",
+        "engine_phase2_gc_slot_escape_and_minor_reclaim",
     ] {
         println!("running integration subprocess case: {case}");
         spawn_child_case(case, &cache_dir);

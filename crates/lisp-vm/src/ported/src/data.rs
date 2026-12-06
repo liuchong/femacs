@@ -90,7 +90,7 @@ fn XINTVAR (a: lispfwd) -> *mut intmax_t
   { ptr }
 }
 #[inline(always)]
-fn XOBJVAR (a: lispfwd) -> *mut Lisp_Object
+pub(crate) fn XOBJVAR (a: lispfwd) -> *mut Lisp_Object
 {
   eassert! (OBJFWDP (a));
   /* SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`. */
@@ -957,7 +957,6 @@ unsafe fn store_symval_forwarding (valcontents: lispfwd, newval: Lisp_Object,
                             mut buf: *mut buffer)
 {
   // SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`.
-  crate::gc_engine::write_barrier_value (newval);
   unsafe {
   match XFWDTYPE (valcontents)
     {
@@ -973,17 +972,22 @@ unsafe fn store_symval_forwarding (valcontents: lispfwd, newval: Lisp_Object,
       { *XBOOLVAR (valcontents) = ! NILP (newval); }
     Lisp_Fwd_Obj =>
       'case: {
-        *XOBJVAR (valcontents) = newval;
+        let objvar = XOBJVAR (valcontents);
+        let in_buf_defaults = objvar > (buffer_defaults.as_mut_ptr () as *mut Lisp_Object)
+          && objvar < (buffer_defaults.as_mut_ptr ().add (1) as *mut Lisp_Object);
+        if !in_buf_defaults && crate::gc_engine::is_verified_static_root_slot (objvar)
+          { crate::gc_engine::write_barrier_root_only (newval); }
+        else
+          { crate::gc_engine::write_barrier_value (newval); }
+        *objvar = newval;
 
         /* If this variable is a default for something stored
            in the buffer itself, such as default-fill-column,
            find the buffers that don't have local values for it
            and update them.  */
-        if XOBJVAR (valcontents) > (buffer_defaults.as_mut_ptr () as *mut Lisp_Object)
-          && XOBJVAR (valcontents) < (buffer_defaults.as_mut_ptr ().add (1)
-                                      as *mut Lisp_Object)
+        if in_buf_defaults
           {
-            let offset: c_int = (XOBJVAR (valcontents) as *mut c_char)
+            let offset: c_int = (objvar as *mut c_char)
               .offset_from (buffer_defaults.as_mut_ptr () as *mut c_char) as c_int;
             let idx = PER_BUFFER_IDX (offset as ptrdiff_t);
 
@@ -1008,6 +1012,7 @@ unsafe fn store_symval_forwarding (valcontents: lispfwd, newval: Lisp_Object,
       }
     Lisp_Fwd_Buffer_Obj =>
       {
+        crate::gc_engine::write_barrier_value (newval);
         let offset: c_int = XBUFFER_OFFSET (valcontents) as c_int;
         if ! NILP (newval)
           { check_fwd_predicate ((*valcontents).u.buf.predicate as u32, newval); }
@@ -1017,6 +1022,7 @@ unsafe fn store_symval_forwarding (valcontents: lispfwd, newval: Lisp_Object,
       }
     Lisp_Fwd_Kboard_Obj =>
       {
+        crate::gc_engine::write_barrier_value (newval);
         let base = kboard_for_bindings () as *mut c_char;
         let p = base.offset (XKBOARD_OFFSET (valcontents) as isize);
         *(p as *mut Lisp_Object) = newval;

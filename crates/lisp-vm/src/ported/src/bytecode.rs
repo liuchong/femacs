@@ -1090,7 +1090,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 	      (*pdl).r#let.kind = SPECPDL_LET as u8;
 	      (*pdl).r#let.symbol = sym_obj;
 	      (*pdl).r#let.old_value = (*sym).u.s.val.value;
-	      crate::gc_engine::write_barrier_value (val);
+	      crate::gc_engine::write_barrier_slot (sym_obj, val);
 	      (*sym).u.s.val.value = val;
 	      let next = pdl.add (1);
 	      (*ct).m_specpdl_ptr = next;
@@ -1122,7 +1122,7 @@ pub unsafe extern "C-unwind" fn exec_byte_code (mut fun: Lisp_Object, mut args_t
 		  if ((*sym).u.s.bits & (SYMBOL_REDIRECT_MASK | SYMBOL_TRAPPED_WRITE_MASK)) == 0
 		    {
 		      let restored = (*prev).r#let.old_value;
-		      crate::gc_engine::write_barrier_value (restored);
+		      crate::gc_engine::write_barrier_slot (sym_obj, restored);
 		      (*sym).u.s.val.value = restored;
 		      ptr = prev;
 		      (*ct).m_specpdl_ptr = ptr;
