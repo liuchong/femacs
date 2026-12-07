@@ -47,11 +47,11 @@ The repository cleanly separates the standalone general-purpose Lisp language cr
 - `Value::Bytes(Vec<u8>)` / `VmValue::Bytes(Vec<u8>)` represent raw byte buffers backed by unibyte Lisp strings (`make_unibyte_string` in `lisp-vm`). On return from Lisp into Rust, unibyte non-ASCII strings stay distinct from multibyte UTF-8 text.
 - `Engine::register_fn(name, Fn)` registers host Rust callbacks into a thread-safe `HostFnRegistry` exposed inside the Lisp runtime via `internal-host-call` (registered in `init_headless_host` after VM initialization so both cold boot and `.pdmp` warm boot work without custom dump relocation).
 
-### 2.2 Silent Cold Boot & Atomic Auto-Warm `.pdmp` Cache
+### 2.2 Silent Cold Boot & Fingerprint-Bound Auto-Warm `.pdmp` Cache
 
 - `stdlib/core-boot.el` honors `LISP_VERBOSE`: when unset, cold bootstrap passes non-nil `nomessage` to `(load ...)` calls so CLI startup emits zero diagnostic noise on stderr (`--verbose` or `LISP_VERBOSE=1` restores load traces).
-- `stdlib_cache::ensure_warm_dump` and `elisp cache warm` write portable dump images via `.tmp.<pid>` + atomic `rename` under an advisory `.warm.lock` guard.
-- CLI invocations (`eval`, `run`, `repl`, `compile`, `test`) automatically trigger detached background warming unless `--no-auto-warm` or `LISP_NO_AUTO_WARM=1` is set.
+- `lisp-vm` embeds a deterministic SHA-256 `VM_BUILD_FINGERPRINT` computed at build time from `crates/lisp-vm/src/**`, feature flags (`isolate_vm`, `cranelift_jit`, `femacs_gc_generational`), and target/profile metadata; under `isolate_vm`, `fingerprint` initializes directly from `VM_BUILD_FINGERPRINT`.
+- `stdlib_cache::is_compatible_dump_file` validates both the 16-byte dump header and the 32-byte `VM_BUILD_FINGERPRINT` before `BootstrapMode::AutoCache` restores a cached `.pdmp`, automatically rejecting stale `.pdmp` caches after any VM/GC/JIT layout update and spawning detached background `elisp cache warm --quiet` via `.tmp.<pid>` + atomic `rename` under `.warm.lock`.
 
 ### 2.3 Pure-Rust Interactive TTY REPL (`crates/elisp/src/repl.rs`)
 
@@ -59,9 +59,9 @@ The repository cleanly separates the standalone general-purpose Lisp language cr
 - Non-TTY stdin runs a clean line-oriented read-eval-print loop with buffered multi-line form accumulation.
 - Interactive TTY stdin uses pure-Rust `rustyline` (`default-features = false`) for multi-line incomplete s-expression detection, Lisp symbol completion (`Engine::complete_symbols`), persistent `history.txt`, clean `Ctrl-C` line abort recovery, and `Ctrl-D` exit (`0`).
 
-## 3. Multi-Core No-GIL VM & Concurrency
+## 3. Multi-Core No-GIL VM, Generational GC, Tiered JIT & Concurrency
 
-- **Isolate-local VM Storage (`crates/lisp-vm/src/sys/isolate.rs`)**: Enabled via `lisp-vm/isolate_vm` (used by `lisp`/`elisp`, disabled in `femacs-host` editor builds to keep single-VM static C-ABI behavior intact).
+- **Isolate-local VM Storage (`crates/lisp-vm/src/sys/isolate.rs`)**: Enabled via `lisp-vm/isolate_vm` (used by `lisp`/`elisp`, disabled in `femacs-host` editor builds to keep single-VM static C-ABI behavior intact). Each `IsolateContext` owns its own `IsolateGcState` (`1 MiB` Nursery + slot-aware write barriers + `FxPtrSet` incremental major GC) and `IsolateJitState` (`JitDispatchTable`, `JitCodeSlab`, per-call-site `JitCallSiteIc`, `FastLeafFn`, OSR, and isolated `BYTECODE_CALL_IC`) with zero global hot-path locks and deterministic `Drop` teardown. `Engine::runtime_stats()` exposes read-only [`VmRuntimeStats`](crates/lisp/src/lib.rs) telemetry (`nursery_bytes`, `minor_count`, `major_completed`, `jit_compiles`, `jit_hits`, `jit_leaf_hits`, `jit_osr_hits`).
 - **Modes (`ConcurrencyMode::NoGil | Gil`)**:
   - `NoGil` (default): Each `Engine` owns an isolated heap, `VmGlobal` table, GC root/nonlocal state, and pdump mapping; `Engine` is `Send` across OS threads and can run multiple VMs concurrently across CPU cores with zero GIL contention.
   - `Gil`: Preserves single-instance process semantics (`Error::AlreadyInitialized` on 2nd init) and disables `std/task` parallel spawning (`--concurrency=gil` or `LISP_CONCURRENCY=gil`).

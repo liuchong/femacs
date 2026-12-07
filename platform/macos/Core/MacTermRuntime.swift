@@ -4170,6 +4170,9 @@ fileprivate func ns_draw_window_cursor(_ w: UnsafeMutableRawPointer?,
   // integration, the global round 5 landed as `ns_UAZoom_cursor_rect_new`.
   if active_p {
     ns_UAZoom_cursor_rect_new = r
+  }
+  if (active_p || (w != nil && w == XWINDOW(frame_selected_window(f))))
+       && r.size.width > 0 && r.size.height > 0 {
     fe_render_set_ime_cursor_rect(feFrameId(f),
                                   Float(r.origin.x), Float(r.origin.y),
                                   Float(r.size.width), Float(r.size.height), 1)

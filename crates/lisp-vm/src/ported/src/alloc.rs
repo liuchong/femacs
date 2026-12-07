@@ -3305,15 +3305,15 @@ const _: () = core::assert! (memory_full_cons_threshold == 32752);
 
 /* Current cons_block.  */
 
-static cons_block: VmGlobal<*mut cons_block> = VmGlobal::<*mut cons_block>::new (std::ptr::null_mut ());
+pub(crate) static cons_block: VmGlobal<*mut cons_block> = VmGlobal::<*mut cons_block>::new (std::ptr::null_mut ());
 
 /* Index of first unused Lisp_Cons in the current block.  */
 
-static cons_block_index: VmGlobal<c_int> = VmGlobal::<c_int>::new (CONS_BLOCK_SIZE as c_int);
+pub(crate) static cons_block_index: VmGlobal<c_int> = VmGlobal::<c_int>::new (CONS_BLOCK_SIZE as c_int);
 
 /* Free-list of Lisp_Cons structures.  */
 
-static cons_free_list: VmGlobal<*mut Lisp_Cons> = VmGlobal::<*mut Lisp_Cons>::new (std::ptr::null_mut ());
+pub(crate) static cons_free_list: VmGlobal<*mut Lisp_Cons> = VmGlobal::<*mut Lisp_Cons>::new (std::ptr::null_mut ());
 
 /* C 2599-2611: `#if GC_ASAN_POISON_OBJECTS` is dead; the `__asan_*` bodies are carried in
    docs/ports/alloc.md, and the live `#else` arm's three macros are below.  */
@@ -7240,6 +7240,21 @@ unsafe extern "C-unwind" fn watch_gc_cons_percentage (symbol: Lisp_Object, newva
   }
 }
 
+#[inline]
+unsafe fn credit_minor_reclaimed_bytes (reclaimed: usize)
+{
+  if reclaimed > 0
+    {
+      // SAFETY: Executes on the owning Lisp thread at a GC safepoint.
+      unsafe {
+        let freed_bytes = reclaimed.saturating_mul (std::mem::size_of::<Lisp_Cons> ()) as EMACS_INT;
+        let cur = *consing_until_gc.as_mut_ptr ();
+        let cap = (*gc_threshold.as_mut_ptr ()).max ((*gc_cons_threshold.as_mut_ptr ()) as EMACS_INT);
+        *consing_until_gc.as_mut_ptr () = cur.saturating_add (freed_bytes).min (cap);
+      }
+    }
+}
+
 /* It may be time to collect garbage.  Recalculate consing_until_gc,
    since it might depend on current usage, and do the garbage
    collection if the recalculation says so.  */
@@ -7267,19 +7282,20 @@ pub extern "C-unwind" fn maybe_garbage_collect ()
       if crate::gc_engine::minor_pending ()
 	{
 	  let (reclaimed, _promoted) = crate::gc_engine::run_minor_gc ();
-	  if reclaimed > 0
-	    {
-	      let freed_bytes = reclaimed.saturating_mul (std::mem::size_of::<Lisp_Cons> ()) as EMACS_INT;
-	      let cur = *consing_until_gc.as_mut_ptr ();
-	      let cap = (*gc_threshold.as_mut_ptr ()).max ((*gc_cons_threshold.as_mut_ptr ()) as EMACS_INT);
-	      *consing_until_gc.as_mut_ptr () = cur.saturating_add (freed_bytes).min (cap);
-	    }
+	  credit_minor_reclaimed_bytes (reclaimed);
 	  if bump_consing_until_gc ((*gc_cons_threshold.as_mut_ptr ()) as intmax_t, (*Vgc_cons_percentage.as_mut_ptr ())) < 0
 	    { crate::gc_engine::start_and_step_major (); }
 	  return;
 	}
       if bump_consing_until_gc ((*gc_cons_threshold.as_mut_ptr ()) as intmax_t, (*Vgc_cons_percentage.as_mut_ptr ())) < 0
 	{
+	  if crate::gc_engine::nursery_pending_allocs () >= crate::gc_engine::MINOR_PREEMPT_MIN_ALLOCS
+	    {
+	      let (reclaimed, _promoted) = crate::gc_engine::run_minor_gc ();
+	      credit_minor_reclaimed_bytes (reclaimed);
+	      if bump_consing_until_gc ((*gc_cons_threshold.as_mut_ptr ()) as intmax_t, (*Vgc_cons_percentage.as_mut_ptr ())) >= 0
+		{ return; }
+	    }
 	  crate::gc_engine::start_and_step_major ();
 	  return;
 	}
@@ -10406,6 +10422,11 @@ pub(crate) unsafe fn gc_scan_minor_roots (is_remark: bool) {
         let tvec = t as *mut Lisp_Vector;
         let tslots = ((*tvec).header.size & !ARRAY_MARK_FLAG) & PSEUDOVECTOR_SIZE_MASK;
         mark_objects ((*tvec).contents.as_mut_ptr (), tslots);
+        #[cfg (feature = "have_ns")]
+        {
+          let cache: Lisp_Object = TERMINAL_FONT_CACHE! (t);
+          mark_object (cache);
+        }
         t = (*t).next_terminal;
       }
       let mut thr = *all_threads.as_mut_ptr ();
@@ -10414,6 +10435,75 @@ pub(crate) unsafe fn gc_scan_minor_roots (is_remark: bool) {
         let tslots = ((*tvec).header.size & !ARRAY_MARK_FLAG) & PSEUDOVECTOR_SIZE_MASK;
         mark_objects ((*tvec).contents.as_mut_ptr (), tslots);
         thr = (*thr).next_thread;
+      }
+      let mut ftail = *Vframe_list.as_mut_ptr ();
+      while CONSP (ftail) {
+        let fobj = XCAR (ftail);
+        if FRAMEP (fobj) {
+          let f = XFRAME (fobj);
+          let fvec = f as *mut Lisp_Vector;
+          let fslots = ((*fvec).header.size & !ARRAY_MARK_FLAG) & PSEUDOVECTOR_SIZE_MASK;
+          mark_objects ((*fvec).contents.as_mut_ptr (), fslots);
+          let fc = (*f).face_cache as *mut face_cache;
+          if !fc.is_null () {
+            let mut fi: c_int = 0;
+            while fi < (*fc).used {
+              let face = FACE_FROM_ID_OR_NULL ((*fc).f, fi);
+              if !face.is_null () {
+                let ffont = (*face).font;
+                if !ffont.is_null () {
+                  let fobj_font = make_lisp_ptr (ffont as *mut c_void, Lisp_Type::Lisp_Vectorlike);
+                  mark_object (fobj_font);
+                  let font_vec = ffont as *mut Lisp_Vector;
+                  let font_slots = ((*font_vec).header.size & !ARRAY_MARK_FLAG) & PSEUDOVECTOR_SIZE_MASK;
+                  mark_objects ((*font_vec).contents.as_mut_ptr (), font_slots);
+                }
+                mark_objects ((*face).lface.as_mut_ptr (), LFACE_VECTOR_SIZE as ptrdiff_t);
+              }
+              fi += 1;
+            }
+          }
+          #[cfg (feature = "have_window_system")]
+          {
+            if FRAME_WINDOW_P (f) && !FRAME_OUTPUT_DATA! (f).is_null () {
+              let ffont = FRAME_FONT! (f);
+              if !ffont.is_null () {
+                let fobj_font = make_lisp_ptr (ffont as *mut c_void, Lisp_Type::Lisp_Vectorlike);
+                mark_object (fobj_font);
+                let font_vec = ffont as *mut Lisp_Vector;
+                let font_slots = ((*font_vec).header.size & !ARRAY_MARK_FLAG) & PSEUDOVECTOR_SIZE_MASK;
+                mark_objects ((*font_vec).contents.as_mut_ptr (), font_slots);
+              }
+            }
+            if !FRAME_IMAGE_CACHE! (f).is_null () {
+              mark_image_cache (FRAME_IMAGE_CACHE! (f));
+            }
+          }
+          #[cfg (feature = "have_text_conversion")]
+          {
+            mark_object ((*f).conversion.compose_region_start);
+            mark_object ((*f).conversion.compose_region_end);
+            mark_object ((*f).conversion.compose_region_overlay);
+            mark_object ((*f).conversion.field);
+            let mut act = (*f).conversion.actions;
+            while !act.is_null () {
+              mark_object ((*act).data);
+              act = (*act).next;
+            }
+          }
+        }
+        ftail = XCDR (ftail);
+      }
+      for head in [finalizers.as_mut_ptr (), doomed_finalizers.as_mut_ptr ()] {
+        if !(*head).next.is_null () {
+          let mut fin = (*head).next;
+          while fin != head {
+            let fin_obj = make_lisp_ptr (fin as *mut c_void, Lisp_Type::Lisp_Vectorlike);
+            mark_object (fin_obj);
+            mark_object ((*fin).function);
+            fin = (*fin).next;
+          }
+        }
       }
     }
     mark_kboards ();

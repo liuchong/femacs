@@ -148,6 +148,19 @@ pub fn is_valid_dump_header(path: &Path) -> bool {
 }
 
 #[cfg(feature = "vm")]
+/// Verify both the 16-byte dump magic header and the 32-byte `lisp_vm::VM_BUILD_FINGERPRINT`.
+pub fn is_compatible_dump_file(path: &Path) -> bool {
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 48];
+    let Ok(()) = f.read_exact(&mut header) else {
+        return false;
+    };
+    header[..16] == DUMP_MAGIC && header[16..48] == lisp_vm::VM_BUILD_FINGERPRINT
+}
+
+#[cfg(feature = "vm")]
 fn io_err(context: &str, path: &Path, err: io::Error) -> Error {
     Error::Io {
         symbol: "file-error".to_string(),
@@ -362,9 +375,9 @@ pub fn atomic_temp_dump_path(target: &Path) -> PathBuf {
 }
 
 #[cfg(feature = "vm")]
-/// Spawn a detached background `cache warm --quiet` child when `.pdmp` does not yet exist.
+/// Spawn a detached background `cache warm --quiet` child when `.pdmp` is missing or stale.
 pub fn maybe_spawn_background_warm(cache_dir: Option<&Path>, pdmp_path: &Path) {
-    if is_valid_dump_header(pdmp_path) {
+    if is_compatible_dump_file(pdmp_path) {
         return;
     }
     if std::env::var_os(brand::ENV_NO_AUTO_WARM)
@@ -446,6 +459,35 @@ mod tests {
         assert!(!is_valid_dump_header(&wrong));
 
         assert!(!is_valid_dump_header(&base.join("missing.pdmp")));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(feature = "vm")]
+    #[test]
+    fn is_compatible_dump_file_checks_magic_and_vm_fingerprint() {
+        let base = std::env::temp_dir().join(format!("lisp-core-pdmp-fp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).expect("create temp dir");
+
+        let match_p = base.join("match.pdmp");
+        let mut ok_bytes = Vec::from(DUMP_MAGIC);
+        ok_bytes.extend_from_slice(&lisp_vm::VM_BUILD_FINGERPRINT);
+        ok_bytes.extend_from_slice(&[0u8; 16]);
+        fs::write(&match_p, ok_bytes).expect("write compatible pdmp header");
+        assert!(is_compatible_dump_file(&match_p));
+
+        let stale_p = base.join("stale.pdmp");
+        let mut stale_bytes = Vec::from(DUMP_MAGIC);
+        stale_bytes.extend_from_slice(&[0xAAu8; 32]);
+        stale_bytes.extend_from_slice(&[0u8; 16]);
+        fs::write(&stale_p, stale_bytes).expect("write stale pdmp header");
+        assert!(!is_compatible_dump_file(&stale_p));
+
+        let short_p = base.join("short.pdmp");
+        fs::write(&short_p, DUMP_MAGIC).expect("write header without fingerprint");
+        assert!(!is_compatible_dump_file(&short_p));
+
+        assert!(!is_compatible_dump_file(&base.join("missing.pdmp")));
         let _ = fs::remove_dir_all(&base);
     }
 

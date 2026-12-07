@@ -715,6 +715,21 @@ pub struct HeadlessDiagnostics {
     pub rooting_counters: RootingCounters,
 }
 
+/// Read-only GC and Cranelift JIT execution telemetry for an initialized VM isolate.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VmRuntimeStats {
+    pub nursery_bytes: usize,
+    pub minor_count: u64,
+    pub minor_reclaimed: u64,
+    pub minor_promoted: u64,
+    pub major_completed: u64,
+    pub jit_enabled: bool,
+    pub jit_compiles: u64,
+    pub jit_hits: u64,
+    pub jit_leaf_hits: u64,
+    pub jit_osr_hits: u64,
+}
+
 #[inline]
 fn current_specpdl_index() -> isize {
     // SAFETY: `current_thread` is initialized and non-null whenever a live `GcContext` exists.
@@ -1357,6 +1372,7 @@ fn init_headless_host_inner(
             crate::alloc::teardown_isolate_heap();
             crate::pdumper::pdumper_release_isolate_mapping();
         }
+        // SAFETY: Called on the owning isolate teardown path to clear the isolate's argv0 pointer before drop.
         unsafe {
             *crate::emacs::initial_argv0.as_mut_ptr() = core::ptr::null_mut();
         }
@@ -1380,6 +1396,7 @@ fn init_headless_host_inner(
             crate::pdumper::pdumper_release_isolate_mapping();
         }
         // SAFETY: Clears `initial_argv0` before `argv0_c` drops on early return.
+        // SAFETY: Called on the owning isolate teardown path to clear the isolate's argv0 pointer before drop.
         unsafe {
             *crate::emacs::initial_argv0.as_mut_ptr() = core::ptr::null_mut();
         }
@@ -2325,6 +2342,25 @@ impl HeadlessVm {
                 }
             }
         })
+    }
+
+    /// Return a read-only snapshot of this isolate's generational GC and Cranelift JIT telemetry.
+    pub fn runtime_stats(&mut self) -> VmRuntimeStats {
+        let _iso = self.enter_isolate();
+        let gc = crate::gc_engine::snapshot_stats();
+        let jit = crate::jit::snapshot_stats();
+        VmRuntimeStats {
+            nursery_bytes: gc.nursery_bytes,
+            minor_count: gc.minor_count,
+            minor_reclaimed: gc.minor_reclaimed,
+            minor_promoted: gc.minor_promoted,
+            major_completed: gc.major_completed,
+            jit_enabled: jit.enabled,
+            jit_compiles: jit.compiles,
+            jit_hits: jit.hits,
+            jit_leaf_hits: jit.leaf_hits,
+            jit_osr_hits: jit.osr_hits,
+        }
     }
 
     /// Run all `crate::safe_domain` checks under anchored stack bounds and condition protection,

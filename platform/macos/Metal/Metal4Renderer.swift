@@ -639,12 +639,12 @@ final class Metal4Renderer {
             }
         }
 
-        let startNs = DispatchTime.now().uptimeNanoseconds
         let drawableSize = layer.drawableSize
         let widthPx = max(1, Int(drawableSize.width.rounded()))
         let heightPx = max(1, Int(drawableSize.height.rounded()))
 
         frameSemaphore.wait()
+        let startNs = DispatchTime.now().uptimeNanoseconds
         let slot = slotIndex
         slotIndex = (slotIndex + 1) % allocators.count
         let allocator = allocators[slot]
@@ -835,11 +835,13 @@ final class Metal4Renderer {
         }
 
         // Composite persistent backing texture onto CAMetalLayer drawable
+        let beforeDrawableNs = DispatchTime.now().uptimeNanoseconds
         guard let drawable = layer.nextDrawable() else {
             commandBuffer.endCommandBuffer()
             frameSemaphore.signal()
             return
         }
+        let afterDrawableNs = DispatchTime.now().uptimeNanoseconds
 
         let presentPass = MTL4RenderPassDescriptor()
         presentPass.colorAttachments[0]?.texture = drawable.texture
@@ -858,7 +860,7 @@ final class Metal4Renderer {
         commandBuffer.endCommandBuffer()
 
         let cpuEndNs = DispatchTime.now().uptimeNanoseconds
-        let cpuDurationNs = cpuEndNs &- startNs
+        let cpuDurationNs = (beforeDrawableNs &- startNs) &+ (cpuEndNs &- afterDrawableNs)
         let sem = frameSemaphore
         let commitOpts = MTL4CommitOptions()
         commitOpts.addFeedbackHandler { feedback in

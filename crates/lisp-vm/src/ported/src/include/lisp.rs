@@ -665,7 +665,9 @@ pub fn SYMBOL_WITH_POS_P (x: Lisp_Object) -> bool { lisp_h_SYMBOL_WITH_POS_P (x)
 #[inline(always)]
 pub fn SYMBOLP (x: Lisp_Object) -> bool {
     BARE_SYMBOL_P (x)
-        || (/* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*symbols_with_pos_enabled.as_mut_ptr ()) } && SYMBOL_WITH_POS_P (x))
+        || (VECTORLIKEP (x)
+            && /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*symbols_with_pos_enabled.as_mut_ptr ()) }
+            && SYMBOL_WITH_POS_P (x))
 }
 
 #[inline(always)]
@@ -847,7 +849,9 @@ pub fn BASE_EQ (x: Lisp_Object, y: Lisp_Object) -> bool { lisp_h_BASE_EQ (x, y) 
 pub fn EQ (x: Lisp_Object, y: Lisp_Object) -> bool {
     if BASE_EQ (x, y) {
         true
-    } else if likely (! /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*symbols_with_pos_enabled.as_mut_ptr ()) }) {
+    } else if likely (!(VECTORLIKEP (x) || VECTORLIKEP (y))
+        || ! /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*symbols_with_pos_enabled.as_mut_ptr ()) })
+    {
         false
     } else {
         { slow_eq (x, y) }
@@ -1135,7 +1139,18 @@ pub fn make_lisp_symbol (sym: *mut Lisp_Symbol) -> Lisp_Object {
 
 #[inline(always)]
 pub fn builtin_lisp_symbol (index: usize) -> Lisp_Object {
-    make_lisp_symbol_internal (/* SAFETY: `index < lispsym_count` for generated `Q*` accessors. */ unsafe { (lispsym.as_mut_ptr () as *mut Lisp_Symbol).add (index) })
+    #[cfg(feature = "isolate_vm")]
+    {
+        // Builtin symbol `Lisp_Object` is always the pure byte offset
+        // `index * size_of::<Lisp_Symbol>()` from `lispsym` base; computing directly avoids
+        // `lispsym` TLS lookups for constants such as `Qnil()` / `Qt()`.
+        let symoffset = (index.wrapping_mul (core::mem::size_of::<Lisp_Symbol> ())) as EMACS_INT;
+        TAG_PTR_INITIALLY (Lisp_Type::Lisp_Symbol, symoffset)
+    }
+    #[cfg(not(feature = "isolate_vm"))]
+    {
+        make_lisp_symbol_internal (/* SAFETY: `index < lispsym_count` for generated `Q*` accessors. */ unsafe { (lispsym.as_mut_ptr () as *mut Lisp_Symbol).add (index) })
+    }
 }
 
 #[inline(always)]

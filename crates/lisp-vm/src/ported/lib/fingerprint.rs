@@ -17,6 +17,7 @@ use std::ffi::c_uchar;
    object exports it as 32 bytes of data (`D _fingerprint`), which is what the definition
    below is; C's `volatile` qualifies every *access*, and a Rust reader spells that
    `read_volatile` at the access (no object-level qualifier exists).  */
+#[cfg(not(feature = "isolate_vm"))]
 #[used]
 #[unsafe(no_mangle)]
 pub static fingerprint: VmGlobal<[c_uchar; 32]> = VmGlobal::<[c_uchar; 32]>::new ([
@@ -29,3 +30,8 @@ pub static fingerprint: VmGlobal<[c_uchar; 32]> = VmGlobal::<[c_uchar; 32]>::new
    0xB8, 0x6C, 0xE2, 0x2B,
    0xB1, 0x24, 0xCE, 0xB0,
   ]);
+
+#[cfg(feature = "isolate_vm")]
+#[used]
+#[unsafe(no_mangle)]
+pub static fingerprint: VmGlobal<[c_uchar; 32]> = VmGlobal::<[c_uchar; 32]>::new (crate::VM_BUILD_FINGERPRINT);

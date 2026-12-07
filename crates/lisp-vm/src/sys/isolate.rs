@@ -16,6 +16,30 @@ use crate::sys::VmGlobal;
 
 static NEXT_ISOLATE_ID: AtomicU64 = AtomicU64::new(1);
 
+const FAST_CACHE_LEN: usize = 1024;
+const FAST_CACHE_MASK: usize = FAST_CACHE_LEN - 1;
+
+#[repr(C, align(32))]
+#[derive(Clone, Copy)]
+struct FastSlot {
+    key: usize,
+    ptr: *mut u8,
+    size: usize,
+    _pad: usize,
+}
+
+impl Default for FastSlot {
+    #[inline(always)]
+    fn default() -> Self {
+        Self {
+            key: 0,
+            ptr: ptr::null_mut(),
+            size: 0,
+            _pad: 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct GlobalSlot {
     key: usize,
@@ -53,9 +77,68 @@ struct OwnedAlloc {
     layout: Layout,
 }
 
+#[repr(C)]
+pub(crate) struct InlineHotValues {
+    pub(crate) current_thread: *mut crate::common::thread_state,
+    pub(crate) lexenv: crate::common::Lisp_Object,
+    pub(crate) max_lisp_eval_depth: crate::common::EMACS_INT,
+    pub(crate) lisp_eval_depth_reserve: crate::common::EMACS_INT,
+    pub(crate) quit_flag: crate::common::Lisp_Object,
+    pub(crate) inhibit_quit: crate::common::Lisp_Object,
+    pub(crate) autoload_queue: crate::common::Lisp_Object,
+    pub(crate) consing_until_gc: crate::common::EMACS_INT,
+    pub(crate) cons_cells_consed: crate::common::EMACS_INT,
+    pub(crate) cons_free_list: *mut crate::common::Lisp_Cons,
+    pub(crate) cons_block: *mut crate::alloc::cons_block,
+    pub(crate) cons_block_index: core::ffi::c_int,
+    pub(crate) gc_inhibited: crate::common::intptr_t,
+    pub(crate) gc_cons_threshold: crate::common::EMACS_INT,
+    pub(crate) dump_public: crate::common::pdumper_loaded_dump,
+    pub(crate) macroexp_dynvars: crate::common::Lisp_Object,
+    pub(crate) symbols_with_pos_enabled: bool,
+    pub(crate) debug_on_next_call: bool,
+    pub(crate) gc_in_progress: bool,
+    pub(crate) pending_signals: bool,
+}
+
+impl Default for InlineHotValues {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            current_thread: ptr::null_mut(),
+            lexenv: ptr::null_mut(),
+            max_lisp_eval_depth: 0,
+            lisp_eval_depth_reserve: 0,
+            quit_flag: ptr::null_mut(),
+            inhibit_quit: ptr::null_mut(),
+            autoload_queue: ptr::null_mut(),
+            consing_until_gc: 0,
+            cons_cells_consed: 0,
+            cons_free_list: ptr::null_mut(),
+            cons_block: ptr::null_mut(),
+            cons_block_index: 0,
+            gc_inhibited: 0,
+            gc_cons_threshold: 0,
+            dump_public: crate::common::pdumper_loaded_dump { start: 0, end: 0 },
+            macroexp_dynvars: ptr::null_mut(),
+            symbols_with_pos_enabled: false,
+            debug_on_next_call: false,
+            gc_in_progress: false,
+            pending_signals: false,
+        }
+    }
+}
+
 /// Owned per-isolate heap copies of `VmGlobal<T>` storage and bidirectional
 /// static <-> isolate address translation tables.
+#[repr(C)]
 pub struct IsolateContext {
+    fast_cache_ptr: *mut FastSlot,
+    pub(crate) hot_lispsym: *mut u8,
+    pub(crate) hot_buffer_defaults: *mut u8,
+    pub(crate) gc_ptr: *mut crate::gc_engine::IsolateGcState,
+    pub(crate) inline_hot: InlineHotValues,
+    fast_cache_buf: Box<[FastSlot]>,
     pub(crate) owner_id: u64,
     slots: Vec<GlobalSlot>,
     slot_count: usize,
@@ -72,9 +155,11 @@ pub struct IsolateContext {
     pub(crate) jit: Box<crate::jit::IsolateJitState>,
 }
 
-// SAFETY: Every allocation in `owned_allocs` and every slot pointer belongs exclusively to
-// this `IsolateContext` (initialized by copying immutable `.data`/`.bss` static templates).
-// An `IsolateContext` is only entered on one OS thread at a time via `IsolateScopeGuard`.
+// SAFETY: Every allocation in `owned_allocs` and every slot/hot pointer (`hot_lispsym`,
+// `hot_buffer_defaults`, `gc_ptr`, `inline_hot.*`) belongs exclusively to this heap-pinned
+// `Box<IsolateContext>` (initialized by copying immutable `.data`/`.bss` static templates),
+// and `fast_cache_ptr` points exclusively into `self.fast_cache_buf`. An `IsolateContext`
+// is only entered on one OS thread at a time via `IsolateScopeGuard`.
 unsafe impl Send for IsolateContext {}
 
 std::thread_local! {
@@ -114,11 +199,20 @@ impl Drop for IsolateScopeGuard {
 }
 
 impl IsolateContext {
-    /// Allocate a fresh per-isolate context with an 8192-slot open-addressed table.
+    /// Allocate a fresh heap-pinned per-isolate context with 2048-slot table, 1024-entry
+    /// L1 cache, and contiguous by-value `InlineHotValues`.
     pub fn new() -> Box<Self> {
-        Box::new(Self {
+        let mut fast_cache_buf = vec![FastSlot::default(); FAST_CACHE_LEN].into_boxed_slice();
+        let fast_cache_ptr = fast_cache_buf.as_mut_ptr();
+        let mut ctx = Box::new(Self {
+            fast_cache_ptr,
+            hot_lispsym: ptr::null_mut(),
+            hot_buffer_defaults: ptr::null_mut(),
+            gc_ptr: ptr::null_mut(),
+            inline_hot: InlineHotValues::default(),
+            fast_cache_buf,
             owner_id: NEXT_ISOLATE_ID.fetch_add(1, Ordering::Relaxed),
-            slots: vec![GlobalSlot::default(); 8192],
+            slots: vec![GlobalSlot::default(); 2048],
             slot_count: 0,
             intervals: Vec::with_capacity(2048),
             intervals_sorted: true,
@@ -131,7 +225,105 @@ impl IsolateContext {
             host_flags: crate::host_runtime::IsolateHostFlags::default(),
             gc: Box::new(crate::gc_engine::IsolateGcState::new()),
             jit: Box::new(crate::jit::IsolateJitState::new()),
-        })
+        });
+        ctx.gc_ptr = &raw mut *ctx.gc;
+        ctx.hot_lispsym = ctx.pre_register(&crate::lread::lispsym_def::lispsym) as *mut u8;
+        ctx.hot_buffer_defaults = ctx.pre_register(&crate::buffer::buffer_defaults) as *mut u8;
+        ctx.register_inline_slot(&crate::thread::current_thread, |h| &raw mut h.current_thread);
+        ctx.register_inline_slot(&crate::eval::Vinternal_interpreter_environment, |h| {
+            &raw mut h.lexenv
+        });
+        ctx.register_inline_slot(&crate::eval::max_lisp_eval_depth, |h| {
+            &raw mut h.max_lisp_eval_depth
+        });
+        ctx.register_inline_slot(&crate::eval::lisp_eval_depth_reserve, |h| {
+            &raw mut h.lisp_eval_depth_reserve
+        });
+        ctx.register_inline_slot(&crate::eval::Vquit_flag, |h| &raw mut h.quit_flag);
+        ctx.register_inline_slot(&crate::eval::Vinhibit_quit, |h| &raw mut h.inhibit_quit);
+        ctx.register_inline_slot(&crate::eval::Vautoload_queue, |h| &raw mut h.autoload_queue);
+        ctx.register_inline_slot(&crate::alloc::consing_until_gc, |h| {
+            &raw mut h.consing_until_gc
+        });
+        ctx.register_inline_slot(&crate::alloc::cons_cells_consed, |h| {
+            &raw mut h.cons_cells_consed
+        });
+        ctx.register_inline_slot(&crate::alloc::cons_free_list, |h| {
+            &raw mut h.cons_free_list
+        });
+        ctx.register_inline_slot(&crate::alloc::cons_block, |h| &raw mut h.cons_block);
+        ctx.register_inline_slot(&crate::alloc::cons_block_index, |h| {
+            &raw mut h.cons_block_index
+        });
+        ctx.register_inline_slot(&crate::alloc::garbage_collection_inhibited, |h| {
+            &raw mut h.gc_inhibited
+        });
+        ctx.register_inline_slot(&crate::alloc::gc_cons_threshold, |h| {
+            &raw mut h.gc_cons_threshold
+        });
+        ctx.register_inline_slot(&crate::pdumper::dump_public, |h| &raw mut h.dump_public);
+        ctx.register_inline_slot(&crate::lread::Vmacroexp__dynvars, |h| {
+            &raw mut h.macroexp_dynvars
+        });
+        ctx.register_inline_slot(&crate::data::symbols_with_pos_enabled, |h| {
+            &raw mut h.symbols_with_pos_enabled
+        });
+        ctx.register_inline_slot(&crate::eval::debug_on_next_call, |h| {
+            &raw mut h.debug_on_next_call
+        });
+        ctx.register_inline_slot(&crate::alloc::gc_in_progress, |h| &raw mut h.gc_in_progress);
+        ctx.register_inline_slot(&crate::keyboard::pending_signals, |h| {
+            &raw mut h.pending_signals
+        });
+        ctx
+    }
+
+    fn register_inline_slot<T>(
+        &mut self,
+        global: &'static VmGlobal<T>,
+        field_ptr: impl FnOnce(&mut InlineHotValues) -> *mut T,
+    ) {
+        let size = core::mem::size_of::<T>();
+        if size == 0 {
+            return;
+        }
+        let static_ptr = global.as_static_ptr() as *const u8;
+        let key = static_ptr as usize;
+        let dst = field_ptr(&mut self.inline_hot) as *mut u8;
+        let dst_addr = dst as usize;
+        // SAFETY: `static_ptr` is a `'static` `VmGlobal<T>` template of `size` bytes, and `dst`
+        // points to the non-overlapping inline slot of type `T` inside heap-pinned `Box<Self>`.
+        unsafe {
+            ptr::copy_nonoverlapping(static_ptr, dst, size);
+        }
+        self.intervals.push(IntervalEntry {
+            static_start: key,
+            static_end: key.saturating_add(size),
+            isolate_start: dst_addr,
+        });
+        self.intervals_sorted = false;
+        self.reverse_intervals.push(ReverseIntervalEntry {
+            isolate_start: dst_addr,
+            isolate_end: dst_addr.saturating_add(size),
+            static_start: key,
+        });
+        self.reverse_sorted = false;
+        self.insert_slot(key, dst, size);
+        let idx = Self::fast_hash(key);
+        // SAFETY: `idx < FAST_CACHE_LEN` and `self.fast_cache_ptr` points into `self.fast_cache_buf`.
+        unsafe {
+            *self.fast_cache_ptr.add(idx) = FastSlot {
+                key,
+                ptr: dst,
+                size,
+                _pad: 0,
+            };
+        }
+    }
+
+    #[inline(always)]
+    fn fast_hash(key: usize) -> usize {
+        (key ^ (key >> 3) ^ (key >> 11)) & FAST_CACHE_MASK
     }
 
     #[inline(always)]
@@ -142,7 +334,7 @@ impl IsolateContext {
     }
 
     fn grow_slots(&mut self) {
-        let new_cap = (self.slots.len() * 2).max(8192);
+        let new_cap = (self.slots.len() * 2).max(2048);
         let mask = new_cap - 1;
         let mut new_slots = vec![GlobalSlot::default(); new_cap];
         for slot in &self.slots {
@@ -226,21 +418,52 @@ impl IsolateContext {
 
     /// Return this isolate's copy of `[static_ptr, static_ptr + size)`, allocating and
     /// cloning the static template bytes on first access.
-    #[inline]
+    #[inline(always)]
     pub fn get_or_alloc(&mut self, static_ptr: *const u8, size: usize, align: usize) -> *mut u8 {
+        let key = static_ptr as usize;
+        let idx = Self::fast_hash(key);
+        // SAFETY: `self.fast_cache_ptr` points to `FAST_CACHE_LEN` initialized `FastSlot`s
+        // owned by `self.fast_cache_buf` for the lifetime of `self`; `idx < FAST_CACHE_LEN`.
+        let slot = unsafe { *self.fast_cache_ptr.add(idx) };
+        if slot.key == key && slot.size >= size && size != 0 {
+            return slot.ptr;
+        }
+        self.get_or_alloc_slow(static_ptr, size, align, idx)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_or_alloc_slow(
+        &mut self,
+        static_ptr: *const u8,
+        size: usize,
+        align: usize,
+        idx: usize,
+    ) -> *mut u8 {
         if size == 0 {
             return core::ptr::without_provenance_mut(align.max(1));
         }
         let key = static_ptr as usize;
         debug_assert!(key != 0);
-        if let Some((ptr, existing_size)) = self.find_exact(key) {
+        let (ptr, cached_size) = if let Some((ptr, existing_size)) = self.find_exact(key) {
             assert!(
                 existing_size >= size,
                 "isolate_vm: undersized pre-allocation at {key:#x}: existing={existing_size} < requested={size}"
             );
-            return ptr;
+            (ptr, existing_size)
+        } else {
+            (self.alloc_and_insert(static_ptr, size, align), size)
+        };
+        // SAFETY: `idx < FAST_CACHE_LEN` and `self.fast_cache_ptr` is uniquely borrowed via `&mut self`.
+        unsafe {
+            *self.fast_cache_ptr.add(idx) = FastSlot {
+                key,
+                ptr,
+                size: cached_size,
+                _pad: 0,
+            };
         }
-        self.alloc_and_insert(static_ptr, size, align)
+        ptr
     }
 
     #[cold]
@@ -418,17 +641,38 @@ impl IsolateContext {
     /// Idempotently resolve a `DEFVAR_*` forwarding or `defsubr` pointer into this isolate:
     /// returns already-isolated pointers unchanged, resolves exact/interior static slots,
     /// and allocates an isolate copy for untouched standalone `VmGlobal<T>` pointers.
-    #[inline]
+    #[inline(always)]
     pub fn resolve_fwd_ptr(&mut self, ptr: *mut u8, size: usize, align: usize) -> *mut u8 {
         if ptr.is_null() || size == 0 {
             return ptr;
         }
         let addr = ptr as usize;
+        let lex_iso = (&raw mut self.inline_hot.lexenv) as *mut u8;
+        if addr == lex_iso as usize
+            || addr == crate::eval::Vinternal_interpreter_environment.as_static_ptr() as usize
+        {
+            return lex_iso;
+        }
+        let idx = Self::fast_hash(addr);
+        // SAFETY: `idx < FAST_CACHE_LEN` and `self.fast_cache_ptr` is valid for `self`.
+        let slot = unsafe { *self.fast_cache_ptr.add(idx) };
+        if slot.key == addr && slot.size >= size {
+            return slot.ptr;
+        }
         if let Some((exact, existing_size)) = self.find_exact(addr) {
             assert!(
                 existing_size >= size,
                 "isolate_vm: undersized forwarding slot at {addr:#x}: existing={existing_size} < requested={size}"
             );
+            // SAFETY: `idx < FAST_CACHE_LEN` and `self.fast_cache_ptr` is uniquely borrowed via `&mut self`.
+            unsafe {
+                *self.fast_cache_ptr.add(idx) = FastSlot {
+                    key: addr,
+                    ptr: exact,
+                    size: existing_size,
+                    _pad: 0,
+                };
+            }
             return exact;
         }
         self.resolve_fwd_ptr_cold(ptr, size, align)
@@ -441,12 +685,6 @@ impl IsolateContext {
             return ptr;
         }
         self.alloc_and_insert(ptr as *const u8, size, align)
-    }
-}
-
-impl Default for IsolateContext {
-    fn default() -> Self {
-        *Self::new()
     }
 }
 
@@ -499,9 +737,9 @@ pub(crate) unsafe fn current_isolate_gc_ptr() -> Option<*mut crate::gc_engine::I
     if ctx.is_null() {
         None
     } else {
-        // SAFETY: `ctx` points to this thread's active `IsolateContext`; callers keep borrows short
-        // and never hold `&mut IsolateGcState` across re-entrant Lisp/JIT/GC callbacks.
-        Some(unsafe { &raw mut *(*ctx).gc })
+        // SAFETY: `ctx` points to this thread's active `IsolateContext`; `gc_ptr` mirrors
+        // `&raw mut *ctx.gc` initialized in `IsolateContext::new()`.
+        Some(unsafe { (*ctx).gc_ptr })
     }
 }
 
@@ -533,7 +771,7 @@ pub fn with_current_isolate<R>(f: impl FnOnce(&mut IsolateContext) -> R) -> Opti
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn get_or_alloc_for_current_isolate(
     static_ptr: *const u8,
     size: usize,
@@ -543,8 +781,167 @@ pub(crate) fn get_or_alloc_for_current_isolate(
     if ctx.is_null() {
         return static_ptr as *mut u8;
     }
-    // SAFETY: `ctx` points to this thread's active `IsolateContext`.
-    unsafe { (*ctx).get_or_alloc(static_ptr, size, align) }
+    // SAFETY: `ctx` is uniquely entered on the current thread and heap-pinned in `Box<IsolateContext>`.
+    // All inline slots (`inline_hot.*`), `hot_lispsym`, and `hot_buffer_defaults` are registered in
+    // `IsolateContext::new()` with exact static sizes, and raw field projections avoid aliasing references.
+    unsafe {
+        if core::ptr::eq(
+            static_ptr,
+            crate::thread::current_thread.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::thread::current_thread)
+        {
+            return (&raw mut (*ctx).inline_hot.current_thread) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::lread::lispsym_def::lispsym.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::lread::lispsym_def::lispsym)
+        {
+            return (*ctx).hot_lispsym;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::buffer::buffer_defaults.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::buffer::buffer_defaults)
+        {
+            return (*ctx).hot_buffer_defaults;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::eval::Vinternal_interpreter_environment.as_static_ptr() as *const u8,
+        ) && size
+            <= core::mem::size_of_val(&crate::eval::Vinternal_interpreter_environment)
+        {
+            return (&raw mut (*ctx).inline_hot.lexenv) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::data::symbols_with_pos_enabled.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::data::symbols_with_pos_enabled)
+        {
+            return (&raw mut (*ctx).inline_hot.symbols_with_pos_enabled) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::eval::max_lisp_eval_depth.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::eval::max_lisp_eval_depth)
+        {
+            return (&raw mut (*ctx).inline_hot.max_lisp_eval_depth) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::eval::lisp_eval_depth_reserve.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::eval::lisp_eval_depth_reserve)
+        {
+            return (&raw mut (*ctx).inline_hot.lisp_eval_depth_reserve) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::eval::Vquit_flag.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::eval::Vquit_flag)
+        {
+            return (&raw mut (*ctx).inline_hot.quit_flag) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::eval::Vinhibit_quit.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::eval::Vinhibit_quit)
+        {
+            return (&raw mut (*ctx).inline_hot.inhibit_quit) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::eval::debug_on_next_call.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::eval::debug_on_next_call)
+        {
+            return (&raw mut (*ctx).inline_hot.debug_on_next_call) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::eval::Vautoload_queue.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::eval::Vautoload_queue)
+        {
+            return (&raw mut (*ctx).inline_hot.autoload_queue) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::alloc::consing_until_gc.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::alloc::consing_until_gc)
+        {
+            return (&raw mut (*ctx).inline_hot.consing_until_gc) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::alloc::cons_cells_consed.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::alloc::cons_cells_consed)
+        {
+            return (&raw mut (*ctx).inline_hot.cons_cells_consed) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::alloc::cons_free_list.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::alloc::cons_free_list)
+        {
+            return (&raw mut (*ctx).inline_hot.cons_free_list) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::alloc::cons_block.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::alloc::cons_block)
+        {
+            return (&raw mut (*ctx).inline_hot.cons_block) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::alloc::cons_block_index.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::alloc::cons_block_index)
+        {
+            return (&raw mut (*ctx).inline_hot.cons_block_index) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::alloc::gc_in_progress.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::alloc::gc_in_progress)
+        {
+            return (&raw mut (*ctx).inline_hot.gc_in_progress) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::alloc::garbage_collection_inhibited.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::alloc::garbage_collection_inhibited)
+        {
+            return (&raw mut (*ctx).inline_hot.gc_inhibited) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::alloc::gc_cons_threshold.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::alloc::gc_cons_threshold)
+        {
+            return (&raw mut (*ctx).inline_hot.gc_cons_threshold) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::pdumper::dump_public.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::pdumper::dump_public)
+        {
+            return (&raw mut (*ctx).inline_hot.dump_public) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::lread::Vmacroexp__dynvars.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::lread::Vmacroexp__dynvars)
+        {
+            return (&raw mut (*ctx).inline_hot.macroexp_dynvars) as *mut u8;
+        }
+        if core::ptr::eq(
+            static_ptr,
+            crate::keyboard::pending_signals.as_static_ptr() as *const u8,
+        ) && size <= core::mem::size_of_val(&crate::keyboard::pending_signals)
+        {
+            return (&raw mut (*ctx).inline_hot.pending_signals) as *mut u8;
+        }
+        (*ctx).get_or_alloc(static_ptr, size, align)
+    }
 }
 
 /// Pre-register a static `VmGlobal<T>` on the current isolate (no-op when no isolate is active).
@@ -800,5 +1197,141 @@ mod tests {
         }
         assert_eq!(ZST_ADJACENT_TEST.get(), 12345);
         assert_eq!(iso.resolve_ptr(addr) as *mut i64, iso_ptr);
+    }
+
+    #[test]
+    fn fast_cache_hit_eviction_and_undersized_check() {
+        static CACHE_ARRAY: VmGlobal<[u64; FAST_CACHE_LEN + 2]> =
+            VmGlobal::new([0u64; FAST_CACHE_LEN + 2]);
+        static CACHE_UNDER: VmGlobal<CompositeGlobal> = VmGlobal::new(CompositeGlobal {
+            head: 1,
+            tail: 2,
+        });
+
+        let mut iso = IsolateContext::new();
+        // Direct-mapped hit and collision/eviction refill across matching `fast_hash` indices.
+        let mut ptrs = Vec::new();
+        for i in [0usize, 1, FAST_CACHE_LEN] {
+            // SAFETY: Computing element pointer within static array bounds.
+            let elem_static =
+                unsafe { (CACHE_ARRAY.as_static_ptr() as *const u64).add(i) as *const u8 };
+            let p1 = iso.get_or_alloc(elem_static, 8, 8);
+            let p2 = iso.get_or_alloc(elem_static, 8, 8);
+            assert_eq!(p1, p2);
+            ptrs.push((elem_static, p1));
+        }
+        for (elem_static, p1) in ptrs {
+            assert_eq!(iso.get_or_alloc(elem_static, 8, 8), p1);
+        }
+
+        // Smaller cached lookup must still panic loudly if a larger size is later requested.
+        let under_static = CACHE_UNDER.as_static_ptr() as *const u8;
+        let _ = iso.get_or_alloc(under_static, 8, 8);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = iso.get_or_alloc(under_static, core::mem::size_of::<CompositeGlobal>(), 8);
+        }));
+        assert!(caught.is_err(), "expected undersized cached lookup panic");
+    }
+
+    #[test]
+    fn hot_globals_match_pre_register_and_stay_isolated() {
+        let mut iso_a = IsolateContext::new();
+        let mut iso_b = IsolateContext::new();
+
+        {
+            // SAFETY: `iso_a` is uniquely owned by this test and stays pinned for the scope of `_guard`.
+            let _guard = unsafe { IsolateScopeGuard::enter(&raw mut *iso_a) };
+            let lex_a = (&raw const iso_a.inline_hot.lexenv) as *mut u8;
+            let swp_a = (&raw const iso_a.inline_hot.symbols_with_pos_enabled) as *mut u8;
+            let cug_a = (&raw const iso_a.inline_hot.consing_until_gc) as *mut u8;
+            assert_eq!(
+                crate::eval::Vinternal_interpreter_environment.as_mut_ptr() as *mut u8,
+                lex_a
+            );
+            assert_eq!(
+                crate::data::symbols_with_pos_enabled.as_mut_ptr() as *mut u8,
+                swp_a
+            );
+            assert_eq!(
+                crate::alloc::consing_until_gc.as_mut_ptr() as *mut u8,
+                cug_a
+            );
+            assert_eq!(
+                crate::alloc::cons_cells_consed.as_mut_ptr() as *mut u8,
+                (&raw const iso_a.inline_hot.cons_cells_consed) as *mut u8
+            );
+            assert_eq!(
+                crate::alloc::cons_free_list.as_mut_ptr() as *mut u8,
+                (&raw const iso_a.inline_hot.cons_free_list) as *mut u8
+            );
+            assert_eq!(
+                crate::alloc::cons_block.as_mut_ptr() as *mut u8,
+                (&raw const iso_a.inline_hot.cons_block) as *mut u8
+            );
+            assert_eq!(
+                crate::alloc::cons_block_index.as_mut_ptr() as *mut u8,
+                (&raw const iso_a.inline_hot.cons_block_index) as *mut u8
+            );
+            assert_eq!(
+                crate::alloc::cons_block_index.get(),
+                crate::alloc::CONS_BLOCK_SIZE as core::ffi::c_int
+            );
+            assert_eq!(
+                crate::pdumper::dump_public.as_mut_ptr() as *mut u8,
+                (&raw const iso_a.inline_hot.dump_public) as *mut u8
+            );
+            assert_eq!(
+                crate::lread::Vmacroexp__dynvars.as_mut_ptr() as *mut u8,
+                (&raw const iso_a.inline_hot.macroexp_dynvars) as *mut u8
+            );
+            assert_ne!(
+                lex_a,
+                crate::eval::Vinternal_interpreter_environment.as_static_ptr() as *mut u8
+            );
+            let static_lex =
+                crate::eval::Vinternal_interpreter_environment.as_static_ptr() as *const u8;
+            assert_eq!(resolve_global_ptr(static_lex), lex_a);
+            assert_eq!(isolate_to_static(lex_a), static_lex);
+            assert_eq!(
+                resolve_fwd_ptr(static_lex as *mut u8),
+                lex_a,
+                "static lexenv forwarding pointer must map to inline_hot.lexenv"
+            );
+            assert_eq!(
+                resolve_fwd_ptr(lex_a),
+                lex_a,
+                "already-isolated lexenv forwarding pointer must be idempotent"
+            );
+            assert_eq!(
+                crate::buffer::buffer_defaults.as_mut_ptr() as *mut u8,
+                iso_a.hot_buffer_defaults
+            );
+            let qt = crate::common::Qt();
+            assert_eq!(crate::common::Qnil(), ptr::null_mut());
+            assert_eq!(
+                qt,
+                // SAFETY: `hot_lispsym` allocates the full `lispsym` array so slot index 1 (`Qt`) is in bounds.
+                crate::common::make_lisp_symbol_internal(unsafe {
+                    (iso_a.hot_lispsym as *mut crate::common::Lisp_Symbol).add(1)
+                })
+            );
+            assert_eq!(
+                crate::common::XBARE_SYMBOL(qt) as usize,
+                iso_a.hot_lispsym as usize + core::mem::size_of::<crate::common::Lisp_Symbol>()
+            );
+            crate::eval::max_lisp_eval_depth.set(4242);
+            assert_eq!(crate::eval::max_lisp_eval_depth.get(), 4242);
+        }
+
+        {
+            // SAFETY: `iso_b` is uniquely owned by this test and stays pinned for the scope of `_guard`.
+            let _guard = unsafe { IsolateScopeGuard::enter(&raw mut *iso_b) };
+            assert_ne!(
+                (&raw const iso_a.inline_hot.lexenv) as usize,
+                (&raw const iso_b.inline_hot.lexenv) as usize
+            );
+            assert_ne!(iso_a.hot_lispsym, iso_b.hot_lispsym);
+            assert_ne!(crate::eval::max_lisp_eval_depth.get(), 4242);
+        }
     }
 }

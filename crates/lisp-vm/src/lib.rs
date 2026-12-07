@@ -30,6 +30,7 @@
 
 pub mod sys;
 pub use sys::globals_cell::VmGlobal;
+include!(concat!(env!("OUT_DIR"), "/vm_fingerprint.rs"));
 #[macro_use] pub(crate) mod sys_common;
 #[macro_use] pub(crate) mod common;
 

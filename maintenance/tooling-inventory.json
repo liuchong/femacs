@@ -7143,7 +7143,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 11835,
+      "bytes": 11860,
       "decision": "retain",
       "family": "verification",
       "path": "tools/bench-phase3-3axis.el",
@@ -7156,7 +7156,7 @@
       ],
       "reason": "owned pure-Elisp Phase 3 three-axis interpreter/bytecode/Cranelift+GC latency benchmark runner; explicit reader retained",
       "replacement": null,
-      "sha256": "f1ce7504d2c55fdc7101c9dafe72b0add3d9f8fcdb619a2556c73c3a3b452d59",
+      "sha256": "ba3654ea82d7c18d2de750c257198a69139172c211fa2b5cb463f951b7296382",
       "uncertainty": null
     },
     {
@@ -7225,6 +7225,23 @@
       "reason": "owned pure-Elisp Phase 4 modern TTY (DEC 2026 / CSI u / TrueColor / Undercurl / Sixel / APC / OSC 52/8) live PTY acceptance runner; explicit reader retained",
       "replacement": null,
       "sha256": "3c4f380a5c76af0e1e56da19ce4676cf1f4eff8c678b3094c35c65149423847e",
+      "uncertainty": null
+    },
+    {
+      "bytes": 17193,
+      "decision": "retain",
+      "family": "verification",
+      "path": "tools/bench-vs-reference-vm.el",
+      "readers": [
+        {
+          "anchor": "bench-vs-reference-vm.el",
+          "kind": "current explicit dispatch/import/documented invocation",
+          "path": "docs/status.md"
+        }
+      ],
+      "reason": "owned pure-Elisp unified multi-engine VM/GC/JIT/No-GIL superiority benchmark and regression gate; explicit reader retained",
+      "replacement": null,
+      "sha256": "da973120bf2e536b21c15865e8f7aaf5631c7e150dbcc80b358c228734dc1572",
       "uncertainty": null
     }
   ],

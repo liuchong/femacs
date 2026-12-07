@@ -1216,6 +1216,24 @@ impl Drop for IsolateJitState {
 }
 
 #[cfg(feature = "isolate_vm")]
+#[cold]
+#[inline(never)]
+unsafe fn fallback_jit_ptr() -> *mut IsolateJitState {
+    std::thread_local! {
+        static FALLBACK_JIT: core::cell::UnsafeCell<Option<Box<IsolateJitState>>> =
+            const { core::cell::UnsafeCell::new(None) };
+    }
+    FALLBACK_JIT.with(|cell| {
+        // SAFETY: Thread-local fallback JIT box is accessed only on the owning thread; no re-entrant mutable alias is held across this initializer.
+        unsafe {
+            let opt = &mut *cell.get();
+            let boxed = opt.get_or_insert_with(|| Box::new(IsolateJitState::new()));
+            &raw mut **boxed
+        }
+    })
+}
+
+#[cfg(feature = "isolate_vm")]
 #[inline(always)]
 pub(crate) unsafe fn current_jit_ptr() -> *mut IsolateJitState {
     // SAFETY: Fast path reads active `IsolateContext.jit`; falls back to TLS box when unit tests
@@ -1223,15 +1241,8 @@ pub(crate) unsafe fn current_jit_ptr() -> *mut IsolateJitState {
     if let Some(ptr) = unsafe { crate::sys::isolate::current_isolate_jit_ptr() } {
         return ptr;
     }
-    std::thread_local! {
-        static FALLBACK_JIT: core::cell::UnsafeCell<Option<Box<IsolateJitState>>> =
-            const { core::cell::UnsafeCell::new(None) };
-    }
-    FALLBACK_JIT.with(|cell| unsafe {
-        let opt = &mut *cell.get();
-        let boxed = opt.get_or_insert_with(|| Box::new(IsolateJitState::new()));
-        &raw mut **boxed
-    })
+    // SAFETY: Fallback helper initializes and returns the thread-local JIT box.
+    unsafe { fallback_jit_ptr() }
 }
 
 #[cfg(not(feature = "isolate_vm"))]
@@ -1975,6 +1986,7 @@ unsafe fn compile_and_insert(
         let ptr = fam_base(core::ptr::addr_of_mut!((*XVECTOR(vector)).contents)) as *const u64;
         (len, ptr, core::slice::from_raw_parts(ptr, len).to_vec())
     };
+    // SAFETY: Executed on the owning Lisp thread under VM lock where static symbol `Qt` is initialized.
     let qt_raw = unsafe { Qt() as u64 };
     let res = compiler::compile_bytecode(
         code_slice,
@@ -1988,6 +2000,7 @@ unsafe fn compile_and_insert(
     );
     let elapsed_ns = t0.elapsed().as_nanos() as u64;
 
+    // SAFETY: Owning Lisp thread holds exclusive access to the active isolate's JIT state; no other borrow is live here.
     let jit = unsafe { &mut *current_jit_ptr() };
     jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
     jit.record_bytestr_bloom(bytestr);
@@ -2465,6 +2478,29 @@ DEFUN!(
         Qnil()
     }
 );
+
+/// Read-only per-isolate JIT telemetry snapshot for embedder diagnostics (`C19`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct JitRuntimeSnapshot {
+    pub enabled: bool,
+    pub compiles: u64,
+    pub hits: u64,
+    pub leaf_hits: u64,
+    pub osr_hits: u64,
+}
+
+#[inline]
+pub(crate) fn snapshot_stats() -> JitRuntimeSnapshot {
+    // SAFETY: Short-scoped read of the active isolate's JIT telemetry on the VM thread.
+    let jit = unsafe { &*current_jit_ptr() };
+    JitRuntimeSnapshot {
+        enabled: is_jit_enabled(),
+        compiles: jit.compiles,
+        hits: jit.hits,
+        leaf_hits: jit.leaf_hits,
+        osr_hits: jit.osr_hits,
+    }
+}
 
 /// Register Cranelift JIT/AOT Lisp subrs.
 #[unsafe(no_mangle)]

@@ -626,42 +626,42 @@ DEFUN! ("prog1", Fprog1, Sprog1, 1, UNEVALLED, 0,
 #[inline(always)]
 fn assq_lexenv (key: Lisp_Object, alist: Lisp_Object) -> Lisp_Object
 {
-  {
+  // SAFETY: `symbols_with_pos_enabled` is a live VM global bool on the active Lisp thread.
+  if unsafe { *symbols_with_pos_enabled.as_ptr () }
+    { return Fassq (key, alist); }
   let mut tail: Lisp_Object = alist;
   let mut steps: ptrdiff_t = 0;
   while CONSP (tail) && steps < 64
     {
       let elt: Lisp_Object = XCAR (tail);
-      if CONSP (elt) && EQ (XCAR (elt), key)
-	{ return elt; }
+      if CONSP (elt) && BASE_EQ (XCAR (elt), key)
+        { return elt; }
       tail = XCDR (tail);
       steps += 1;
     }
   if NILP (tail)
     { return Qnil (); }
-  return Fassq (key, alist);
-
-  }
+  Fassq (key, alist)
 }
 
 #[inline(always)]
 fn memq_lexenv (elt: Lisp_Object, list: Lisp_Object) -> Lisp_Object
 {
-  {
+  // SAFETY: `symbols_with_pos_enabled` is a live VM global bool on the active Lisp thread.
+  if unsafe { *symbols_with_pos_enabled.as_ptr () }
+    { return Fmemq (elt, list); }
   let mut tail: Lisp_Object = list;
   let mut steps: ptrdiff_t = 0;
   while CONSP (tail) && steps < 64
     {
-      if EQ (XCAR (tail), elt)
-	{ return tail; }
+      if BASE_EQ (XCAR (tail), elt)
+        { return tail; }
       tail = XCDR (tail);
       steps += 1;
     }
   if NILP (tail)
     { return Qnil (); }
-  return Fmemq (elt, list);
-
-  }
+  Fmemq (elt, list)
 }
 
 #[inline(always)]
@@ -2817,27 +2817,146 @@ unsafe fn eval_sub_arg_fast (form: Lisp_Object) -> Lisp_Object
   unsafe {
     if FIXNUMP (form)
       { return form; }
+    if CONSP (form)
+      { return eval_sub (form); }
+    if BARE_SYMBOL_P (form)
+      {
+        let lex_binding: Lisp_Object
+          = assq_lexenv (form, (*Vinternal_interpreter_environment.as_mut_ptr ()));
+        if !NILP (lex_binding)
+          { return XCDR (lex_binding); }
+        let s: *mut Lisp_Symbol = XBARE_SYMBOL (form);
+        if (((*s).u.s.bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT) == SYMBOL_PLAINVAL
+          {
+            let v: Lisp_Object = (*s).u.s.val.value;
+            if !BASE_EQ (v, Qunbound ())
+              { return v; }
+          }
+        return Fsymbol_value (form);
+      }
     if SYMBOLP (form)
       {
         let lex_binding: Lisp_Object
           = assq_lexenv (form, (*Vinternal_interpreter_environment.as_mut_ptr ()));
         if !NILP (lex_binding)
           { return XCDR (lex_binding); }
-        if BARE_SYMBOL_P (form)
-          {
-            let s: *mut Lisp_Symbol = XBARE_SYMBOL (form);
-            if (((*s).u.s.bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT) == SYMBOL_PLAINVAL
-              {
-                let v: Lisp_Object = (*s).u.s.val.value;
-                if !BASE_EQ (v, Qunbound ())
-                  { return v; }
-              }
-          }
         return Fsymbol_value (form);
       }
-    if !CONSP (form)
-      { return form; }
-    eval_sub (form)
+    form
+  }
+}
+
+#[inline(always)]
+unsafe fn eval_leaf_atom_fixnum (x: Lisp_Object, lexenv: Lisp_Object) -> Option<EMACS_INT>
+{
+  // SAFETY: Called inside `eval_sub` on the active Lisp thread; reads lexenv or plainval symbol value with no mutation.
+  unsafe {
+    if FIXNUMP (x)
+      { return Some (XFIXNUM (x)); }
+    if BARE_SYMBOL_P (x)
+      {
+        let b: Lisp_Object = assq_lexenv (x, lexenv);
+        if !NILP (b)
+          {
+            let v: Lisp_Object = XCDR (b);
+            return if FIXNUMP (v) { Some (XFIXNUM (v)) } else { None };
+          }
+        let s: *mut Lisp_Symbol = XBARE_SYMBOL (x);
+        if (((*s).u.s.bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT) == SYMBOL_PLAINVAL
+          {
+            let v: Lisp_Object = (*s).u.s.val.value;
+            return if FIXNUMP (v) { Some (XFIXNUM (v)) } else { None };
+          }
+      }
+    None
+  }
+}
+
+#[inline(always)]
+unsafe fn try_eval_leaf_fixnum_subr (form: Lisp_Object, lexenv: Lisp_Object,
+                                     allow_nested: bool) -> Option<Lisp_Object>
+{
+  // SAFETY: Called inside `eval_sub` on a `CONSP(form)` with `depth + 1 <= max_lisp_eval_depth` and `!debug_on_next_call`.
+  // Verifies exact built-in C subr identity (`Fadd1`/`Fsub1`/`Flss`/`Fleq`/`Fplus`/`Fminus`/`Flogand`), arity, and fixnum bounds.
+  unsafe {
+    let op: Lisp_Object = XCAR (form);
+    if !BARE_SYMBOL_P (op) || NILP (op)
+      { return None; }
+    let fun: Lisp_Object = (*XBARE_SYMBOL (op)).u.s.function;
+    if !SUBRP (fun) || NATIVE_COMP_FUNCTION_DYNP (fun)
+      { return None; }
+    let args: Lisp_Object = XCDR (form);
+    if !CONSP (args)
+      { return None; }
+    let rest: Lisp_Object = XCDR (args);
+    let subr: *mut Lisp_Subr = XSUBR (fun);
+
+    if NILP (rest) && (*subr).max_args == 1
+      {
+        let fptr: usize = ((*subr).function.a1?) as usize;
+        if fptr == (Fadd1 as unsafe extern "C-unwind" fn (Lisp_Object) -> Lisp_Object) as usize
+          {
+            let a0: EMACS_INT = eval_leaf_atom_fixnum (XCAR (args), lexenv)?;
+            let r: EMACS_INT = a0.checked_add (1)?;
+            if r <= MOST_POSITIVE_FIXNUM
+              { return Some (make_fixnum (r)); }
+          }
+        else if fptr == (Fsub1 as unsafe extern "C-unwind" fn (Lisp_Object) -> Lisp_Object) as usize
+          {
+            let a0: EMACS_INT = eval_leaf_atom_fixnum (XCAR (args), lexenv)?;
+            let r: EMACS_INT = a0.checked_sub (1)?;
+            if r >= MOST_NEGATIVE_FIXNUM
+              { return Some (make_fixnum (r)); }
+          }
+        return None;
+      }
+
+    if CONSP (rest) && NILP (XCDR (rest)) && ((*subr).max_args as isize) == MANY
+      {
+        let fptr: usize = ((*subr).function.aMANY?) as usize;
+        let is_lss: bool = fptr == (Flss as unsafe extern "C-unwind" fn (isize, *mut Lisp_Object) -> Lisp_Object) as usize;
+        let is_leq: bool = fptr == (Fleq as unsafe extern "C-unwind" fn (isize, *mut Lisp_Object) -> Lisp_Object) as usize;
+        let is_plus: bool = fptr == (Fplus as unsafe extern "C-unwind" fn (isize, *mut Lisp_Object) -> Lisp_Object) as usize;
+        let is_minus: bool = fptr == (Fminus as unsafe extern "C-unwind" fn (isize, *mut Lisp_Object) -> Lisp_Object) as usize;
+        let is_logand: bool = fptr == (Flogand as unsafe extern "C-unwind" fn (isize, *mut Lisp_Object) -> Lisp_Object) as usize;
+        if !(is_lss || is_leq || is_plus || is_minus || is_logand)
+          { return None; }
+
+        let arg0: Lisp_Object = XCAR (args);
+        let arg1: Lisp_Object = XCAR (rest);
+        let a0: EMACS_INT = eval_leaf_atom_fixnum (arg0, lexenv)?;
+        let a1: EMACS_INT = if let Some (v) = eval_leaf_atom_fixnum (arg1, lexenv)
+          { v }
+        else if allow_nested && CONSP (arg1)
+          {
+            let nested: Lisp_Object = try_eval_leaf_fixnum_subr (arg1, lexenv, false)?;
+            if FIXNUMP (nested) { XFIXNUM (nested) } else { return None; }
+          }
+        else
+          { return None; };
+
+        if is_lss
+          { return Some (if a0 < a1 { Qt () } else { Qnil () }); }
+        if is_leq
+          { return Some (if a0 <= a1 { Qt () } else { Qnil () }); }
+        if is_plus
+          {
+            let r: EMACS_INT = a0.checked_add (a1)?;
+            if (MOST_NEGATIVE_FIXNUM..=MOST_POSITIVE_FIXNUM).contains (&r)
+              { return Some (make_fixnum (r)); }
+            return None;
+          }
+        if is_minus
+          {
+            let r: EMACS_INT = a0.checked_sub (a1)?;
+            if (MOST_NEGATIVE_FIXNUM..=MOST_POSITIVE_FIXNUM).contains (&r)
+              { return Some (make_fixnum (r)); }
+            return None;
+          }
+        return Some (make_fixnum (a0 & a1));
+      }
+
+    None
   }
 }
 
@@ -2849,34 +2968,50 @@ pub extern "C-unwind" fn eval_sub (form: Lisp_Object) -> Lisp_Object
   // SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`.
   unsafe {
   let mut form: Lisp_Object = form;   // C assigns to its parameter
-  if FIXNUMP (form)
-    { return form; }
-  if SYMBOLP (form)
+  if !CONSP (form)
     {
-      /* Look up its binding in the lexical environment.
-	 We do not pay attention to the declared_special flag here, since we
-	 already did that when let-binding the variable.  */
-      let lex_binding: Lisp_Object
-	= assq_lexenv (form, (*Vinternal_interpreter_environment.as_mut_ptr ()));
-      if !NILP (lex_binding)
-	{ return XCDR (lex_binding); }
       if BARE_SYMBOL_P (form)
-	{
-	  let s: *mut Lisp_Symbol = XBARE_SYMBOL (form);
-	  if (((*s).u.s.bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT) == SYMBOL_PLAINVAL
-	    {
-	      let v: Lisp_Object = (*s).u.s.val.value;
-	      if !BASE_EQ (v, Qunbound ())
-		{ return v; }
-	    }
-	}
+        {
+          /* Look up its binding in the lexical environment.
+             We do not pay attention to the declared_special flag here, since we
+             already did that when let-binding the variable.  */
+          let lex_binding: Lisp_Object
+            = assq_lexenv (form, (*Vinternal_interpreter_environment.as_mut_ptr ()));
+          if !NILP (lex_binding)
+            { return XCDR (lex_binding); }
+          let s: *mut Lisp_Symbol = XBARE_SYMBOL (form);
+          if (((*s).u.s.bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT) == SYMBOL_PLAINVAL
+            {
+              let v: Lisp_Object = (*s).u.s.val.value;
+              if !BASE_EQ (v, Qunbound ())
+                { return v; }
+            }
+          return Fsymbol_value (form);
+        }
+      if FIXNUMP (form) || !SYMBOLP (form)
+        { return form; }
+      let lex_binding: Lisp_Object
+        = assq_lexenv (form, (*Vinternal_interpreter_environment.as_mut_ptr ()));
+      if !NILP (lex_binding)
+        { return XCDR (lex_binding); }
       return Fsymbol_value (form);
     }
 
-  if !CONSP (form)
-    { return form; }
-
   maybe_quit ();
+  if !(*debug_on_next_call.as_mut_ptr ())
+    {
+      let depth: EMACS_INT = lisp_eval_depth! () as EMACS_INT;
+      let max_depth: EMACS_INT = (*max_lisp_eval_depth.as_mut_ptr ());
+      if depth + 1 <= max_depth
+        {
+          let lexenv: Lisp_Object = (*Vinternal_interpreter_environment.as_mut_ptr ());
+          if let Some (leaf_val) = try_eval_leaf_fixnum_subr (form, lexenv, depth + 2 <= max_depth)
+            {
+              maybe_gc ();
+              return leaf_val;
+            }
+        }
+    }
 
   lisp_eval_depth! () += 1;
   if lisp_eval_depth! () as EMACS_INT > (*max_lisp_eval_depth.as_mut_ptr ())
@@ -3761,7 +3896,19 @@ DEFUN! ("funcall", Ffuncall, Sfuncall, 1, MANY, 0,
   if (*debug_on_next_call.as_mut_ptr ())
     { do_debug_on_call (Qlambda (), count); }
 
-  let mut val: Lisp_Object = funcall_general (*args.offset (0), nargs - 1, args.offset (1));
+  let fun0: Lisp_Object = *args.offset (0);
+  let mut val: Lisp_Object = if CLOSUREP (fun0)
+    {
+      let syms_left: Lisp_Object = AREF (fun0, CLOSURE_ARGLIST as isize);
+      if FIXNUMP (syms_left)
+        { exec_byte_code (fun0, XFIXNUM (syms_left), nargs - 1, args.offset (1)) }
+      else
+        { funcall_lambda (fun0, nargs - 1, args.offset (1)) }
+    }
+  else if CONSP (fun0) && BASE_EQ (XCAR (fun0), Qlambda ())
+    { funcall_lambda (fun0, nargs - 1, args.offset (1)) }
+  else
+    { funcall_general (fun0, nargs - 1, args.offset (1)) };
 
   lisp_eval_depth! () -= 1;
   if backtrace_debug_on_exit (specpdl_ref_to_ptr (count))
@@ -4031,6 +4178,76 @@ unsafe fn specbind_internal_env_fast (new_env: Lisp_Object)
   }
 }
 
+#[inline(always)]
+unsafe fn eval_body_fast (body: Lisp_Object) -> Lisp_Object
+{
+  // SAFETY: Active Lisp thread; `Fprogn` on a 1-element proper list `(form)` evaluates `form` identically.
+  unsafe {
+    if CONSP (body) && NILP (XCDR (body))
+      { eval_sub (XCAR (body)) }
+    else
+      { Fprogn (body) }
+  }
+}
+
+#[inline(always)]
+unsafe fn alloc_cons_fast (car: Lisp_Object, cdr: Lisp_Object) -> Lisp_Object
+{
+  // SAFETY: Active Lisp thread; mirrors `Fcons` nursery fast path and falls back to `Fcons`.
+  unsafe {
+    #[cfg(not(feature = "femacs_gc_observer"))]
+    if let Some (nval) = crate::gc_engine::try_alloc_nursery_cons (car, cdr)
+      {
+        (*consing_until_gc.as_mut_ptr ()) -= std::mem::size_of::<Lisp_Cons> () as EMACS_INT;
+        (*cons_cells_consed.as_mut_ptr ()) += 1;
+        return nval;
+      }
+    Fcons (car, cdr)
+  }
+}
+
+#[inline(always)]
+unsafe fn unbind_single_let_fast (count: specpdl_ref, val: Lisp_Object) -> Lisp_Object
+{
+  // SAFETY: Active Lisp thread; pops exactly one untrapped plainval or `internal-interpreter-environment`
+  // `SPECPDL_LET` binding without mutating `Vquit_flag` (matching `unbind_to` when no handlers run).
+  unsafe {
+    let ct: *mut thread_state = (*current_thread.as_mut_ptr ());
+    let target_ptr: *mut specbinding = ((*ct).m_specpdl as *mut u8)
+      .offset (unwrap_specpdl_ref (count)) as *mut specbinding;
+    if (*ct).m_specpdl_ptr == target_ptr.add (1) && (*target_ptr).kind == SPECPDL_LET as u8
+      {
+        let sym: Lisp_Object = (*target_ptr).r#let.symbol;
+        let old: Lisp_Object = (*target_ptr).r#let.old_value;
+        if BASE_EQ (sym, Qinternal_interpreter_environment ())
+          {
+            let s: *mut Lisp_Symbol = XBARE_SYMBOL (sym);
+            if ((*s).u.s.bits & (SYMBOL_REDIRECT_MASK | SYMBOL_TRAPPED_WRITE_MASK))
+               == (SYMBOL_FORWARDED << SYMBOL_REDIRECT_SHIFT)
+               && !BASE_EQ (old, Qunbound ())
+              {
+                (*ct).m_specpdl_ptr = target_ptr;
+                crate::gc_engine::write_barrier_root_only (old);
+                (*Vinternal_interpreter_environment.as_mut_ptr ()) = old;
+                return val;
+              }
+          }
+        else if BARE_SYMBOL_P (sym)
+          {
+            let s: *mut Lisp_Symbol = XBARE_SYMBOL (sym);
+            if ((*s).u.s.bits & (SYMBOL_REDIRECT_MASK | SYMBOL_TRAPPED_WRITE_MASK)) == 0
+              {
+                (*ct).m_specpdl_ptr = target_ptr;
+                crate::gc_engine::write_barrier_slot (sym, old);
+                (*s).u.s.val.value = old;
+                return val;
+              }
+          }
+      }
+    unbind_to (count, val)
+  }
+}
+
 /* Apply a Lisp function FUN to the NARGS evaluated arguments in ARG_VECTOR
    and return the result of evaluation.
    FUN must be either a lambda-expression, a compiled-code object,
@@ -4107,10 +4324,10 @@ unsafe fn funcall_lambda (fun: Lisp_Object, nargs: ptrdiff_t, arg_vector: *mut L
       if !BASE_EQ (lexenv, (*Vinternal_interpreter_environment.as_mut_ptr ()))
         {
           specbind_internal_env_fast (lexenv);
-          let val: Lisp_Object = Fprogn (AREF (fun, CLOSURE_CODE as isize));
-          return unbind_to (count, val);
+          let val: Lisp_Object = eval_body_fast (AREF (fun, CLOSURE_CODE as isize));
+          return unbind_single_let_fast (count, val);
         }
-      return Fprogn (AREF (fun, CLOSURE_CODE as isize));
+      return eval_body_fast (AREF (fun, CLOSURE_CODE as isize));
     }
   if nargs == 1 && !NILP (lexenv) && CONSP (syms_left) && NILP (XCDR (syms_left))
      && CLOSUREP (fun) && CONSP (AREF (fun, CLOSURE_CODE as isize))
@@ -4121,9 +4338,11 @@ unsafe fn funcall_lambda (fun: Lisp_Object, nargs: ptrdiff_t, arg_vector: *mut L
 	 && !BASE_EQ (next, Qand_rest ())
 	 && !BASE_EQ (next, Qand_optional ())
 	{
-	  specbind_internal_env_fast (Fcons (Fcons (next, *arg_vector), lexenv));
-	  let val: Lisp_Object = Fprogn (AREF (fun, CLOSURE_CODE as isize));
-	  return unbind_to (count, val);
+	  let binding: Lisp_Object = alloc_cons_fast (next, *arg_vector);
+	  let new_env: Lisp_Object = alloc_cons_fast (binding, lexenv);
+	  specbind_internal_env_fast (new_env);
+	  let val: Lisp_Object = eval_body_fast (AREF (fun, CLOSURE_CODE as isize));
+	  return unbind_single_let_fast (count, val);
 	}
     }
   if nargs == 2 && !NILP (lexenv) && CONSP (syms_left)
@@ -4141,8 +4360,38 @@ unsafe fn funcall_lambda (fun: Lisp_Object, nargs: ptrdiff_t, arg_vector: *mut L
               let new_env: Lisp_Object = Fcons (Fcons (s2, *arg_vector.add (1)),
                                                 Fcons (Fcons (s1, *arg_vector), lexenv));
               specbind_internal_env_fast (new_env);
-              let val: Lisp_Object = Fprogn (AREF (fun, CLOSURE_CODE as isize));
-              return unbind_to (count, val);
+              let val: Lisp_Object = eval_body_fast (AREF (fun, CLOSURE_CODE as isize));
+              return unbind_single_let_fast (count, val);
+            }
+        }
+    }
+  if nargs == 1 && CONSP (fun) && CONSP (syms_left) && NILP (XCDR (syms_left))
+     && NILP ((*Vinternal_interpreter_environment.as_mut_ptr ()))
+    {
+      maybe_quit ();
+      let next: Lisp_Object = maybe_remove_pos_from_symbol (XCAR (syms_left));
+      if BARE_SYMBOL_P (next)
+         && !BASE_EQ (next, Qand_rest ())
+         && !BASE_EQ (next, Qand_optional ())
+        {
+          let s: *mut Lisp_Symbol = XBARE_SYMBOL (next);
+          if ((*s).u.s.bits & (SYMBOL_REDIRECT_MASK | SYMBOL_TRAPPED_WRITE_MASK)) == 0
+            {
+              let ct: *mut thread_state = (*current_thread.as_mut_ptr ());
+              let pdl: *mut specbinding = (*ct).m_specpdl_ptr;
+              (*pdl).r#let.kind = SPECPDL_LET as u8;
+              (*pdl).r#let.symbol = next;
+              (*pdl).r#let.old_value = (*s).u.s.val.value;
+              (*pdl).r#let.r#where.kbd = std::ptr::null_mut ();
+              let arg0: Lisp_Object = *arg_vector;
+              crate::gc_engine::write_barrier_slot (next, arg0);
+              (*s).u.s.val.value = arg0;
+              let next_pdl = pdl.add (1);
+              (*ct).m_specpdl_ptr = next_pdl;
+              if next_pdl == (*ct).m_specpdl_end
+                { grow_specpdl_allocation (); }
+              let val: Lisp_Object = eval_body_fast (XCDR (XCDR (fun)));
+              return unbind_single_let_fast (count, val);
             }
         }
     }
@@ -4881,30 +5130,38 @@ pub unsafe extern "C-unwind" fn set_unwind_protect_ptr (
 /* Pop and execute entries from the unwind-protect stack until the
    depth COUNT is reached.  Return VALUE.  */
 
-#[unsafe(no_mangle)]
-pub extern "C-unwind" fn unbind_to (count: specpdl_ref, value: Lisp_Object) -> Lisp_Object
+#[cold]
+#[inline(never)]
+unsafe fn unbind_to_slow (count: specpdl_ref, value: Lisp_Object, quitf: Lisp_Object,
+                          mut first_binding: specbinding) -> Lisp_Object
 {
   // SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`.
   unsafe {
+  let mut unbind_roots = crate::nonlocal::ScopedLispRoot::new (&[value, quitf, Qnil ()]);
   let mut ct: *mut thread_state = (*current_thread.as_mut_ptr ());
   let mut target_ptr: *mut specbinding = ((*ct).m_specpdl as *mut u8)
     .offset (unwrap_specpdl_ref (count)) as *mut specbinding;
-  if (*ct).m_specpdl_ptr == target_ptr
-    { return value; }
 
-  let quitf: Lisp_Object = (*Vquit_flag.as_mut_ptr ());
-  let mut unbind_roots: Option<crate::nonlocal::ScopedLispRoot> = None;
-
-  (*Vquit_flag.as_mut_ptr ()) = Qnil ();
+  if first_binding.kind == SPECPDL_UNWIND as u8
+    {
+      let depth = first_binding.unwind.eval_depth as intmax_t;
+      let func = first_binding.unwind.func.unwrap_unchecked ();
+      let arg = first_binding.unwind.arg;
+      unbind_roots.set (2, arg);
+      (*ct).m_lisp_eval_depth = depth;
+      func (arg);
+      unbind_roots.set (2, Qnil ());
+    }
+  else
+    {
+      do_one_unbind (&mut first_binding, true, SET_INTERNAL_UNBIND);
+    }
+  ct = (*current_thread.as_mut_ptr ());
+  target_ptr = ((*ct).m_specpdl as *mut u8)
+    .offset (unwrap_specpdl_ref (count)) as *mut specbinding;
 
   while (*ct).m_specpdl_ptr != target_ptr
     {
-      /* Copy the binding, and decrement specpdl_ptr, before we do
-	 the work to unbind it.  We decrement first
-	 so that an error in unbinding won't try to unbind
-	 the same entry again, and we copy the binding first
-	 in case more bindings are made during some of the code we run.  */
-
       let p: *mut specbinding = ((*ct).m_specpdl_ptr).offset (-1);
       (*ct).m_specpdl_ptr = p;
       let kind: u8 = (*p).kind;
@@ -4953,24 +5210,17 @@ pub extern "C-unwind" fn unbind_to (count: specpdl_ref, value: Lisp_Object) -> L
 	  let depth = (*p).unwind.eval_depth as intmax_t;
 	  let func = (*p).unwind.func.unwrap_unchecked ();
 	  let arg = (*p).unwind.arg;
-	  let roots = unbind_roots.get_or_insert_with (|| {
-	    crate::nonlocal::ScopedLispRoot::new (&[value, quitf, Qnil ()])
-	  });
-	  roots.set (2, arg);
+	  unbind_roots.set (2, arg);
 	  (*ct).m_lisp_eval_depth = depth;
 	  func (arg);
-	  roots.set (2, Qnil ());
+	  unbind_roots.set (2, Qnil ());
 	  ct = (*current_thread.as_mut_ptr ());
 	  target_ptr = ((*ct).m_specpdl as *mut u8)
 	    .offset (unwrap_specpdl_ref (count)) as *mut specbinding;
 	  continue;
 	}
 
-      unbind_roots.get_or_insert_with (|| {
-	crate::nonlocal::ScopedLispRoot::new (&[value, quitf, Qnil ()])
-      });
       let mut this_binding: specbinding = *p;
-
       do_one_unbind (&mut this_binding, true, SET_INTERNAL_UNBIND);
       ct = (*current_thread.as_mut_ptr ());
       target_ptr = ((*ct).m_specpdl as *mut u8)
@@ -4978,6 +5228,98 @@ pub extern "C-unwind" fn unbind_to (count: specpdl_ref, value: Lisp_Object) -> L
     }
 
   if NILP ((*Vquit_flag.as_mut_ptr ())) && !NILP (quitf)
+    { (*Vquit_flag.as_mut_ptr ()) = quitf; }
+
+  value
+  }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn unbind_to (count: specpdl_ref, value: Lisp_Object) -> Lisp_Object
+{
+  // SAFETY: VM evaluator/bytecode/primitive boundary; called on the active Lisp thread with rooted `specpdl`/`bc` state, propagating failures via `NonLocalExit`.
+  unsafe {
+  let ct: *mut thread_state = (*current_thread.as_mut_ptr ());
+  let target_ptr: *mut specbinding = ((*ct).m_specpdl as *mut u8)
+    .offset (unwrap_specpdl_ref (count)) as *mut specbinding;
+  if (*ct).m_specpdl_ptr == target_ptr
+    { return value; }
+
+  let quitf: Lisp_Object = (*Vquit_flag.as_mut_ptr ());
+  if !NILP (quitf)
+    { (*Vquit_flag.as_mut_ptr ()) = Qnil (); }
+
+  while (*ct).m_specpdl_ptr != target_ptr
+    {
+      /* Copy the binding, and decrement specpdl_ptr, before we do
+	 the work to unbind it.  We decrement first
+	 so that an error in unbinding won't try to unbind
+	 the same entry again, and we copy the binding first
+	 in case more bindings are made during some of the code we run.  */
+
+      let p: *mut specbinding = ((*ct).m_specpdl_ptr).offset (-1);
+      (*ct).m_specpdl_ptr = p;
+      let kind: u8 = (*p).kind;
+      if kind == SPECPDL_LET as u8
+	{
+	  let sym: Lisp_Object = (*p).r#let.symbol;
+	  if BASE_EQ (sym, Qinternal_interpreter_environment ())
+	    {
+	      let s: *mut Lisp_Symbol = XBARE_SYMBOL (sym);
+	      if ((*s).u.s.bits & (SYMBOL_REDIRECT_MASK | SYMBOL_TRAPPED_WRITE_MASK))
+		 == (SYMBOL_FORWARDED << SYMBOL_REDIRECT_SHIFT)
+		{
+		  let old = (*p).r#let.old_value;
+		  if !BASE_EQ (old, Qunbound ())
+		    {
+		      crate::gc_engine::write_barrier_root_only (old);
+		      (*Vinternal_interpreter_environment.as_mut_ptr ()) = old;
+		      continue;
+		    }
+		}
+	    }
+	  if SYMBOLP (sym)
+	    {
+	      let s: *mut Lisp_Symbol = XSYMBOL (sym);
+	      let bits = (*s).u.s.bits;
+	      if (bits & (SYMBOL_REDIRECT_MASK | SYMBOL_TRAPPED_WRITE_MASK)) == 0
+		{
+		  let old = (*p).r#let.old_value;
+		  crate::gc_engine::write_barrier_slot (make_lisp_symbol (s), old);
+		  (*s).u.s.val.value = old;
+		  continue;
+		}
+	      if ((bits & SYMBOL_REDIRECT_MASK) >> SYMBOL_REDIRECT_SHIFT) == SYMBOL_FORWARDED
+		 && (bits & SYMBOL_TRAPPED_WRITE_MASK) == 0
+		{
+		  let fwd = (*s).u.s.val.fwd as *mut Lisp_Fwd;
+		  if !fwd.is_null () && XFWDTYPE (fwd) == Lisp_Fwd_Obj
+		    {
+		      let old = (*p).r#let.old_value;
+		      if !BASE_EQ (old, Qunbound ())
+			{
+			  let objvar = crate::data::XOBJVAR (fwd);
+			  let buf_def_start = buffer_defaults.as_mut_ptr () as *mut Lisp_Object;
+			  let buf_def_end = buffer_defaults.as_mut_ptr ().add (1) as *mut Lisp_Object;
+			  let in_buf_defaults = objvar > buf_def_start && objvar < buf_def_end;
+			  if !in_buf_defaults && crate::gc_engine::is_verified_static_root_slot (objvar)
+			    {
+			      crate::gc_engine::write_barrier_root_only (old);
+			      *objvar = old;
+			      continue;
+			    }
+			}
+		    }
+		}
+	    }
+	}
+      else if kind == SPECPDL_BACKTRACE as u8 || kind == SPECPDL_NOP as u8
+	{ continue; }
+
+      return unbind_to_slow (count, value, quitf, *p);
+    }
+
+  if !NILP (quitf) && NILP ((*Vquit_flag.as_mut_ptr ()))
     { (*Vquit_flag.as_mut_ptr ()) = quitf; }
 
   return value;

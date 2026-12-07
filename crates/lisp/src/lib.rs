@@ -16,7 +16,7 @@ pub mod stdlib_cache;
 pub mod value;
 
 #[cfg(feature = "vm")]
-pub use engine::{BootstrapMode, ConcurrencyMode, Engine, EngineConfig};
+pub use engine::{BootstrapMode, ConcurrencyMode, Engine, EngineConfig, VmRuntimeStats};
 pub use error::Error;
 pub use value::Value;
 
@@ -28,7 +28,7 @@ pub use lisp_std as stdlib;
 /// Convenience imports for Rust embedders.
 pub mod prelude {
     #[cfg(feature = "vm")]
-    pub use crate::engine::{BootstrapMode, ConcurrencyMode, Engine, EngineConfig};
+    pub use crate::engine::{BootstrapMode, ConcurrencyMode, Engine, EngineConfig, VmRuntimeStats};
     pub use crate::error::Error;
     pub use crate::value::Value;
 }

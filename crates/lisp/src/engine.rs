@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use lisp_vm::ConcurrencyMode;
+pub use lisp_vm::host_runtime::VmRuntimeStats;
 use lisp_vm::host_runtime::{HeadlessDiagnostics, HeadlessVm, HostInitConfig, VmValue};
 
 use crate::concurrency::{
@@ -13,7 +14,7 @@ use crate::concurrency::{
 };
 use crate::error::Error;
 use crate::stdlib_cache::{
-    CacheLayout, ensure_unpacked, is_valid_dump_header, resolve_cache_root,
+    CacheLayout, ensure_unpacked, is_compatible_dump_file, resolve_cache_root,
 };
 use crate::value::Value;
 
@@ -198,7 +199,7 @@ impl Engine {
             BootstrapMode::AutoCache => {
                 let cache_root = resolve_cache_root(config.cache_dir.as_deref());
                 let layout = ensure_unpacked(&cache_root)?;
-                let use_dump = layout.pdmp_path.is_file() && is_valid_dump_header(&layout.pdmp_path);
+                let use_dump = layout.pdmp_path.is_file() && is_compatible_dump_file(&layout.pdmp_path);
                 let mut hc = if use_dump {
                     HostInitConfig::dump_or_boot_script(
                         &layout.stdlib_dir,
@@ -453,6 +454,11 @@ impl Engine {
     /// Inspect runtime diagnostics (noninteractive flags, frame/terminal counts, rooting stats).
     pub fn inspect_environment(&mut self) -> Result<HeadlessDiagnostics, Error> {
         Ok(self.vm.inspect_environment()?)
+    }
+
+    /// Return a read-only snapshot of this engine's generational GC and Cranelift JIT telemetry.
+    pub fn runtime_stats(&mut self) -> VmRuntimeStats {
+        self.vm.runtime_stats()
     }
 
     /// Return `true` when this VM instance restored pre-dumped `.pdmp` state.

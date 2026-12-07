@@ -34,6 +34,7 @@ const NURSERY_BLOCKS: usize = 32;
 const NURSERY_SPAN_BYTES: usize = NURSERY_BLOCKS * BLOCK_ALIGN; // 1 MiB
 const MINOR_TRIGGER_ALLOCS: usize = 32_768;
 const MIN_NURSERY_USABLE_CONSES: usize = 4_096;
+pub(crate) const MINOR_PREEMPT_MIN_ALLOCS: usize = MIN_NURSERY_USABLE_CONSES;
 const MAX_RETIRED_ARENAS: usize = 64;
 const SLICE_BUDGET_NS: u64 = 400_000; // 400 µs budget per mark/sweep slice to keep P99 < 1.0 ms
 
@@ -430,6 +431,24 @@ impl Drop for IsolateGcState {
 }
 
 #[cfg(feature = "isolate_vm")]
+#[cold]
+#[inline(never)]
+unsafe fn fallback_gc_ptr() -> *mut IsolateGcState {
+    std::thread_local! {
+        static FALLBACK_GC: core::cell::UnsafeCell<Option<Box<IsolateGcState>>> =
+            const { core::cell::UnsafeCell::new(None) };
+    }
+    FALLBACK_GC.with(|cell| {
+        // SAFETY: Thread-local fallback GC box is accessed only on the owning thread; no re-entrant mutable alias is held across this initializer.
+        unsafe {
+            let opt = &mut *cell.get();
+            let boxed = opt.get_or_insert_with(|| Box::new(IsolateGcState::new()));
+            &raw mut **boxed
+        }
+    })
+}
+
+#[cfg(feature = "isolate_vm")]
 #[inline(always)]
 unsafe fn current_gc_ptr() -> *mut IsolateGcState {
     // SAFETY: Fast path reads active `IsolateContext.gc`; falls back to TLS box when unit tests
@@ -437,15 +456,8 @@ unsafe fn current_gc_ptr() -> *mut IsolateGcState {
     if let Some(ptr) = unsafe { crate::sys::isolate::current_isolate_gc_ptr() } {
         return ptr;
     }
-    std::thread_local! {
-        static FALLBACK_GC: core::cell::UnsafeCell<Option<Box<IsolateGcState>>> =
-            const { core::cell::UnsafeCell::new(None) };
-    }
-    FALLBACK_GC.with(|cell| unsafe {
-        let opt = &mut *cell.get();
-        let boxed = opt.get_or_insert_with(|| Box::new(IsolateGcState::new()));
-        &raw mut **boxed
-    })
+    // SAFETY: Fallback helper initializes and returns the thread-local GC box.
+    unsafe { fallback_gc_ptr() }
 }
 
 #[cfg(not(feature = "isolate_vm"))]
@@ -828,19 +840,12 @@ pub unsafe fn try_alloc_nursery_cons(car: Lisp_Object, cdr: Lisp_Object) -> Opti
     }
 }
 
-/// Verify whether `slot` is a registered static GC root in `alloc::staticvec[0..staticidx]`.
-#[inline]
-pub(crate) unsafe fn is_verified_static_root_slot(slot: *const Lisp_Object) -> bool {
-    if slot.is_null() {
-        return false;
-    }
-    let key = slot as usize;
+#[cold]
+#[inline(never)]
+unsafe fn is_verified_static_root_slot_slow(key: usize) -> bool {
     // SAFETY: Executes on the owning Lisp thread under the active isolate/VM context.
     unsafe {
         let gc = &mut *current_gc_ptr();
-        if key == gc.internal_env_verified_slot {
-            return true;
-        }
         let n = *crate::alloc::staticidx.as_ptr();
         if gc.static_root_indexed_len != n {
             if n < gc.static_root_indexed_len {
@@ -864,6 +869,23 @@ pub(crate) unsafe fn is_verified_static_root_slot(slot: *const Lisp_Object) -> b
             }
         }
         gc.static_root_slots.contains(key)
+    }
+}
+
+/// Verify whether `slot` is a registered static GC root in `alloc::staticvec[0..staticidx]`.
+#[inline(always)]
+pub(crate) unsafe fn is_verified_static_root_slot(slot: *const Lisp_Object) -> bool {
+    if slot.is_null() {
+        return false;
+    }
+    let key = slot as usize;
+    // SAFETY: Executes on the owning Lisp thread under the active isolate/VM context.
+    unsafe {
+        let gc = &*current_gc_ptr();
+        if key == gc.internal_env_verified_slot {
+            return true;
+        }
+        is_verified_static_root_slot_slow(key)
     }
 }
 
@@ -1266,6 +1288,19 @@ unsafe fn trace_value_into_nursery(n: &mut NurseryState, val: Lisp_Object) {
 pub fn minor_pending() -> bool {
     // SAFETY: Short-scoped read of active isolate's minor pending flag.
     unsafe { (*current_gc_ptr()).minor_pending }
+}
+
+/// Return uncollected young cons allocations in the active nursery when idle.
+#[inline(always)]
+pub fn nursery_pending_allocs() -> usize {
+    // SAFETY: Short-scoped read of active isolate's nursery counters.
+    unsafe {
+        let gc = &*current_gc_ptr();
+        if !gc.nursery.initialized || gc.major_phase != MajorGcPhase::Idle as u8 {
+            return 0;
+        }
+        gc.nursery.allocs_since_minor.saturating_add(gc.fast_allocs)
+    }
 }
 
 /// Start an incremental tri-color major GC cycle and execute its first bounded mark slice.
@@ -2419,6 +2454,33 @@ DEFUN!(
     }
 );
 
+/// Read-only generational and incremental GC snapshot for embedder diagnostics (`C19`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GcRuntimeSnapshot {
+    pub nursery_bytes: usize,
+    pub minor_count: u64,
+    pub minor_reclaimed: u64,
+    pub minor_promoted: u64,
+    pub major_completed: u64,
+}
+
+#[inline]
+pub(crate) fn snapshot_stats() -> GcRuntimeSnapshot {
+    // SAFETY: Short-scoped read of the active isolate's GC telemetry on the VM thread.
+    let gc = unsafe { &*current_gc_ptr() };
+    GcRuntimeSnapshot {
+        nursery_bytes: if gc.nursery.initialized {
+            gc.nursery.total_conses * core::mem::size_of::<Lisp_Cons>()
+        } else {
+            0
+        },
+        minor_count: gc.stats.minor_count,
+        minor_reclaimed: gc.stats.minor_reclaimed_total,
+        minor_promoted: gc.stats.minor_promoted_total,
+        major_completed: gc.stats.major_completed,
+    }
+}
+
 /// Register generational & incremental GC diagnostic primitives.
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn syms_of_gc_engine() {
@@ -2664,6 +2726,38 @@ mod tests {
                 gc.nursery.remembered_nursery.clear();
                 gc.nursery.initialized = false;
                 gc.nursery_base = 0;
+            }
+        }
+    }
+
+    #[cfg(feature = "isolate_vm")]
+    #[test]
+    fn nursery_pending_allocs_tracks_idle_young_allocs() {
+        let mut ctx = crate::sys::isolate::IsolateContext::new();
+        // SAFETY: `ctx` is uniquely owned and entered exclusively in this scope.
+        let _guard = unsafe { crate::sys::isolate::IsolateScopeGuard::enter(&raw mut *ctx) };
+        // SAFETY: Mutates only `ctx`'s isolated GC state in controlled steps and restores flags.
+        unsafe {
+            assert_eq!(nursery_pending_allocs(), 0);
+            {
+                let gc = &mut *current_gc_ptr();
+                gc.nursery.initialized = true;
+                gc.major_phase = MajorGcPhase::Idle as u8;
+                gc.nursery.allocs_since_minor = 123;
+                gc.fast_allocs = 456;
+            }
+            assert_eq!(nursery_pending_allocs(), 579);
+            {
+                let gc = &mut *current_gc_ptr();
+                gc.major_phase = MajorGcPhase::Marking as u8;
+            }
+            assert_eq!(nursery_pending_allocs(), 0);
+            {
+                let gc = &mut *current_gc_ptr();
+                gc.major_phase = MajorGcPhase::Idle as u8;
+                gc.nursery.initialized = false;
+                gc.nursery.allocs_since_minor = 0;
+                gc.fast_allocs = 0;
             }
         }
     }

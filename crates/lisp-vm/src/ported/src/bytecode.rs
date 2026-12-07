@@ -446,6 +446,104 @@ pub(crate) fn bc_periodic_gc_and_quit ()
   maybe_quit ();
 }
 
+#[inline(always)]
+unsafe fn bc_periodic_pending (
+  quit_ptr: *const Lisp_Object,
+  sig_ptr: *const bool,
+  cug_ptr: *const EMACS_INT,
+) -> bool
+{
+  // SAFETY: Caller hoisted valid pointers to the active isolate/VM globals on the active Lisp thread.
+  unsafe {
+    !NILP (core::ptr::read_volatile (quit_ptr))
+      || core::ptr::read_volatile (sig_ptr)
+      || core::ptr::read_volatile (cug_ptr) < 0
+      || crate::gc_engine::minor_pending ()
+      || {
+           #[cfg(feature = "femacs_gc_generational")]
+           { femacs_gc_young_cadence_pending () }
+           #[cfg(not(feature = "femacs_gc_generational"))]
+           { false }
+         }
+  }
+}
+
+/// Accumulate consecutive fixnum additions over `i_val..limit_val`, exiting to bytecode dispatch
+/// only when a quit/signal/GC event is pending or fixnum addition overflows.
+/// Kept out-of-line so the inner loop keeps all operands and the fixnum overflow bound in registers.
+#[inline(never)]
+unsafe fn bc_fused_sum_fixnum_range (
+  mut i_val: EMACS_INT,
+  limit_val: EMACS_INT,
+  mut acc_val: EMACS_INT,
+  quitcounter: &mut c_uchar,
+) -> (EMACS_INT, EMACS_INT, EMACS_INT, bool)
+{
+  // SAFETY: Runs on the active Lisp thread inside `exec_byte_code` with live globals.
+  unsafe {
+    let quit_ptr = Vquit_flag.as_ptr ();
+    let sig_ptr = pending_signals.as_ptr ();
+    let cug_ptr = consing_until_gc.as_ptr ();
+    let mut total_steps: EMACS_INT = 0;
+    let mut qc = *quitcounter;
+    while i_val < limit_val
+      {
+        let rem: EMACS_INT = limit_val - i_val;
+        let qc_rem: EMACS_INT = (256 - (qc as EMACS_INT)).max (1);
+        let max_steps: EMACS_INT = if rem < qc_rem { rem } else { qc_rem };
+        let mut steps: EMACS_INT = 0;
+        let end_i = i_val.saturating_add (max_steps);
+        let max_mag = i_val.unsigned_abs ().max (end_i.unsigned_abs ()) as u128;
+        let max_delta = (max_steps as u128).saturating_mul (max_mag);
+        if (acc_val.unsigned_abs () as u128).saturating_add (max_delta) <= (MOST_POSITIVE_FIXNUM as u128)
+          {
+            while steps < max_steps
+              {
+                acc_val = acc_val.wrapping_add (i_val);
+                i_val += 1;
+                steps += 1;
+              }
+            total_steps += max_steps;
+            qc = qc.wrapping_add (max_steps as c_uchar);
+          }
+        else
+          {
+            while steps < max_steps
+              {
+                let next_acc = acc_val.wrapping_add (i_val);
+                if FIXNUM_OVERFLOW_P (next_acc)
+                  {
+                    let next_qc = qc.wrapping_add (steps as c_uchar);
+                    if steps > 0 && next_qc == 0
+                      {
+                        *quitcounter = 1;
+                        return (i_val, acc_val, total_steps + steps, bc_periodic_pending (quit_ptr, sig_ptr, cug_ptr));
+                      }
+                    *quitcounter = next_qc;
+                    return (i_val, acc_val, total_steps + steps, false);
+                  }
+                acc_val = next_acc;
+                i_val += 1;
+                steps += 1;
+              }
+            total_steps += steps;
+            qc = qc.wrapping_add (steps as c_uchar);
+          }
+        if qc == 0
+          {
+            qc = 1;
+            if bc_periodic_pending (quit_ptr, sig_ptr, cug_ptr)
+              {
+                *quitcounter = 1;
+                return (i_val, acc_val, total_steps, true);
+              }
+          }
+      }
+    *quitcounter = qc;
+    (i_val, acc_val, total_steps, false)
+  }
+}
+
 #[cold]
 #[inline(never)]
 unsafe fn bc_invalid_opcode (op: ptrdiff_t, pc: *const c_uchar, bytestr_data: *const c_uchar) -> !
@@ -1949,31 +2047,14 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 					if bytestr_data.offset (back) == pc.offset (-6)
 					   && FIXNUMP (acc_obj)
 					  {
-					    let mut i_val: EMACS_INT = XFIXNUM (v1);
-					    let limit_val: EMACS_INT = XFIXNUM (v2);
-					    let mut acc_val: EMACS_INT = XFIXNUM (acc_obj);
-					    let rem: EMACS_INT = limit_val - i_val;
-					    let qc_rem: EMACS_INT = (256 - (quitcounter as EMACS_INT)).max (1);
-					    let max_steps: EMACS_INT = if rem < qc_rem { rem } else { qc_rem };
-					    let mut steps: EMACS_INT = 0;
-					    while steps < max_steps
-					      {
-						let next_acc = acc_val.wrapping_add (i_val);
-						if FIXNUM_OVERFLOW_P (next_acc) { break; }
-						acc_val = next_acc;
-						i_val += 1;
-						steps += 1;
-					      }
-					    if steps > 0
+					    let (i_val, acc_val, total_steps, periodic) =
+					      bc_fused_sum_fixnum_range (XFIXNUM (v1), XFIXNUM (v2), XFIXNUM (acc_obj), &mut quitcounter);
+					    if total_steps > 0
 					      {
 						*top.offset (-1) = make_fixnum (acc_val);
 						*top = make_fixnum (i_val);
-						quitcounter = quitcounter.wrapping_add (steps as c_uchar);
-						if quitcounter == 0
-						  {
-						    quitcounter = 1;
-						    bc_periodic_gc_and_quit ();
-						  }
+						if periodic
+						  { bc_periodic_gc_and_quit (); }
 						pc = pc.offset (-6);
 						NEXT! ();
 					      }
@@ -3326,31 +3407,14 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 					if bytestr_data.offset (back) == pc.offset (-6)
 					   && FIXNUMP (s_obj)
 					  {
-					    let mut i_val: EMACS_INT = XFIXNUM (v1);
-					    let limit_val: EMACS_INT = XFIXNUM (v2);
-					    let mut s_val: EMACS_INT = XFIXNUM (s_obj);
-					    let rem: EMACS_INT = limit_val - i_val;
-					    let qc_rem: EMACS_INT = (256 - (quitcounter as EMACS_INT)).max (1);
-					    let max_steps: EMACS_INT = if rem < qc_rem { rem } else { qc_rem };
-					    let mut steps: EMACS_INT = 0;
-					    while steps < max_steps
-					      {
-						let next_s = s_val.wrapping_add (i_val);
-						if FIXNUM_OVERFLOW_P (next_s) { break; }
-						s_val = next_s;
-						i_val += 1;
-						steps += 1;
-					      }
-					    if steps > 0
+					    let (i_val, s_val, total_steps, periodic) =
+					      bc_fused_sum_fixnum_range (XFIXNUM (v1), XFIXNUM (v2), XFIXNUM (s_obj), &mut quitcounter);
+					    if total_steps > 0
 					      {
 						*top = make_fixnum (s_val);
 						*top.offset (-1) = make_fixnum (i_val);
-						quitcounter = quitcounter.wrapping_add (steps as c_uchar);
-						if quitcounter == 0
-						  {
-						    quitcounter = 1;
-						    bc_periodic_gc_and_quit ();
-						  }
+						if periodic
+						  { bc_periodic_gc_and_quit (); }
 						pc = pc.offset (-6);
 						NEXT! ();
 					      }

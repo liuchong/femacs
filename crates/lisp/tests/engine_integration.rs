@@ -15,7 +15,9 @@ use std::time::Instant;
 
 use lisp::prelude::{BootstrapMode, ConcurrencyMode, Engine, EngineConfig, Error, Value};
 use lisp::rpc::{DEFAULT_MAX_FRAME_BYTES, serve_http_rpc};
-use lisp::stdlib_cache::{ensure_unpacked, exe_pdmp_path, resolve_cache_root};
+use lisp::stdlib_cache::{
+    ensure_unpacked, exe_pdmp_path, is_compatible_dump_file, resolve_cache_root,
+};
 
 const TEST_ENV_KEY: &str = "LISP_TEST_CASE";
 
@@ -182,6 +184,7 @@ fn case_engine_corrupt_pdmp_fallback_corrupt_body() {
     let layout = ensure_unpacked(&cache_root).expect("unpack stdlib cache");
     let pdmp = exe_pdmp_path(&layout.version_root);
     let mut bytes = b"DUMPEDGNUEMACS\x00\x00".to_vec();
+    bytes.extend_from_slice(&lisp::vm::VM_BUILD_FINGERPRINT);
     bytes.extend_from_slice(&[0xFF; 128]);
     fs::write(&pdmp, bytes).expect("write valid-magic corrupt-body pdmp");
 
@@ -911,7 +914,7 @@ fn case_engine_nogil_4core_scaling() {
     // Ensure warm `.pdmp` exists so `std-task-parallel-map` workers isolate cleanly without 4x cold boot cost.
     let cache_root = resolve_cache_root(None);
     let layout = ensure_unpacked(&cache_root).expect("unpack stdlib cache for A02");
-    if !layout.pdmp_path.is_file() {
+    if !is_compatible_dump_file(&layout.pdmp_path) {
         let mut cold_builder = Engine::init(
             EngineConfig::cold_stdlib()
                 .with_cache_dir(&cache_root)
@@ -998,7 +1001,7 @@ fn case_engine_nogil_200_lifecycle_zero_leak() {
     // mapping + teardown cleanly without paying 200x cold bootstrap time.
     let cache_root = resolve_cache_root(None);
     let layout = ensure_unpacked(&cache_root).expect("unpack stdlib cache for A03");
-    if !layout.pdmp_path.is_file() {
+    if !is_compatible_dump_file(&layout.pdmp_path) {
         let mut cold_builder = Engine::init(
             EngineConfig::cold_stdlib()
                 .with_cache_dir(&cache_root)
@@ -1545,6 +1548,90 @@ fn case_engine_phase3_jit_ic_leaf_osr_and_gc_aba() {
     assert_eq!(ok, 1);
 }
 
+fn case_engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit() {
+    let cache_root = resolve_cache_root(None).join("stale-fp-check");
+    let _ = fs::remove_dir_all(&cache_root);
+    let layout = ensure_unpacked(&cache_root).expect("unpack stdlib cache for stale fp");
+
+    // 1. A `.pdmp` with matching magic but stale 32-byte VM build fingerprint must be rejected
+    // cleanly by `is_compatible_dump_file` and cause `AutoCache` to cold-boot safely.
+    let mut stale_bytes = b"DUMPEDGNUEMACS\x00\x00".to_vec();
+    stale_bytes.extend_from_slice(&[0xAAu8; 32]);
+    stale_bytes.extend_from_slice(&[0u8; 64]);
+    fs::write(&layout.pdmp_path, stale_bytes).expect("write stale-fingerprint pdmp");
+    assert!(!is_compatible_dump_file(&layout.pdmp_path));
+
+    let mut cold_eng = Engine::init(
+        EngineConfig::default()
+            .with_cache_dir(&cache_root)
+            .with_concurrency(ConcurrencyMode::NoGil),
+    )
+    .expect("AutoCache must cold-boot cleanly when pdmp fingerprint is stale");
+    assert_eq!(cold_eng.booted_from_dump(), Ok(false));
+    cold_eng
+        .dump_image(&layout.pdmp_path)
+        .expect("dump fresh compatible pdmp");
+    assert!(is_compatible_dump_file(&layout.pdmp_path));
+    drop(cold_eng);
+
+    // 2. Next `AutoCache` boot restores warm `.pdmp` and activates per-isolate GC + JIT + No-GIL workers.
+    let mut warm_eng = Engine::init(
+        EngineConfig::default()
+            .with_cache_dir(&cache_root)
+            .with_concurrency(ConcurrencyMode::NoGil),
+    )
+    .expect("AutoCache boots warm compatible pdmp");
+    assert_eq!(warm_eng.booted_from_dump(), Ok(true));
+
+    let val = eval_int(
+        &mut warm_eng,
+        "(progn
+           (require 'bytecomp)
+           (let ((f (byte-compile (lambda (x) (+ x 5))))
+                 (drv (byte-compile (lambda (fn n)
+                                      (let ((i 0) (s 0))
+                                        (while (< i n)
+                                          (setq s (+ s (car (cons (funcall fn i) nil)))
+                                                i (1+ i)))
+                                        s)))))
+             (funcall drv f 120000)))",
+    );
+    let expected = 120000_i64 * 119999 / 2 + 120000 * 5;
+    assert_eq!(val, expected);
+
+    let st = warm_eng.runtime_stats();
+    assert!(st.nursery_bytes > 0, "expected initialized nursery in warm isolate: {st:?}");
+    assert!(st.minor_count > 0, "expected minor GC collections in warm isolate: {st:?}");
+    assert!(st.jit_enabled, "expected Cranelift JIT enabled in warm isolate: {st:?}");
+    assert!(st.jit_compiles > 0, "expected JIT compilations in warm isolate: {st:?}");
+    assert!(st.jit_hits > 0, "expected JIT hits in warm isolate: {st:?}");
+
+    let par_ok = eval_int(
+        &mut warm_eng,
+        "(progn
+           (setq lexical-binding t)
+           (require 'bytecomp)
+           (require 'std/task)
+           (defun p4-w-work (n)
+             (let ((f (lambda (x) (+ x 3))) (i 0) (s 0))
+               (while (< i n)
+                 (setq s (+ s (car (cons (funcall f i) nil)))
+                       i (1+ i)))
+               (list s (plist-get (femacs-gc-stats) :minor-count) (plist-get (femacs-jit-status) :compiles))))
+           (byte-compile 'p4-w-work)
+           (let* ((res (std-task-parallel-map #'p4-w-work (list 40000 40000 40000 40000) 4))
+                  (exp (+ (/ (* 40000 39999) 2) (* 40000 3))))
+             (dolist (item res)
+               (unless (and (= (nth 0 item) exp)
+                            (> (nth 1 item) 0)
+                            (> (nth 2 item) 0))
+                 (error \"warm No-GIL worker GC/JIT check failed: %S\" item)))
+             1))",
+    );
+    assert_eq!(par_ok, 1);
+    let _ = fs::remove_dir_all(&cache_root);
+}
+
 fn main() {
     if let Ok(case) = env::var(TEST_ENV_KEY) {
         match case.as_str() {
@@ -1579,6 +1666,9 @@ fn main() {
             "engine_phase3_jit_ic_leaf_osr_and_gc_aba" => {
                 case_engine_phase3_jit_ic_leaf_osr_and_gc_aba()
             }
+            "engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit" => {
+                case_engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit()
+            }
             other => panic!("unknown integration test case: {other}"),
         }
         return;
@@ -1609,6 +1699,7 @@ fn main() {
         "engine_nogil_200_lifecycle_zero_leak",
         "engine_phase2_gc_slot_escape_and_minor_reclaim",
         "engine_phase3_jit_ic_leaf_osr_and_gc_aba",
+        "engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit",
     ] {
         println!("running integration subprocess case: {case}");
         spawn_child_case(case, &cache_dir);

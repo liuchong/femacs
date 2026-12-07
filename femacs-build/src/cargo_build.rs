@@ -434,6 +434,45 @@ pub(crate) fn link_temacs(arg: Option<&str>) -> i32 {
         return crate::fail(format!("building the port's tree layout: {e}"));
     }
 
+    if cocoa && !swift_objs.is_empty() {
+        let release_dir = cargo_target_dir().join(host_target_triple()).join("release");
+        let temacs_bin = release_dir.join("temacs");
+        let stale = if temacs_bin.is_file() {
+            match fs::metadata(&temacs_bin).and_then(|m| m.modified()) {
+                Ok(bin_mtime) => swift_objs.iter().any(|obj| {
+                    fs::metadata(obj)
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|obj_mtime| obj_mtime > bin_mtime)
+                }),
+                Err(_) => true,
+            }
+        } else {
+            false
+        };
+        if stale {
+            let _ = fs::remove_file(&temacs_bin);
+            for (dir_name, prefix) in [("deps", "temacs-"), (".fingerprint", "femacs-host-")] {
+                let dir = release_dir.join(dir_name);
+                if let Ok(entries) = fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        if entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| name.starts_with(prefix))
+                        {
+                            let p = entry.path();
+                            if p.is_dir() {
+                                let _ = fs::remove_dir_all(&p);
+                            } else {
+                                let _ = fs::remove_file(&p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if let Err(e) = build_host_cargo_target("--bin", "temacs", checking, true, &link_tokens) {
         return crate::fail(e);
     }
