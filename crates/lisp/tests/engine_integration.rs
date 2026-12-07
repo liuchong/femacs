@@ -1632,6 +1632,127 @@ fn case_engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit() {
     let _ = fs::remove_dir_all(&cache_root);
 }
 
+fn case_engine_phase4_incremental_major_finalizer_and_eval_leaf_gc_order() {
+    let mut eng = Engine::new().expect("engine");
+
+    // 1. Unreachable finalizer must run exactly once on automatic incremental Major GC
+    // (never pinned as a strong root by MajorSeed), and must not re-run on explicit GC.
+    let unreachable_ok = eval_int(
+        &mut eng,
+        "(progn
+           (defvar p4-ut-fin-count 0)
+           (defun p4-ut-fin-cb () (setq p4-ut-fin-count (1+ p4-ut-fin-count)))
+           (setq gc-cons-threshold 1000000 gc-cons-percentage 0.0)
+           (garbage-collect)
+           (make-finalizer #'p4-ut-fin-cb)
+           nil
+           (let ((s 0))
+             (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
+             (setq s (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3))))))
+             (let ((maj (plist-get (femacs-gc-stats) :major-completed))
+                   (before-explicit p4-ut-fin-count))
+               (garbage-collect)
+               (let ((after-explicit p4-ut-fin-count))
+                 (unless (and (>= maj 1) (= before-explicit 1) (= after-explicit 1) (= s 4))
+                   (error \"unexpected unreachable finalizer counts: maj=%S before=%S after=%S s=%S\"
+                          maj before-explicit after-explicit s))
+                 1))))",
+    );
+    assert_eq!(unreachable_ok, 1);
+
+    // 2. Strongly-referenced finalizer must stay alive (count 0) across automatic Major GC,
+    // then run exactly once when dropped.
+    let live_ok = eval_int(
+        &mut eng,
+        "(progn
+           (defvar p4-ut-live-count 0)
+           (defun p4-ut-live-cb () (setq p4-ut-live-count (1+ p4-ut-live-count)))
+           (setq gc-cons-threshold 1000000 gc-cons-percentage 0.0)
+           (garbage-collect)
+           (defvar p4-ut-keep (make-finalizer #'p4-ut-live-cb))
+           (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
+           (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
+           (let ((while-live p4-ut-live-count))
+             (setq p4-ut-keep nil)
+             (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
+             (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
+             (let ((after-auto p4-ut-live-count))
+               (garbage-collect)
+               (unless (and (= while-live 0) (= after-auto 1) (= p4-ut-live-count 1))
+                 (error \"unexpected live->dead finalizer counts: live=%S auto=%S explicit=%S\"
+                        while-live after-auto p4-ut-live-count))
+               1)))",
+    );
+    assert_eq!(live_ok, 1);
+
+    // 3. eval_sub leaf fast path must yield to normal rooted eval_sub when GC is pending so
+    // callbacks/finalizers/post-gc-hook run BEFORE reading operator/variables and with backtrace.
+    let leaf_gc_ok = eval_int(
+        &mut eng,
+        "(progn
+           (setq lexical-binding nil)
+           (defvar p4-leaf-x 10)
+           (defvar p4-leaf-fin-k nil)
+           (defvar p4-leaf-hook-k nil)
+           (defvar p4-leaf-fin-runs 0)
+           (defvar p4-leaf-hook-runs 0)
+           (defun p4-leaf-find-k ()
+             (let ((found nil))
+               (mapbacktrace
+                (lambda (evald func args _flags)
+                  (when (and (null found)
+                             (null evald)
+                             (eq func '+)
+                             (consp args)
+                             (eq (car args) 'p4-leaf-x)
+                             (integerp (cadr args)))
+                    (setq found (cadr args)))))
+               found))
+           (defun p4-leaf-fin-cb ()
+             (setq p4-leaf-fin-runs (1+ p4-leaf-fin-runs))
+             (let ((k (p4-leaf-find-k)))
+               (when (integerp k)
+                 (setq p4-leaf-fin-k k
+                       p4-leaf-x 10000))))
+           (defun p4-leaf-hook-cb ()
+             (setq p4-leaf-hook-runs (1+ p4-leaf-hook-runs))
+             (let ((k (p4-leaf-find-k)))
+               (when (integerp k)
+                 (setq p4-leaf-hook-k k
+                       p4-leaf-x (+ p4-leaf-x 500)))))
+           (let ((forms nil) (k 999) (expr nil))
+             (while (>= k 0)
+               (setq forms (cons (list '+ 'p4-leaf-x k) forms)
+                     k (1- k)))
+             (setq expr (cons 'list (cons '(make-vector 2000000 nil) forms)))
+             (setq gc-cons-threshold 1000000 gc-cons-percentage 0.0)
+             (garbage-collect)
+             (setq p4-leaf-x 10
+                   p4-leaf-fin-k nil
+                   p4-leaf-hook-k nil
+                   p4-leaf-fin-runs 0
+                   p4-leaf-hook-runs 0)
+             (make-finalizer #'p4-leaf-fin-cb)
+             nil
+             (let ((post-gc-hook (list #'p4-leaf-hook-cb)))
+               (let ((xs (eval expr)))
+                 (unless (and (= p4-leaf-fin-runs 1)
+                              (= p4-leaf-hook-runs 1)
+                              (integerp p4-leaf-fin-k)
+                              (eql p4-leaf-hook-k p4-leaf-fin-k)
+                              (eql (nth (1+ p4-leaf-fin-k) xs) (+ 10500 p4-leaf-fin-k))
+                              (or (= p4-leaf-fin-k 0)
+                                  (eql (nth p4-leaf-fin-k xs) (+ 10 (1- p4-leaf-fin-k)))))
+                   (error \"leaf GC order regression: fin-runs=%S hook-runs=%S fin-k=%S hook-k=%S prev=%S cur=%S x=%S\"
+                          p4-leaf-fin-runs p4-leaf-hook-runs p4-leaf-fin-k p4-leaf-hook-k
+                          (and (integerp p4-leaf-fin-k) (> p4-leaf-fin-k 0) (nth p4-leaf-fin-k xs))
+                          (and (integerp p4-leaf-fin-k) (nth (1+ p4-leaf-fin-k) xs))
+                          p4-leaf-x))
+                 1))))",
+    );
+    assert_eq!(leaf_gc_ok, 1);
+}
+
 fn main() {
     if let Ok(case) = env::var(TEST_ENV_KEY) {
         match case.as_str() {
@@ -1669,6 +1790,9 @@ fn main() {
             "engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit" => {
                 case_engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit()
             }
+            "engine_phase4_incremental_major_finalizer_and_eval_leaf_gc_order" => {
+                case_engine_phase4_incremental_major_finalizer_and_eval_leaf_gc_order()
+            }
             other => panic!("unknown integration test case: {other}"),
         }
         return;
@@ -1700,6 +1824,7 @@ fn main() {
         "engine_phase2_gc_slot_escape_and_minor_reclaim",
         "engine_phase3_jit_ic_leaf_osr_and_gc_aba",
         "engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit",
+        "engine_phase4_incremental_major_finalizer_and_eval_leaf_gc_order",
     ] {
         println!("running integration subprocess case: {case}");
         spawn_child_case(case, &cache_dir);

@@ -392,3 +392,37 @@ fn tracked_tree_ignores_reused_dead_pgid_and_derives_signals_only_from_verified_
     assert!(pgids.is_empty(), "must not emit signals for dead historical PGIDs");
     assert!(pids.is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn supervise_reports_wait4_cpu_and_direct_wait_timing() {
+    let direct = run_supervise(&[
+        "--direct-wait".to_string(),
+        "--timeout-ms".to_string(),
+        "0".to_string(),
+        "--".to_string(),
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        "i=0; while [ $i -lt 2000 ]; do i=$((i + 1)); done; echo done".to_string(),
+    ])
+    .expect("direct wait supervise");
+    assert_eq!(direct.exit_code, Some(0));
+    assert!(direct.elapsed_us > 0);
+    assert!(direct.cpu_us.expect("cpu_us") > 0);
+    assert!(direct.cpu_ms.expect("cpu_ms") > 0.0);
+    assert_eq!(direct.stdout.trim(), "done");
+
+    let polled = run_supervise(&[
+        "--timeout-ms".to_string(),
+        "5000".to_string(),
+        "--".to_string(),
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        "echo poll".to_string(),
+    ])
+    .expect("polled wait4 supervise");
+    assert_eq!(polled.exit_code, Some(0));
+    assert!(polled.elapsed_us > 0);
+    assert!(polled.cpu_us.is_some());
+    assert_eq!(polled.stdout.trim(), "poll");
+}

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::Read;
 #[cfg(unix)]
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -36,6 +36,11 @@ struct SuperviseReceipt {
     timed_out: bool,
     memory_exceeded: bool,
     elapsed_ms: u64,
+    elapsed_us: u64,
+    cpu_user_us: Option<u64>,
+    cpu_sys_us: Option<u64>,
+    cpu_us: Option<u64>,
+    cpu_ms: Option<f64>,
     peak_rss_bytes: u64,
     peak_footprint_bytes: u64,
     peak_accounted_bytes: u64,
@@ -193,6 +198,7 @@ struct SuperviseSpec {
     env_set: Vec<(String, String)>,
     env_unset: Vec<String>,
     pty: bool,
+    direct_wait: bool,
     program: String,
     program_args: Vec<String>,
 }
@@ -206,6 +212,7 @@ fn parse_supervise_args(args: &[String]) -> Result<SuperviseSpec, String> {
     let mut env_set: Vec<(String, String)> = Vec::new();
     let mut env_unset: Vec<String> = Vec::new();
     let mut pty = false;
+    let mut direct_wait = false;
 
     let mut i = 0usize;
     let mut prog_start: Option<usize> = None;
@@ -237,6 +244,7 @@ fn parse_supervise_args(args: &[String]) -> Result<SuperviseSpec, String> {
                 env_unset.push(next_arg(args, &mut i, "--unset-env")?.to_string());
             }
             "--pty" => pty = true,
+            "--direct-wait" => direct_wait = true,
             other if other.starts_with('-') => {
                 return Err(format!("unknown supervise option: {other}"));
             }
@@ -263,6 +271,7 @@ fn parse_supervise_args(args: &[String]) -> Result<SuperviseSpec, String> {
         env_set,
         env_unset,
         pty,
+        direct_wait,
         program: program.clone(),
         program_args: args[start + 1..].to_vec(),
     })
@@ -636,7 +645,7 @@ fn signal_tree_snapshot(tree: &TrackedTree, survivors: &[ProcRow], sig: i32) {
     }
 }
 
-fn terminate_tracked_tree(child: &mut Child, tree: &mut TrackedTree) {
+fn terminate_tracked_tree(child: &mut Child, tree: &mut TrackedTree) -> Option<ChildExit> {
     if let Ok(rows) = snapshot_process_table() {
         let initial = tree.refresh(&rows);
         signal_tree_snapshot(tree, &initial, os_ffi::SIGTERM);
@@ -648,10 +657,12 @@ fn terminate_tracked_tree(child: &mut Child, tree: &mut TrackedTree) {
     }
     let grace_deadline = Instant::now() + Duration::from_millis(200);
     let mut child_done = false;
+    let mut reaped_exit: Option<ChildExit> = None;
     while Instant::now() < grace_deadline {
         if !child_done {
-            match child.try_wait() {
-                Ok(Some(_)) => {
+            match try_wait_child(tree.root_pid, child) {
+                Ok(Some(exit)) => {
+                    reaped_exit = Some(exit);
                     child_done = true;
                     tree.drop_root_after_wait();
                 }
@@ -663,7 +674,7 @@ fn terminate_tracked_tree(child: &mut Child, tree: &mut TrackedTree) {
             let rem = tree.refresh(&rows);
             let non_root_alive = rem.iter().any(|r| r.pid != tree.root_pid);
             if child_done && !non_root_alive {
-                return;
+                return reaped_exit;
             }
         }
         thread::sleep(Duration::from_millis(20));
@@ -675,6 +686,7 @@ fn terminate_tracked_tree(child: &mut Child, tree: &mut TrackedTree) {
     if !child_done {
         let _ = child.kill();
     }
+    reaped_exit
 }
 
 fn reap_tracked_tree_with_ident<S, I, F>(
@@ -814,15 +826,71 @@ fn build_child_command(spec: &SuperviseSpec) -> Result<Command, String> {
     Ok(cmd)
 }
 
+#[cfg(not(unix))]
 fn exit_status_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    let _ = status;
+    None
+}
+
+struct ChildExit {
+    exit_code: Option<i32>,
+    signal: Option<i32>,
+    cpu_user_us: Option<u64>,
+    cpu_sys_us: Option<u64>,
+}
+
+fn wait_child_direct(root_pid: u32, child: &mut Child) -> Result<ChildExit, String> {
     #[cfg(unix)]
     {
-        status.signal()
+        let _ = child;
+        let w = os_ffi::wait4_pid(root_pid, false)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "wait4 returned empty status on blocking wait".to_string())?;
+        Ok(ChildExit {
+            exit_code: w.exit_code,
+            signal: w.signal,
+            cpu_user_us: Some(w.cpu_user_us),
+            cpu_sys_us: Some(w.cpu_sys_us),
+        })
     }
     #[cfg(not(unix))]
     {
-        let _ = status;
-        None
+        let _ = root_pid;
+        let status = child.wait().map_err(|e| e.to_string())?;
+        Ok(ChildExit {
+            exit_code: status.code(),
+            signal: exit_status_signal(&status),
+            cpu_user_us: None,
+            cpu_sys_us: None,
+        })
+    }
+}
+
+fn try_wait_child(root_pid: u32, child: &mut Child) -> Result<Option<ChildExit>, String> {
+    #[cfg(unix)]
+    {
+        let _ = child;
+        Ok(os_ffi::wait4_pid(root_pid, true)
+            .map_err(|e| e.to_string())?
+            .map(|w| ChildExit {
+                exit_code: w.exit_code,
+                signal: w.signal,
+                cpu_user_us: Some(w.cpu_user_us),
+                cpu_sys_us: Some(w.cpu_sys_us),
+            }))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root_pid;
+        Ok(child
+            .try_wait()
+            .map_err(|e| e.to_string())?
+            .map(|status| ChildExit {
+                exit_code: status.code(),
+                signal: exit_status_signal(&status),
+                cpu_user_us: None,
+                cpu_sys_us: None,
+            }))
     }
 }
 
@@ -855,65 +923,83 @@ fn run_supervise(args: &[String]) -> Result<SuperviseReceipt, String> {
     let mut peak_accounted_bytes = 0u64;
     let mut max_tree_pids = 1usize;
 
-    let status = loop {
-        if os_ffi::termination_requested() {
-            #[cfg(windows)]
-            if let Some(ref j) = job {
-                j.terminate(1);
+    let exit = if spec.direct_wait && spec.timeout_ms == 0 && spec.memory_limit_bytes == 0 {
+        wait_child_direct(root_pid, &mut child)?
+    } else {
+        loop {
+            if os_ffi::termination_requested() {
+                #[cfg(windows)]
+                if let Some(ref j) = job {
+                    j.terminate(1);
+                }
+                let terminated = terminate_tracked_tree(&mut child, &mut tree);
+                if terminated.is_none() {
+                    let _ = wait_child_direct(root_pid, &mut child);
+                }
+                tree.drop_root_after_wait();
+                let reaped = reap_tracked_tree(&mut tree);
+                let (_, out_ok) =
+                    stdout_drain.drain_with_timeout(Duration::from_millis(SIGNAL_DRAIN_TIMEOUT_MS));
+                let (_, err_ok) =
+                    stderr_drain.drain_with_timeout(Duration::from_millis(SIGNAL_DRAIN_TIMEOUT_MS));
+                return Err(format!(
+                    "supervise terminated by signal; reaped={reaped} drained={}",
+                    out_ok && err_ok
+                ));
             }
-            terminate_tracked_tree(&mut child, &mut tree);
-            let _ = child.wait();
-            tree.drop_root_after_wait();
-            let reaped = reap_tracked_tree(&mut tree);
-            let (_, out_ok) = stdout_drain.drain_with_timeout(Duration::from_millis(SIGNAL_DRAIN_TIMEOUT_MS));
-            let (_, err_ok) = stderr_drain.drain_with_timeout(Duration::from_millis(SIGNAL_DRAIN_TIMEOUT_MS));
-            return Err(format!(
-                "supervise terminated by signal; reaped={reaped} drained={}",
-                out_ok && err_ok
-            ));
-        }
 
-        if let Ok(rows) = snapshot_process_table() {
-            let alive = tree.refresh(&rows);
-            if !alive.is_empty() {
-                let (rss, fp, acc, count) = sample_tracked_memory(&alive);
-                peak_rss_bytes = peak_rss_bytes.max(rss);
-                peak_footprint_bytes = peak_footprint_bytes.max(fp);
-                peak_accounted_bytes = peak_accounted_bytes.max(acc);
-                max_tree_pids = max_tree_pids.max(count);
-                if spec.memory_limit_bytes > 0 && acc > spec.memory_limit_bytes {
-                    memory_exceeded = true;
-                    #[cfg(windows)]
-                    if let Some(ref j) = job {
-                        j.terminate(1);
+            if let Ok(rows) = snapshot_process_table() {
+                let alive = tree.refresh(&rows);
+                if !alive.is_empty() {
+                    let (rss, fp, acc, count) = sample_tracked_memory(&alive);
+                    peak_rss_bytes = peak_rss_bytes.max(rss);
+                    peak_footprint_bytes = peak_footprint_bytes.max(fp);
+                    peak_accounted_bytes = peak_accounted_bytes.max(acc);
+                    max_tree_pids = max_tree_pids.max(count);
+                    if spec.memory_limit_bytes > 0 && acc > spec.memory_limit_bytes {
+                        memory_exceeded = true;
+                        #[cfg(windows)]
+                        if let Some(ref j) = job {
+                            j.terminate(1);
+                        }
+                        if let Some(exit) = terminate_tracked_tree(&mut child, &mut tree) {
+                            break exit;
+                        }
+                        break wait_child_direct(root_pid, &mut child)?;
                     }
-                    terminate_tracked_tree(&mut child, &mut tree);
-                    break child.wait().map_err(|e| e.to_string())?;
                 }
             }
-        }
 
-        if let Some(done) = child.try_wait().map_err(|e| e.to_string())? {
-            break done;
-        }
-
-        let elapsed_now = started.elapsed().as_millis() as u64;
-        if spec.timeout_ms > 0 && elapsed_now >= spec.timeout_ms {
-            timed_out = true;
-            #[cfg(windows)]
-            if let Some(ref j) = job {
-                j.terminate(1);
+            if let Some(done) = try_wait_child(root_pid, &mut child)? {
+                break done;
             }
-            terminate_tracked_tree(&mut child, &mut tree);
-            break child.wait().map_err(|e| e.to_string())?;
-        }
 
-        thread::sleep(Duration::from_millis(spec.poll_ms));
+            let elapsed_now = started.elapsed().as_millis() as u64;
+            if spec.timeout_ms > 0 && elapsed_now >= spec.timeout_ms {
+                timed_out = true;
+                #[cfg(windows)]
+                if let Some(ref j) = job {
+                    j.terminate(1);
+                }
+                if let Some(exit) = terminate_tracked_tree(&mut child, &mut tree) {
+                    break exit;
+                }
+                break wait_child_direct(root_pid, &mut child)?;
+            }
+
+            thread::sleep(Duration::from_millis(spec.poll_ms));
+        }
     };
 
+    let elapsed = started.elapsed();
+    let elapsed_ms = elapsed.as_millis() as u64;
+    let elapsed_us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
     tree.drop_root_after_wait();
-    let elapsed_ms = started.elapsed().as_millis() as u64;
-    let reaped = reap_tracked_tree(&mut tree);
+    let reaped = if spec.direct_wait && spec.timeout_ms == 0 && spec.memory_limit_bytes == 0 {
+        true
+    } else {
+        reap_tracked_tree(&mut tree)
+    };
 
     let (stdout_cap, stdout_drained) =
         stdout_drain.drain_with_timeout(Duration::from_millis(PIPE_DRAIN_TIMEOUT_MS));
@@ -921,14 +1007,24 @@ fn run_supervise(args: &[String]) -> Result<SuperviseReceipt, String> {
         stderr_drain.drain_with_timeout(Duration::from_millis(PIPE_DRAIN_TIMEOUT_MS));
     let output_drained = stdout_drained && stderr_drained;
     let children_reaped = finalize_children_reaped(reaped, stdout_drained, stderr_drained);
+    let cpu_us = match (exit.cpu_user_us, exit.cpu_sys_us) {
+        (Some(u), Some(s)) => Some(u.saturating_add(s)),
+        _ => None,
+    };
+    let cpu_ms = cpu_us.map(|us| (us as f64) / 1000.0);
 
     Ok(SuperviseReceipt {
         schema: "femacs-test-exec-v1",
-        exit_code: status.code(),
-        signal: exit_status_signal(&status),
+        exit_code: exit.exit_code,
+        signal: exit.signal,
         timed_out,
         memory_exceeded,
         elapsed_ms,
+        elapsed_us,
+        cpu_user_us: exit.cpu_user_us,
+        cpu_sys_us: exit.cpu_sys_us,
+        cpu_us,
+        cpu_ms,
         peak_rss_bytes,
         peak_footprint_bytes,
         peak_accounted_bytes,

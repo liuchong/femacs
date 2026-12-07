@@ -10403,16 +10403,24 @@ pub(crate) unsafe fn gc_test_and_set_cons_mark (cell: *mut Lisp_Cons) -> bool {
   }
 }
 
-/// Scan C stack, `bc` frames, `specpdl`, `sa_stack`, static & thread roots for Minor GC
-/// (or seed incremental Major GC when `is_remark == false`).
-pub(crate) unsafe fn gc_scan_minor_roots (is_remark: bool) {
+/// Mode controlling root scanning across Minor GC, incremental Major seed, and Major remark.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GcRootScanMode {
+  MinorOnly,
+  MajorSeed,
+  MajorRemark,
+}
+
+/// Scan C stack, `bc` frames, `specpdl`, `sa_stack`, static & thread roots for Minor GC,
+/// incremental Major seeding (`MajorSeed`), or atomic Major remark (`MajorRemark`).
+pub(crate) unsafe fn gc_scan_minor_roots (mode: GcRootScanMode) {
   // SAFETY: Active Lisp thread under VM lock; `intercept_mark_object` filters/captures objects.
   unsafe {
     let visitor: gc_root_visitor = gc_root_visitor { visit: Some (mark_object_root_visitor), data: std::ptr::null_mut () };
     visit_static_gc_roots (visitor);
     crate::roots::mark_persistent_roots (|obj| { mark_object (obj); });
     mark_lread ();
-    if is_remark {
+    if mode == GcRootScanMode::MajorRemark {
       mark_terminals ();
     } else {
       let mut t: *mut terminal = *terminal_list.as_mut_ptr ();
@@ -10423,7 +10431,7 @@ pub(crate) unsafe fn gc_scan_minor_roots (is_remark: bool) {
         let tslots = ((*tvec).header.size & !ARRAY_MARK_FLAG) & PSEUDOVECTOR_SIZE_MASK;
         mark_objects ((*tvec).contents.as_mut_ptr (), tslots);
         #[cfg (feature = "have_ns")]
-        {
+        if mode == GcRootScanMode::MinorOnly {
           let cache: Lisp_Object = TERMINAL_FONT_CACHE! (t);
           mark_object (cache);
         }
@@ -10494,7 +10502,14 @@ pub(crate) unsafe fn gc_scan_minor_roots (is_remark: bool) {
         }
         ftail = XCDR (ftail);
       }
-      for head in [finalizers.as_mut_ptr (), doomed_finalizers.as_mut_ptr ()] {
+      let fin_heads: &[*mut Lisp_Finalizer] = if mode == GcRootScanMode::MinorOnly {
+        &[finalizers.as_mut_ptr (), doomed_finalizers.as_mut_ptr ()]
+      } else {
+        // MajorSeed must NOT strong-mark extant `finalizers`, so unreachable ones
+        // become doomed during atomic remark (`queue_doomed_finalizers`).
+        &[doomed_finalizers.as_mut_ptr ()]
+      };
+      for &head in fin_heads {
         if !(*head).next.is_null () {
           let mut fin = (*head).next;
           while fin != head {
@@ -10534,7 +10549,7 @@ pub(crate) unsafe fn gc_scan_minor_roots (is_remark: bool) {
 pub(crate) unsafe fn gc_seed_incremental_major_roots () {
   // SAFETY: Active Lisp thread; `major_seed_active == true` redirects `process_mark_stack` pops.
   unsafe {
-    gc_scan_minor_roots (false);
+    gc_scan_minor_roots (GcRootScanMode::MajorSeed);
     let mut tail = *Vbuffer_alist.as_mut_ptr ();
     while CONSP (tail) {
       let entry = XCAR (tail);
@@ -10547,6 +10562,9 @@ pub(crate) unsafe fn gc_seed_incremental_major_roots () {
 }
 
 /// Atomic Remark + Non-Cons Sweep transition from `Marking` to `Sweeping`.
+/// Caller (`gc_engine::step_major_remark_slice`) holds `block_input()` across the
+/// entire Remark transition and clears `gc_in_progress`, `finish_gc_root_cycle()`,
+/// and `unblock_input()` only after nursery cells are swept and phase transitions.
 pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
   visited: &crate::gc_engine::FxPtrSet,
   remark_list: &[Lisp_Object],
@@ -10556,10 +10574,10 @@ pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
   late_gray: &[Lisp_Object],
   young_vecs: &mut Vec<usize>,
 ) -> (*mut cons_block, c_int) {
-  // SAFETY: Active Lisp thread under VM lock; sets mark bits cleanly without returning to mutator
-  // until all non-cons sweeps and `pdumper_clear_marks()` complete.
+  // SAFETY: Active Lisp thread under VM lock with `block_input()` held by caller;
+  // sets mark bits cleanly without returning to mutator until non-cons sweeps and
+  // `pdumper_clear_marks()` complete.
   unsafe {
-    block_input ();
     shrink_regexp_cache ();
     (*gc_in_progress.as_mut_ptr ()) = true;
     crate::state::begin_gc_root_cycle ();
@@ -10722,7 +10740,7 @@ pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
     }
 
     // Re-scan ephemeral roots (C stack, `bc`, `specpdl`, `sa_stack`, threads) & buffer roots.
-    gc_scan_minor_roots (true);
+    gc_scan_minor_roots (GcRootScanMode::MajorRemark);
     compact_font_caches! ();
     let mut tail = *Vbuffer_alist.as_mut_ptr ();
     while CONSP (tail) {
@@ -10757,9 +10775,6 @@ pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
     (*cons_free_list.as_mut_ptr ()) = std::ptr::null_mut ();
     let cursor = *cons_block.as_mut_ptr ();
     let first_lim = *cons_block_index.as_mut_ptr ();
-    (*gc_in_progress.as_mut_ptr ()) = false;
-    crate::state::finish_gc_root_cycle ();
-    unblock_input ();
     (cursor, first_lim)
   }
 }
@@ -10833,9 +10848,9 @@ pub(crate) unsafe fn gc_sweep_one_cons_block (
   }
 }
 
-/// Finalize incremental Major GC stats and reset `consing_until_gc` threshold.
-pub(crate) unsafe fn gc_finish_incremental_major (used: object_ct, free: object_ct, elapsed_ns: u64) {
-  // SAFETY: Called on active Lisp thread after last old-gen `cons_block` sweep completes.
+/// Finalize incremental Major GC stats and reset `consing_until_gc` threshold while `block_input()` is held.
+pub(crate) unsafe fn gc_finish_incremental_major_stats (used: object_ct, free: object_ct, elapsed_ns: u64) {
+  // SAFETY: Called on active Lisp thread with `block_input()` held after last old-gen `cons_block` sweep completes.
   unsafe {
     gc_add_elapsed_ns (elapsed_ns);
     let (n_used, n_free) = crate::gc_engine::nursery_live_and_free ();
@@ -10844,6 +10859,19 @@ pub(crate) unsafe fn gc_finish_incremental_major (used: object_ct, free: object_
     (*consing_until_gc.as_mut_ptr ()) = consing_threshold ((*gc_cons_threshold.as_mut_ptr ()) as intmax_t, (*Vgc_cons_percentage.as_mut_ptr ()), 0);
     (*gc_threshold.as_mut_ptr ()) = (*consing_until_gc.as_mut_ptr ());
     (*gcs_done.as_mut_ptr ()) += 1;
+  }
+}
+
+/// Run doomed finalizers and `post-gc-hook` after an incremental Major GC finishes and `unblock_input()` runs.
+pub(crate) unsafe fn gc_run_post_incremental_major_callbacks () {
+  // SAFETY: Called on active Lisp thread after `gc_finish_incremental_major_stats()` and `unblock_input()`.
+  unsafe {
     run_finalizers (doomed_finalizers.as_mut_ptr ());
+    if !NILP ((*Vpost_gc_hook.as_mut_ptr ()))
+      {
+        let gc_count: specpdl_ref = inhibit_garbage_collection ();
+        safe_run_hooks (Qpost_gc_hook ());
+        unbind_to (gc_count, Qnil ());
+      }
   }
 }

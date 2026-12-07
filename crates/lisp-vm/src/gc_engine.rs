@@ -1352,6 +1352,10 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
             if !gc.nursery.initialized || gc.major_phase != MajorGcPhase::Idle as u8 {
                 return (0, 0);
             }
+        }
+        block_input();
+        {
+            let gc = &mut *current_gc_ptr();
             sync_nursery_fast_list_to_state(gc);
             *gc_in_progress.as_mut_ptr() = true;
 
@@ -1589,7 +1593,7 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
             gc.intercept_active = true;
         }
 
-        crate::alloc::gc_scan_minor_roots(false);
+        crate::alloc::gc_scan_minor_roots(crate::alloc::GcRootScanMode::MinorOnly);
 
         let (reclaimed, promoted, elapsed_ns) = {
             let gc = &mut *current_gc_ptr();
@@ -1656,6 +1660,7 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
         };
         crate::alloc::gc_add_elapsed_ns(elapsed_ns);
         maybe_rotate_saturated_nursery();
+        unblock_input();
         (reclaimed, promoted)
     }
 }
@@ -1667,13 +1672,12 @@ unsafe fn start_incremental_major() {
         if major_phase() != MajorGcPhase::Idle {
             return;
         }
+        block_input();
+        *gc_in_progress.as_mut_ptr() = true;
         crate::alloc::gc_clear_all_cons_markbits();
         pdumper_clear_current_marks_only();
         {
             let gc = &mut *current_gc_ptr();
-            if gc.major_phase != MajorGcPhase::Idle as u8 {
-                return;
-            }
             if gc.nursery.initialized {
                 sync_nursery_fast_list_to_state(gc);
                 for b in 0..NURSERY_BLOCKS {
@@ -1702,16 +1706,20 @@ unsafe fn start_incremental_major() {
 
         crate::alloc::gc_seed_incremental_major_roots();
 
-        let gc = &mut *current_gc_ptr();
-        gc.intercept_active = false;
-        gc.major.major_seed_active = false;
-        let elapsed_ns = t0.elapsed().as_nanos() as u64;
-        let us = (elapsed_ns / 1000).max(1);
-        gc.pending_major_elapsed_ns = gc.pending_major_elapsed_ns.saturating_add(elapsed_ns);
-        gc.stats.major_mark_slices += 1;
-        if gc.stats.major_slice_durations_us.len() < 4096 {
-            gc.stats.major_slice_durations_us.push(us);
+        {
+            let gc = &mut *current_gc_ptr();
+            gc.intercept_active = false;
+            gc.major.major_seed_active = false;
+            let elapsed_ns = t0.elapsed().as_nanos() as u64;
+            let us = (elapsed_ns / 1000).max(1);
+            gc.pending_major_elapsed_ns = gc.pending_major_elapsed_ns.saturating_add(elapsed_ns);
+            gc.stats.major_mark_slices += 1;
+            if gc.stats.major_slice_durations_us.len() < 4096 {
+                gc.stats.major_slice_durations_us.push(us);
+            }
         }
+        *gc_in_progress.as_mut_ptr() = false;
+        unblock_input();
     }
 }
 
@@ -1720,10 +1728,12 @@ unsafe fn step_major_mark_slice() {
     // SAFETY: Active Lisp thread at safepoint; only marks `cons_block.gcmarkbits` and pdumper
     // out-of-line mark bitmap, plus non-pdumper `visited_noncons`, never mutating `ARRAY_MARK_FLAG`.
     unsafe {
-        let gc = &mut *current_gc_ptr();
-        if gc.major_phase != MajorGcPhase::Marking as u8 {
+        if major_phase() != MajorGcPhase::Marking {
             return;
         }
+        block_input();
+        {
+            let gc = &mut *current_gc_ptr();
         if !gc.major.new_allocs_in_marking.is_empty() {
             let major = &mut gc.major;
             major.gray_stack.append(&mut major.new_allocs_in_marking);
@@ -2010,18 +2020,22 @@ unsafe fn step_major_mark_slice() {
         if finished_marking {
             gc.major_phase = MajorGcPhase::Remark as u8;
         }
+        }
+        unblock_input();
     }
 }
 
 unsafe fn step_major_remark_slice() {
     let t0 = Instant::now();
-    // SAFETY: Active Lisp thread at safepoint; runs bounded remark & non-cons sweep on its own slice.
+    // SAFETY: Active Lisp thread at safepoint; holds `block_input()` across remark, non-cons sweep,
+    // nursery sweep, and phase transition so pending signals/timers cannot re-enter GC.
     unsafe {
+        if major_phase() != MajorGcPhase::Remark {
+            return;
+        }
+        block_input();
         let (remark_list, mut visited, dirty, nursery_rem, new_allocs, late_gray, mut young_vecs) = {
             let gc = &mut *current_gc_ptr();
-            if gc.major_phase != MajorGcPhase::Remark as u8 {
-                return;
-            }
             gc.nursery.remembered_containers.clear();
             (
                 core::mem::take(&mut gc.major.remark_black_roots),
@@ -2075,18 +2089,22 @@ unsafe fn step_major_remark_slice() {
         if !empty_arenas.is_empty() {
             release_retired_arenas(empty_arenas);
         }
+        *gc_in_progress.as_mut_ptr() = false;
+        crate::state::finish_gc_root_cycle();
+        unblock_input();
     }
 }
 
 unsafe fn step_major_sweep_slice() {
     let t0 = Instant::now();
-    // SAFETY: Sweeps up to 8 `cons_block`s along `sweep_cursor` without holding `&mut IsolateGcState`.
+    // SAFETY: Sweeps up to 8 `cons_block`s along `sweep_cursor` while holding `block_input()`.
     unsafe {
+        if major_phase() != MajorGcPhase::Sweeping {
+            return;
+        }
+        block_input();
         let (mut cursor, mut prev, first_blk, first_lim, mut used, mut free) = {
             let gc = &*current_gc_ptr();
-            if gc.major_phase != MajorGcPhase::Sweeping as u8 {
-                return;
-            }
             (
                 gc.major.sweep_cursor,
                 gc.major.sweep_prev,
@@ -2146,8 +2164,12 @@ unsafe fn step_major_sweep_slice() {
 
         if finished {
             maybe_rotate_saturated_nursery();
-            crate::alloc::gc_finish_incremental_major(used, free, finished_ns);
             crate::jit::bump_function_def_epoch();
+            crate::alloc::gc_finish_incremental_major_stats(used, free, finished_ns);
+        }
+        unblock_input();
+        if finished {
+            crate::alloc::gc_run_post_incremental_major_callbacks();
         }
     }
 }

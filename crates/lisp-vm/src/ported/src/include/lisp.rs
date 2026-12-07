@@ -2898,6 +2898,30 @@ pub fn rarely_quit (count: u64) {
 }
 
 #[inline(always)]
+pub fn gc_pending_p () -> bool {
+    // SAFETY: VM-thread-owned GC threshold read at safepoint.
+    if unsafe { (*consing_until_gc.as_mut_ptr ()) } < 0 {
+        return true;
+    }
+    // SAFETY: VM-thread-owned inhibit/gc flags read at safepoint.
+    let can_gc = unsafe {
+        (*garbage_collection_inhibited.as_mut_ptr ()) == 0 && !(*gc_in_progress.as_mut_ptr ())
+    };
+    if !can_gc {
+        return false;
+    }
+    if crate::gc_engine::minor_pending () {
+        return true;
+    }
+    #[cfg(feature = "femacs_gc_generational")]
+    // SAFETY: VM-thread-owned cadence latch read at safepoint.
+    if unsafe { femacs_gc_young_cadence_pending () } {
+        return true;
+    }
+    false
+}
+
+#[inline(always)]
 pub fn maybe_gc () {
     if /* SAFETY: VM GC heap, tagged `Lisp_Object` layout, or conservative stack/alloca boundary; executed on the owning Lisp thread under the VM global lock with valid object/block pointers. */ unsafe { (*consing_until_gc.as_mut_ptr ()) } < 0 {
         { maybe_garbage_collect () }

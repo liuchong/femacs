@@ -2998,7 +2998,7 @@ pub extern "C-unwind" fn eval_sub (form: Lisp_Object) -> Lisp_Object
     }
 
   maybe_quit ();
-  if !(*debug_on_next_call.as_mut_ptr ())
+  if !(*debug_on_next_call.as_mut_ptr ()) && !gc_pending_p ()
     {
       let depth: EMACS_INT = lisp_eval_depth! () as EMACS_INT;
       let max_depth: EMACS_INT = (*max_lisp_eval_depth.as_mut_ptr ());
@@ -3006,10 +3006,7 @@ pub extern "C-unwind" fn eval_sub (form: Lisp_Object) -> Lisp_Object
         {
           let lexenv: Lisp_Object = (*Vinternal_interpreter_environment.as_mut_ptr ());
           if let Some (leaf_val) = try_eval_leaf_fixnum_subr (form, lexenv, depth + 2 <= max_depth)
-            {
-              maybe_gc ();
-              return leaf_val;
-            }
+            { return leaf_val; }
         }
     }
 

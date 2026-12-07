@@ -425,3 +425,98 @@ pub fn pid_rusage_info(_pid: i32) -> Option<(u64, u64, u64)> {
 pub fn pid_rusage_memory(pid: i32) -> Option<(u64, u64)> {
     pid_rusage_info(pid).map(|(rss, fp, _)| (rss, fp))
 }
+
+/// Decoded exit status and child CPU usage returned by POSIX `wait4(2)`.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wait4Status {
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub cpu_user_us: u64,
+    pub cpu_sys_us: u64,
+}
+
+/// Wait for `pid` via `wait4(2)` (nonblocking when `nonblocking` is true) and collect rusage CPU times.
+#[cfg(unix)]
+pub fn wait4_pid(pid: u32, nonblocking: bool) -> std::io::Result<Option<Wait4Status>> {
+    use core::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Timeval {
+        tv_sec: i64,
+        #[cfg(target_os = "macos")]
+        tv_usec: i32,
+        #[cfg(not(target_os = "macos"))]
+        tv_usec: isize,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rusage {
+        ru_utime: Timeval,
+        ru_stime: Timeval,
+        _rest: [isize; 14],
+    }
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(core::mem::size_of::<Rusage>() == 144);
+    unsafe extern "C" {
+        fn wait4(pid: i32, stat_loc: *mut i32, options: i32, rusage: *mut c_void) -> i32;
+    }
+
+    let pid_i32 = i32::try_from(pid).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "pid out of i32 range")
+    })?;
+    let options = if nonblocking { 1 } else { 0 };
+    let mut raw_status: i32 = 0;
+    let mut ru = Rusage {
+        ru_utime: Timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+        ru_stime: Timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        },
+        _rest: [0; 14],
+    };
+    loop {
+        // SAFETY: `raw_status` and `ru` are writable stack locals matching host `int` and `struct rusage` ABI layout.
+        let rc = unsafe {
+            wait4(
+                pid_i32,
+                &raw mut raw_status,
+                options,
+                (&raw mut ru).cast::<c_void>(),
+            )
+        };
+        if rc == 0 {
+            return Ok(None);
+        }
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        let low = raw_status & 0x7f;
+        let (exit_code, signal) = if low == 0 {
+            (Some((raw_status >> 8) & 0xff), None)
+        } else if low != 0x7f {
+            (None, Some(low))
+        } else {
+            (None, None)
+        };
+        let tv_to_us = |tv: Timeval| -> u64 {
+            let sec = u64::try_from(tv.tv_sec).unwrap_or(0);
+            let usec = u64::try_from(tv.tv_usec).unwrap_or(0);
+            sec.saturating_mul(1_000_000).saturating_add(usec)
+        };
+        return Ok(Some(Wait4Status {
+            exit_code,
+            signal,
+            cpu_user_us: tv_to_us(ru.ru_utime),
+            cpu_sys_us: tv_to_us(ru.ru_stime),
+        }));
+    }
+}
