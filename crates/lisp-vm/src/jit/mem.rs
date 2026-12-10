@@ -638,7 +638,7 @@ mod tests {
         assert_eq!(slab.chunk_count(), 0);
     }
 
-    #[cfg(all(any(windows, all(unix, not(target_os = "macos"))), target_arch = "x86_64"))]
+    #[cfg(all(any(windows, unix), target_arch = "x86_64"))]
     #[test]
     fn x86_64_ret_region_and_slab_execute_and_unmap_cleanly() {
         let ret_insn = [0xc3u8];
@@ -652,7 +652,7 @@ mod tests {
         let p1 = slab.allocate(&ret_insn).expect("x86_64 slab alloc 1");
         let p2 = slab.allocate(&ret_insn).expect("x86_64 slab alloc 2");
         assert_ne!(p1, p2);
-        // SAFETY: `p1` and `p2` are separate page-sealed RX x86_64 `ret` stubs.
+        // SAFETY: `p1` and `p2` are separate RX x86_64 `ret` stubs.
         unsafe {
             let f1: extern "C" fn() = core::mem::transmute(p1);
             let f2: extern "C" fn() = core::mem::transmute(p2);
@@ -663,14 +663,17 @@ mod tests {
         assert_eq!(slab.total_mapped_bytes(), 0);
     }
 
-    #[cfg(all(unix, target_arch = "aarch64"))]
+    #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
     #[test]
     fn jit_code_slab_four_threads_concurrent_alloc_and_exec() {
         let handles: Vec<_> = (0..4)
             .map(|_| {
                 std::thread::spawn(|| {
                     let mut slab = JitCodeSlab::new();
+                    #[cfg(target_arch = "aarch64")]
                     let ret_insn = 0xd65f_03c0u32.to_le_bytes();
+                    #[cfg(target_arch = "x86_64")]
+                    let ret_insn = [0xc3u8];
                     let mut ptrs = Vec::with_capacity(32);
                     for _ in 0..32 {
                         let ptr = slab.allocate(&ret_insn).expect("slab alloc");
@@ -679,7 +682,7 @@ mod tests {
                         ptrs.push(ptr);
                     }
                     for ptr in ptrs {
-                        // SAFETY: `ptr` points to a finalized 4-byte AArch64 `ret` inside this thread's slab.
+                        // SAFETY: `ptr` points to a finalized native `ret` stub inside this thread's slab.
                         let f: extern "C" fn() = unsafe { core::mem::transmute(ptr) };
                         f();
                     }

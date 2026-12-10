@@ -75,7 +75,7 @@
     (let* ((state-dir (expand-file-name "state" tmp))
            (tracked (expand-file-name "tracked-input.txt" tmp))
            (counter-file (expand-file-name "runs.txt" tmp))
-           (lisp-bin (plist-get (fe-test-targets) :lisp-host)))
+           (lisp-bin (or (fe-test-find-elisp) (plist-get (fe-test-targets) :lisp-host))))
       (with-temp-file tracked (insert "v1\n"))
       (let* ((tc (fe-test-make-case
                   :id "self/cache-case"

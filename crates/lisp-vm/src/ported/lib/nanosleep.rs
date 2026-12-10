@@ -44,6 +44,7 @@ pub const BILLION: c_int = 1000 * 1000 * 1000;
 unsafe extern "C" {
   /* int pselect (int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
                  const struct timespec *timeout, const sigset_t *sigmask);  */
+  #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "pselect$1050")]
   pub fn pselect (nfds: c_int, readfds: *mut c_void, writefds: *mut c_void,
                   exceptfds: *mut c_void, timeout: *const timespec,
                   sigmask: *const c_void) -> c_int;

@@ -279,6 +279,7 @@ unsafe extern "C" {
   #[cfg (not (feature = "not__cs_path"))]
   fn confstr (name: c_int, buf: *mut c_char, len: usize) -> usize;
   /// C: <stdlib.h>: `char *realpath (const char *, char *);`
+  #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "realpath$DARWIN_EXTSN")]
   fn realpath (name: *const c_char, resolved: *mut c_char) -> *mut c_char;
   /// C: <string.h>: `size_t strcspn (const char *, const char *);`
   fn strcspn (str_: *const c_char, reject: *const c_char) -> usize;

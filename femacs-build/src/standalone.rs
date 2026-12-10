@@ -5,8 +5,11 @@ use std::ffi::OsString;
 use sha2::{Digest, Sha256};
 
 pub(super) fn check_host() -> Result<(), String> {
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return Err("independent targets currently support Apple Silicon macOS only".into());
+    if !cfg!(all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )) {
+        return Err("independent targets currently support macOS (arm64 / x86_64) only".into());
     }
     Ok(())
 }
@@ -524,7 +527,12 @@ pub(super) fn lisp_package_manifest_value_with_commit(
     }
 
     let target = crate::cargo_build::host_target_triple();
-    let build_config = "macos-terminal/darwin-arm64/release";
+    let arch_cfg = if cfg!(target_arch = "x86_64") {
+        "darwin-x86_64"
+    } else {
+        "darwin-arm64"
+    };
+    let build_config = format!("macos-terminal/{arch_cfg}/release");
     let canonical = serde_json::json!({
         "binaries": binaries,
         "build_config": build_config,
@@ -741,7 +749,12 @@ mod tests {
         let manifest = lisp_package_manifest_value(&scratch.0, &scratch.0).unwrap();
         assert_eq!(manifest["schema"], 1);
         assert_eq!(manifest["product"], "femacs-lisp");
-        assert_eq!(manifest["build_config"], "macos-terminal/darwin-arm64/release");
+        let expected_cfg = if cfg!(target_arch = "x86_64") {
+            "macos-terminal/darwin-x86_64/release"
+        } else {
+            "macos-terminal/darwin-arm64/release"
+        };
+        assert_eq!(manifest["build_config"], expected_cfg);
         assert_eq!(manifest["source_commit"], "unverified-export");
         assert_eq!(manifest["package_sha256"].as_str().unwrap().len(), 64);
         assert_eq!(manifest["binaries"]["femacs-lisp"]["bytes"], 8);

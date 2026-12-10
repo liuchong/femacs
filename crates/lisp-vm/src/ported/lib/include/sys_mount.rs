@@ -153,5 +153,6 @@ const _: () = core::assert! (std::mem::offset_of! (statfs, f_flags_ext) == 2136)
 
 unsafe extern "C" {
   /* int statfs (const char *path, struct statfs *buf);  */
+  #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "statfs$INODE64")]
   pub fn statfs (path: *const c_char, buf: *mut statfs) -> c_int;
 }

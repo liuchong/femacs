@@ -237,14 +237,23 @@
       (std-fs-mkdir-p resolved)
       resolved)))
 
+(defun build-manuals--find-texinfo-tool (name)
+  "Locate Texinfo tool NAME via PATH or Homebrew keg-only macOS locations."
+  (or (executable-find name)
+      (cl-loop for dir in '("/opt/homebrew/opt/texinfo/bin"
+                            "/usr/local/opt/texinfo/bin")
+               for candidate = (expand-file-name name dir)
+               when (file-executable-p candidate)
+               return candidate)))
+
 (defun build-manuals-run (repo program fmt out-arg)
   "Build manuals under REPO with PROGRAM in FMT outputting under OUT-ARG."
   (let* ((abs-repo (file-truename (expand-file-name repo)))
          (manifest nil)
          (specs nil)
          (prog (file-truename (expand-file-name program)))
-         (makeinfo (executable-find "makeinfo"))
-         (install-info (executable-find "install-info"))
+         (makeinfo (build-manuals--find-texinfo-tool "makeinfo"))
+         (install-info (build-manuals--find-texinfo-tool "install-info"))
          (out nil))
     (condition-case err
         (progn

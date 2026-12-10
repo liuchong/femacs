@@ -3707,6 +3707,7 @@ unsafe extern "C-unwind" {
 #[cfg (feature = "have_native_comp")]
 unsafe extern "C" {
 
+  #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "realpath$DARWIN_EXTSN")]
   pub fn realpath (file_name: *const c_char, resolved_name: *mut c_char) -> *mut c_char;
 }
 

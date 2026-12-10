@@ -4730,7 +4730,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 21683,
+      "bytes": 22132,
       "decision": "retain",
       "family": "generator",
       "path": "tools/build-manuals.el",
@@ -4753,7 +4753,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "da787af7f1dff7f81f5f15cb18547b525e16be16fa142a626c502eac91551d18",
+      "sha256": "627fece30861660a5b56fdc537489e4608c1d49bcc17364b6f7d190a3aa3c30b",
       "uncertainty": null
     },
     {
@@ -6994,7 +6994,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 5304,
+      "bytes": 5305,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/suites/suite-static.el",
@@ -7012,11 +7012,11 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "fa2a232b1c3b5c67f448dc0facc59a9efb0e63cb8a968a69419792f8aa1866ea",
+      "sha256": "96f46841cf8612f9e9f24058077b7f701f52fe695302f18db7a75717e9ce6242",
       "uncertainty": null
     },
     {
-      "bytes": 25695,
+      "bytes": 25721,
       "decision": "retain",
       "family": "test",
       "path": "tools/testing/tests/fe-test-self-tests.el",
@@ -7034,7 +7034,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "01748cbd73c1735eb14155c0203c28d3da8ed200d3de4a73de142cd70bf38f4b",
+      "sha256": "ce8e209f1ea6e0bb1453883157175ad45db2ba077b12f5598e12768c0bb50653",
       "uncertainty": null
     },
     {
@@ -7126,7 +7126,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 6168,
+      "bytes": 6687,
       "decision": "retain",
       "family": "verification",
       "path": "tools/test-macos-metal4-acceptance.el",
@@ -7139,11 +7139,11 @@
       ],
       "reason": "owned pure-Elisp Metal 4 macOS GUI acceptance runner/fixture; explicit reader retained",
       "replacement": null,
-      "sha256": "d91cb9d07f805e2812c5af9e60838690bf79e135d3ff60c04577c51c1f78d56b",
+      "sha256": "0a67dcd08fab4d3b39d23ef47f4683489a8b0ac9dbb11c8e8d63a1d430354742",
       "uncertainty": null
     },
     {
-      "bytes": 11860,
+      "bytes": 12395,
       "decision": "retain",
       "family": "verification",
       "path": "tools/bench-phase3-3axis.el",
@@ -7156,7 +7156,7 @@
       ],
       "reason": "owned pure-Elisp Phase 3 three-axis interpreter/bytecode/Cranelift+GC latency benchmark runner; explicit reader retained",
       "replacement": null,
-      "sha256": "ba3654ea82d7c18d2de750c257198a69139172c211fa2b5cb463f951b7296382",
+      "sha256": "dcdaee04ac891d9bb3a09b35802ca9beff91c9a9bfc05d92fe5516cec79c9298",
       "uncertainty": null
     },
     {
@@ -7194,7 +7194,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 12249,
+      "bytes": 12462,
       "decision": "retain",
       "family": "verification",
       "path": "tools/test-phase3-rope-acceptance.el",
@@ -7207,7 +7207,7 @@
       ],
       "reason": "owned pure-Elisp Phase 3 100MiB B-tree Rope + SIMD search acceptance runner; explicit reader retained",
       "replacement": null,
-      "sha256": "3c55c7522d41a029432b6e4850edf07780852d40ed9df4f6b33aa2245df15dd8",
+      "sha256": "dc941dd06b2d35f55ba0a8ecc66678a405e6da4eb98b95cc6c86f51a89683014",
       "uncertainty": null
     },
     {
@@ -7228,7 +7228,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 20407,
+      "bytes": 20868,
       "decision": "retain",
       "family": "verification",
       "path": "tools/bench-vs-reference-vm.el",
@@ -7241,7 +7241,7 @@
       ],
       "reason": "owned pure-Elisp unified multi-engine VM/GC/JIT/No-GIL superiority benchmark and regression gate; explicit reader retained",
       "replacement": null,
-      "sha256": "1a73fa1d0b24044dbdc4e1d88e467805911cffab14c0a2c9c6a4a29e626b3bcf",
+      "sha256": "05b028a27a3f2df737e1c5f3ce0d36734db7768c6169e9cfe554a2942d989337",
       "uncertainty": null
     }
   ],

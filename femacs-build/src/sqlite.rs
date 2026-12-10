@@ -306,15 +306,33 @@ pub(crate) fn bind_configuration(config: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn adapt_host_macos_config(config: &mut Value) {
+    if !cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        return;
+    }
+    for section in ["features", "macros"] {
+        if let Some(obj) = config.get_mut(section).and_then(Value::as_object_mut) {
+            if let Some(val) = obj.get_mut("EMACS_CONFIGURATION") {
+                if let Some(s) = val.as_str() {
+                    if s.contains("aarch64-apple-darwin") {
+                        *val = Value::String(s.replace("aarch64-apple-darwin", "x86_64-apple-darwin"));
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn prepare(
     repo: &Path,
     root: &Path,
     selected: &Path,
     destination: &Path,
 ) -> Result<(), String> {
-    let config: Value =
+    let mut config: Value =
         serde_json::from_slice(&fs::read(selected).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
+    adapt_host_macos_config(&mut config);
     if !enabled(&config)? {
         return crate::tooling::write_json(destination, &config);
     }
@@ -442,5 +460,21 @@ mod tests {
         assert!(enabled(&config).unwrap());
         let disabled = json!({"features": {"HAVE_SQLITE3": "undefined"}});
         assert!(!enabled(&disabled).unwrap());
+    }
+
+    #[test]
+    fn host_macos_config_rewrites_configuration_for_host_arch() {
+        let mut cfg = json!({
+            "features": {
+                "EMACS_CONFIGURATION": "\"aarch64-apple-darwin25.6.0\""
+            }
+        });
+        adapt_host_macos_config(&mut cfg);
+        let actual = cfg["features"]["EMACS_CONFIGURATION"].as_str().unwrap();
+        if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+            assert_eq!(actual, "\"x86_64-apple-darwin25.6.0\"");
+        } else {
+            assert_eq!(actual, "\"aarch64-apple-darwin25.6.0\"");
+        }
     }
 }

@@ -17,6 +17,9 @@ use std::process::Command;
 
 const RUNTIME_NATIVE: &str = "runtime-native";
 const LICENSES: &str = "licenses";
+#[cfg(target_arch = "x86_64")]
+const TARGET: &str = "x86_64-apple-darwin";
+#[cfg(not(target_arch = "x86_64"))]
 const TARGET: &str = "aarch64-apple-darwin";
 const MAX_COMMAND_BYTES: usize = 8 * 1024 * 1024;
 const COPY_CHUNK: usize = 64 * 1024;

@@ -64,10 +64,12 @@ const _: () = core::assert! (std::mem::offset_of! (fd_set, fds_bits) == 0);
 unsafe extern "C" {
   /* int select (int, fd_set *restrict, fd_set *restrict, fd_set *restrict,
                 struct timeval *restrict);  */
+  #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "select$1050")]
   pub fn select (nfds: c_int, readfds: *mut fd_set, writefds: *mut fd_set,
                  exceptfds: *mut fd_set, timeout: *mut timeval) -> c_int;
   /* int pselect (int, fd_set *restrict, fd_set *restrict, fd_set *restrict,
                   const struct timespec *restrict, const sigset_t *restrict);  */
+  #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "pselect$1050")]
   pub fn pselect (nfds: c_int, readfds: *mut fd_set, writefds: *mut fd_set,
                   exceptfds: *mut fd_set, timeout: *const timespec,
                   sigmask: *const sigset_t) -> c_int;

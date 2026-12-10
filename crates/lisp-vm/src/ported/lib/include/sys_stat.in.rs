@@ -282,13 +282,17 @@ unsafe extern "C" {
      `fchmod`/`fchmodat`/`faccessat` trio below - they are gated out of the `windowsnt` arm (the
      `unistd.in.rs` 67 `getwd` device; `docs/ports/w32.md` Owed 16 measured five such rows).  */
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "stat$INODE64")]
   pub fn stat (file: *const c_char, buf: *mut stat) -> c_int;
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "lstat$INODE64")]
   pub fn lstat (file: *const c_char, buf: *mut stat) -> c_int;
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "fstat$INODE64")]
   pub fn fstat (fd: c_int, buf: *mut stat) -> c_int;
   /* C 542-568's `fstatat`.  */
   #[cfg (not (feature = "windowsnt"))]
+  #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "fstatat$INODE64")]
   pub fn fstatat (fd: c_int, file: *const c_char, buf: *mut stat, flag: c_int) -> c_int;
   /* C 439-499's `chmod`, `fchmod` and `fchmodat` (the last one `_GL_ATTRIBUTE_NODISCARD`), and
      the `faccessat` below.  **The three whose `w32.c` counterparts are definitions** (`w32.c`

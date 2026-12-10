@@ -537,7 +537,7 @@ fn parse_vmmap_size_kib(tok: &str) -> Option<f64> {
 }
 
 #[cfg(target_os = "macos")]
-fn current_macos_live_malloc_kib() -> Option<f64> {
+fn current_macos_footprint_and_malloc_kib() -> Option<(f64, f64)> {
     let out = Command::new("vmmap")
         .args(["-summary", &std::process::id().to_string()])
         .output()
@@ -546,21 +546,32 @@ fn current_macos_live_malloc_kib() -> Option<f64> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
+    let mut footprint_kib = None;
+    let mut live_malloc_kib = None;
     let mut in_zones = false;
     for line in text.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("MALLOC ZONE") {
+        if let Some(rest) = trimmed.strip_prefix("Physical footprint:") {
+            footprint_kib = parse_vmmap_size_kib(rest.trim());
+        } else if trimmed.starts_with("MALLOC ZONE") {
             in_zones = true;
-            continue;
-        }
-        if in_zones && trimmed.starts_with("TOTAL") {
+        } else if in_zones && trimmed.starts_with("TOTAL") {
             let cols: Vec<&str> = trimmed.split_whitespace().collect();
             if cols.len() >= 10 {
-                return parse_vmmap_size_kib(cols[6]);
+                live_malloc_kib = parse_vmmap_size_kib(cols[6]);
             }
+            in_zones = false;
         }
     }
-    None
+    match (footprint_kib, live_malloc_kib) {
+        (Some(fp), Some(ml)) => Some((fp, ml)),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn current_macos_live_malloc_kib() -> Option<f64> {
+    current_macos_footprint_and_malloc_kib().map(|(_, ml)| ml)
 }
 
 #[cfg(target_os = "macos")]
@@ -606,6 +617,7 @@ fn assert_macos_mappings_reclaimed() {
     );
 }
 
+#[cfg(not(target_os = "macos"))]
 fn current_rss_kib() -> Option<u64> {
     #[cfg(unix)]
     {
@@ -878,24 +890,32 @@ fn case_engine_nogil_4core_scaling() {
     }
     let serial_dur = t0_serial.elapsed();
 
-    // 4-thread parallel across the same 4 independent isolates
-    let barrier = Arc::new(Barrier::new(5));
+    // 4-thread parallel across the same 4 independent isolates (measure compute only, matching serial `&mut engines`)
+    let start_barrier = Arc::new(Barrier::new(5));
+    let done_barrier = Arc::new(Barrier::new(5));
     let mut handles = Vec::with_capacity(4);
     for mut eng in engines {
-        let b = Arc::clone(&barrier);
+        let sb = Arc::clone(&start_barrier);
+        let db = Arc::clone(&done_barrier);
         let f = form.clone();
         handles.push(thread::spawn(move || {
-            b.wait();
-            eval_int(&mut eng, &f)
+            sb.wait();
+            let got = eval_int(&mut eng, &f);
+            db.wait();
+            (got, eng)
         }));
     }
     let t0_parallel = Instant::now();
-    barrier.wait();
-    for h in handles {
-        let got = h.join().expect("join scaling worker");
-        assert_eq!(got, expected);
-    }
+    start_barrier.wait();
+    done_barrier.wait();
     let parallel_dur = t0_parallel.elapsed();
+    let mut returned_engines = Vec::with_capacity(4);
+    for h in handles {
+        let (got, eng) = h.join().expect("join scaling worker");
+        assert_eq!(got, expected);
+        returned_engines.push(eng);
+    }
+    drop(returned_engines);
 
     let speedup = serial_dur.as_secs_f64() / parallel_dur.as_secs_f64().max(1e-9);
     println!(
@@ -1021,49 +1041,110 @@ fn case_engine_nogil_200_lifecycle_zero_leak() {
         let _ = eng.eval(run_one_round).expect("warmup eval");
     }
 
-    let mut mid_rss = Vec::new();
-    let mut tail_rss = Vec::new();
-    for round in 0..200_usize {
-        {
-            let mut eng = Engine::new().expect("lifecycle 200 engine");
-            let res = eng.eval(run_one_round).expect("lifecycle eval");
-            if round == 0 {
-                assert_eq!(eng.booted_from_dump(), Ok(true));
-                if let Value::List(items) = &res {
-                    assert!(items[1].as_int().unwrap_or(0) > 0, "JIT must compile in round 0");
-                    assert!(items[2].as_int().unwrap_or(0) > 0, "Nursery must init in round 0");
+    #[cfg(target_os = "macos")]
+    {
+        let mut mid_fp = Vec::new();
+        let mut tail_fp = Vec::new();
+        let mut mid_malloc = Vec::new();
+        let mut tail_malloc = Vec::new();
+        for round in 0..200_usize {
+            {
+                let mut eng = Engine::new().expect("lifecycle 200 engine");
+                let res = eng.eval(run_one_round).expect("lifecycle eval");
+                if round == 0 {
+                    assert_eq!(eng.booted_from_dump(), Ok(true));
+                    if let Value::List(items) = &res {
+                        assert!(items[1].as_int().unwrap_or(0) > 0, "JIT must compile in round 0");
+                        assert!(items[2].as_int().unwrap_or(0) > 0, "Nursery must init in round 0");
+                    }
+                }
+            }
+            let sample = round == 0
+                || round == 50
+                || (round >= 100 && (round % 10 == 0 || round == 199));
+            if sample {
+                if let Some((fp, ml)) = current_macos_footprint_and_malloc_kib() {
+                    if (100..150).contains(&round) {
+                        mid_fp.push(fp);
+                        mid_malloc.push(ml);
+                    } else if round >= 150 {
+                        tail_fp.push(fp);
+                        tail_malloc.push(ml);
+                    }
+                    if round % 50 == 0 || round == 199 {
+                        println!("[A03-warm] round={round} footprint_kib={fp:.1} live_malloc_kib={ml:.1}");
+                    }
                 }
             }
         }
-        if round >= 100 {
-            if let Some(rss) = current_rss_kib() {
-                if round < 150 {
-                    mid_rss.push(rss);
-                } else {
-                    tail_rss.push(rss);
-                }
-                if round % 25 == 0 || round == 199 {
-                    println!("[A03-warm] round={round} rss_kib={rss}");
-                }
-            }
-        } else if round % 50 == 0 {
-            if let Some(rss) = current_rss_kib() {
-                println!("[A03-warm] round={round} rss_kib={rss}");
-            }
+
+        if !mid_fp.is_empty() && !tail_fp.is_empty() {
+            let avg_mid_fp = mid_fp.iter().sum::<f64>() / mid_fp.len() as f64;
+            let avg_tail_fp = tail_fp.iter().sum::<f64>() / tail_fp.len() as f64;
+            let fp_growth_kib = avg_tail_fp - avg_mid_fp;
+            let avg_mid_ml = mid_malloc.iter().sum::<f64>() / mid_malloc.len() as f64;
+            let avg_tail_ml = tail_malloc.iter().sum::<f64>() / tail_malloc.len() as f64;
+            let ml_growth_kib = avg_tail_ml - avg_mid_ml;
+            println!(
+                "[A03] warm_200 footprint avg_100_150={avg_mid_fp:.1} KiB avg_150_200={avg_tail_fp:.1} KiB growth={fp_growth_kib:.1} KiB; live_malloc avg_100_150={avg_mid_ml:.1} KiB avg_150_200={avg_tail_ml:.1} KiB growth={ml_growth_kib:.1} KiB"
+            );
+            assert!(
+                fp_growth_kib < 2048.0,
+                "200-round warm Engine lifecycle dirty footprint leaked >= 2 MiB: growth={fp_growth_kib:.1} KiB"
+            );
+            assert!(
+                ml_growth_kib < 2048.0,
+                "200-round warm Engine lifecycle live malloc leaked >= 2 MiB: growth={ml_growth_kib:.1} KiB"
+            );
         }
     }
 
-    if !mid_rss.is_empty() && !tail_rss.is_empty() {
-        let avg_mid = mid_rss.iter().sum::<u64>() as f64 / mid_rss.len() as f64;
-        let avg_tail = tail_rss.iter().sum::<u64>() as f64 / tail_rss.len() as f64;
-        let growth_kib = avg_tail - avg_mid;
-        println!(
-            "[A03] warm_200 avg_100_150={avg_mid:.1} KiB avg_150_200={avg_tail:.1} KiB growth={growth_kib:.1} KiB"
-        );
-        assert!(
-            growth_kib < 2048.0,
-            "200-round warm Engine lifecycle leaked >= 2 MiB: growth={growth_kib:.1} KiB"
-        );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut mid_rss = Vec::new();
+        let mut tail_rss = Vec::new();
+        for round in 0..200_usize {
+            {
+                let mut eng = Engine::new().expect("lifecycle 200 engine");
+                let res = eng.eval(run_one_round).expect("lifecycle eval");
+                if round == 0 {
+                    assert_eq!(eng.booted_from_dump(), Ok(true));
+                    if let Value::List(items) = &res {
+                        assert!(items[1].as_int().unwrap_or(0) > 0, "JIT must compile in round 0");
+                        assert!(items[2].as_int().unwrap_or(0) > 0, "Nursery must init in round 0");
+                    }
+                }
+            }
+            if round >= 100 {
+                if let Some(rss) = current_rss_kib() {
+                    if round < 150 {
+                        mid_rss.push(rss);
+                    } else {
+                        tail_rss.push(rss);
+                    }
+                    if round % 25 == 0 || round == 199 {
+                        println!("[A03-warm] round={round} rss_kib={rss}");
+                    }
+                }
+            } else if round % 50 == 0 {
+                if let Some(rss) = current_rss_kib() {
+                    println!("[A03-warm] round={round} rss_kib={rss}");
+                }
+            }
+        }
+
+        if !mid_rss.is_empty() && !tail_rss.is_empty() {
+            let avg_mid = mid_rss.iter().sum::<u64>() as f64 / mid_rss.len() as f64;
+            let avg_tail = tail_rss.iter().sum::<u64>() as f64 / tail_rss.len() as f64;
+            let growth_kib = avg_tail - avg_mid;
+            println!(
+                "[A03] warm_200 avg_100_150={avg_mid:.1} KiB avg_150_200={avg_tail:.1} KiB growth={growth_kib:.1} KiB"
+            );
+            assert!(
+                growth_kib < 2048.0,
+                "200-round warm Engine lifecycle leaked >= 2 MiB: growth={growth_kib:.1} KiB"
+            );
+        }
     }
 
     // Step 2: Also verify 12-round cold-boot Engine create/JIT/GC/drop lifecycle stability.

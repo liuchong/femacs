@@ -17,13 +17,19 @@ pub mod dirent_decls {
   use super::*;
 
   unsafe extern "C" {
+    #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "opendir$INODE64")]
     pub fn opendir (name: *const c_char) -> *mut DIR;
+    #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "fdopendir$INODE64")]
     pub fn fdopendir (fd: c_int) -> *mut DIR;
+    #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "readdir$INODE64")]
     pub fn readdir (dirp: *mut DIR) -> *mut c_void;
     pub fn closedir (dirp: *mut DIR) -> c_int;
     pub fn dirfd (dirp: *mut DIR) -> c_int;
+    #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "rewinddir$INODE64")]
     pub fn rewinddir (dirp: *mut DIR);
+    #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "seekdir$INODE64")]
     pub fn seekdir (dirp: *mut DIR, loc: c_long);
+    #[cfg_attr (all (target_os = "macos", target_arch = "x86_64"), link_name = "telldir$INODE64")]
     pub fn telldir (dirp: *mut DIR) -> c_long;
   }
 }

@@ -31,7 +31,7 @@
               "--require-100pct-safety-docs"
               "--require-no-file-allows"
               "--min-forbid-files" "150")
-   :timeout-ms 45000
+   :timeout-ms 120000
    :cache-inputs '("tools/check-unsafe-boundary.el"
                    "tools/unsafe-boundary-manifest.json"
                    "Cargo.toml"

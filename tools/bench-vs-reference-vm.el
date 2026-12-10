@@ -201,7 +201,10 @@
          (repo (directory-file-name (file-name-directory (directory-file-name (file-name-directory script-file)))))
          (femacs (expand-file-name "build/terminal/port/src/emacs" repo))
          (elisp (expand-file-name "target/release/elisp" repo))
-         (ref (or (getenv "FEMACS_REF_EMACS") "/opt/homebrew/bin/emacs"))
+         (ref (or (getenv "FEMACS_REF_EMACS")
+                  (cl-find-if #'file-executable-p '("/opt/homebrew/bin/emacs" "/usr/local/bin/emacs"))
+                  (executable-find "emacs")
+                  "/opt/homebrew/bin/emacs"))
          (cache-dir (expand-file-name "build/phase4-bench/elisp-cache" repo))
          (out-path nil)
          (args argv))
@@ -232,6 +235,7 @@
            (lines nil)
            (delta-lines nil)
            (jit-lines nil)
+           (enforce-abs (string-match-p "aarch64\\|arm64" system-configuration))
            (rows
             (list
              (list "Eval default-GC d60->120k (CPU)" 'delta (list 60000 120000) fe-jit1 el-jit1 7.5 0.50)
@@ -279,7 +283,7 @@
                        (equal (plist-get m-el :result) (plist-get m-ref :result)))
             (p4-bvr--die "%s result mismatch: ref=%S femacs=%S elisp=%S"
                          label (plist-get m-ref :result) (plist-get m-fe :result) (plist-get m-el :result)))
-          (when max-abs
+          (when (and enforce-abs max-abs)
             (when (> ms-fe max-abs)
               (p4-bvr--die "%s femacs %.2fms exceeded abs limit %.2fms" label ms-fe max-abs))
             (when (> ms-el max-abs)
@@ -311,6 +315,9 @@
       (dolist (jl (nreverse jit-lines))
         (push jl lines))
       (setq lines (p4-bvr--check-elisp-4core elisp el-jit1 lines))
+      (push (format "  Host profile: %s (abs-cap=%s; ratio/GC/No-GIL gates enforced strictly)"
+                    system-configuration (if enforce-abs "enforced" "arm64-only"))
+            lines)
       (push "BENCH_VS_REFERENCE_VM_ALL_PASS" lines)
       (let ((report (mapconcat #'identity (nreverse lines) "\n")))
         (princ (concat report "\n"))

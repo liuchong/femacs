@@ -731,9 +731,10 @@ fn prepare_leg(repo: &Path, opts: &RuntimeBuildOptions, root: &Path, leg: &str) 
     let base: Value = serde_json::from_slice(&fs::read(repo.join(base_path)).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let mut selected = canonical_config(&base, opts)?;
+    crate::sqlite::adapt_host_macos_config(&mut selected);
     selected["runtime_compiler_leg"] = Value::String(leg.into());
     crate::sqlite::bind_configuration(&mut selected)?;
-    let target = "aarch64-apple-darwin";
+    let target = crate::cargo_build::host_target_triple();
     let deployment = crate::macos::deployment_target()?;
     let mut backend_identity = None;
     if let Some(prefix) = &opts.backend_prefix {

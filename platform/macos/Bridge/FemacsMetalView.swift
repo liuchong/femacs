@@ -197,7 +197,7 @@ final class FemacsMetalSurfaceHost: NSObject {
         let scale = ownerView?.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         let obj: [String: Any] = [
             "frame_id": frameId,
-            "renderer": "metal4",
+            "renderer": renderer.backendName,
             "shader_mode": renderer.shaderMode,
             "pixel_format": "rgba16Float",
             "colorspace": "extendedLinearDisplayP3",
