@@ -710,7 +710,7 @@ impl Drop for IsolateContext {
                 dealloc(alloc_rec.ptr.as_ptr(), alloc_rec.layout);
             }
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
         crate::gc_engine::release_os_malloc_pressure();
     }
 }

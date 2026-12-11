@@ -617,6 +617,29 @@ fn assert_macos_mappings_reclaimed() {
     );
 }
 
+#[cfg(target_os = "linux")]
+fn assert_linux_mappings_reclaimed() {
+    let maps = fs::read_to_string("/proc/self/maps").expect("read /proc/self/maps");
+    let pdmp_lines: Vec<&str> = maps.lines().filter(|line| line.contains(".pdmp")).collect();
+    assert!(
+        pdmp_lines.is_empty(),
+        "expected all .pdmp mappings unmapped after isolate drops, found: {pdmp_lines:?}"
+    );
+    let jit_lines: Vec<&str> = maps
+        .lines()
+        .filter(|line| {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            cols.len() == 5 && cols[1] == "r-xp"
+        })
+        .collect();
+    assert!(
+        jit_lines.is_empty(),
+        "expected all anonymous executable JIT regions unmapped after isolate drops, found: {jit_lines:?}"
+    );
+    let rss = current_rss_kib().unwrap_or(0);
+    println!("[A03] post_drop_verify rss_kib={rss} pdmp_mappings=0 jit_regions=0");
+}
+
 #[cfg(not(target_os = "macos"))]
 fn current_rss_kib() -> Option<u64> {
     #[cfg(unix)]
@@ -951,7 +974,7 @@ fn case_engine_nogil_4core_scaling() {
     // byte-compiled `funcall` + `cons` + JIT workload across 16 work-stealing chunks and assert
     // exact numeric outputs.
     let pmap_items: usize = 16;
-    let pmap_iters: i64 = if cfg!(debug_assertions) { 80_000 } else { 1_000_000 };
+    let pmap_iters: i64 = if cfg!(debug_assertions) { 300_000 } else { 1_000_000 };
     // Per iteration: (i+3) + (i+5) + (i+6) + (i+10) = 4*i + 24 => sum = 2*n*(n-1) + 24*n = 2*n*n + 22*n.
     let pmap_expected = 2 * pmap_iters * pmap_iters + 22 * pmap_iters;
     let mut pool_eng = Engine::new().expect("init std-task scaling engine");
@@ -1192,6 +1215,8 @@ fn case_engine_nogil_200_lifecycle_zero_leak() {
     }
     #[cfg(target_os = "macos")]
     assert_macos_mappings_reclaimed();
+    #[cfg(target_os = "linux")]
+    assert_linux_mappings_reclaimed();
 }
 
 fn case_engine_phase2_gc_slot_escape_and_minor_reclaim() {

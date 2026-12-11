@@ -184,6 +184,8 @@ unsafe extern "C" {
     fn free(ptr: *mut c_void);
     #[cfg(all(feature = "isolate_vm", target_os = "macos"))]
     fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+    #[cfg(all(feature = "isolate_vm", target_os = "linux", target_env = "gnu"))]
+    fn malloc_trim(pad: usize) -> core::ffi::c_int;
 }
 
 /// Fast lock-free phase query (`Idle = 0`, `Marking = 1`, `Sweeping = 2`, `Remark = 3`).
@@ -538,13 +540,22 @@ pub(crate) unsafe fn teardown_current_isolate_gc() {
     }
 }
 
-/// Ask macOS `libsystem_malloc` to release empty deferred-reclaim magazines after isolate drop.
-#[cfg(all(feature = "isolate_vm", target_os = "macos"))]
+/// Ask the OS allocator to release empty retained heap pages/magazines after isolate drop.
+#[cfg(all(
+    feature = "isolate_vm",
+    any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))
+))]
 pub(crate) fn release_os_malloc_pressure() {
+    #[cfg(target_os = "macos")]
     // SAFETY: Passing NULL flushes empty deferred-reclaim magazines across all macOS malloc
     // zones without affecting any live allocation; thread-safe per libsystem_malloc contract.
     unsafe {
         let _ = malloc_zone_pressure_relief(core::ptr::null_mut(), 0);
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `malloc_trim(0)` releases free top/heap pages back to Linux without touching live allocations.
+    unsafe {
+        let _ = malloc_trim(0);
     }
 }
 
