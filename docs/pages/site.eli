@@ -248,6 +248,110 @@
                                                  "English"
                                                "中文摘要"))))))))))))
 
+  ;; ---------------------------------------------------------- header scroll FX
+
+  (defun clamp-unit (value)
+    (if (< value 0)
+        0
+      (if (> value 1) 1 value)))
+
+  (defun smooth-range (edge0 edge1 x)
+    (let ((u (clamp-unit (/ (- x edge0) (- edge1 edge0)))))
+      (* u u (- 3 (* 2 u)))))
+
+  (defun lerp (a b t-val)
+    (+ a (* (- b a) t-val)))
+
+  (defun mix-channel (a b t-val)
+    (Math/round (lerp a b t-val)))
+
+  (defun prefers-dark-mode (win)
+    (let ((match-media (field win "matchMedia")))
+      (if (present? match-media)
+          (same? (field (js-call win :matchMedia "(prefers-color-scheme: dark)") "matches") t)
+        false)))
+
+  (defun bind-header-scroll ()
+    (let ((header (node ".site-header"))
+          (win globalThis.globalThis))
+      (when (present? header)
+        (let* ((header-style (field header "style"))
+               (ticking false)
+               (has-raf (present? (field win "requestAnimationFrame")))
+               (apply-scroll
+                 (lambda ()
+                   (let* ((y-raw (field win "scrollY"))
+                          (y (if (same? (value-type y-raw) "number") y-raw 0))
+                          (vh-raw (field win "innerHeight"))
+                          (span (if (and (same? (value-type vh-raw) "number") (> vh-raw 560)) vh-raw 560))
+                          (p (clamp-unit (/ y span)))
+                          (peak (* 4 p (- 1 p)))
+                          (dark-scheme (prefers-dark-mode win))
+                          (bg-r (if dark-scheme 23 246))
+                          (bg-g (if dark-scheme 25 244))
+                          (bg-b (if dark-scheme 21 239))
+                          (bg-a 1)
+                          (blur 0)
+                          (fe-r (if dark-scheme 241 34))
+                          (fe-g (if dark-scheme 239 37))
+                          (fe-b (if dark-scheme 230 33)))
+                     (if dark-scheme
+                         (if (<= p 0.50)
+                             (let ((u (smooth-range 0 0.50 p)))
+                               (setq bg-a (lerp 1.00 0.84 u))
+                               (setq blur (lerp 0 12 u))
+                               (setq fe-r (mix-channel 241 245 u))
+                               (setq fe-g (mix-channel 239 118 u))
+                               (setq fe-b (mix-channel 230 72 u)))
+                           (let ((v (smooth-range 0.50 1.00 p)))
+                             (setq bg-a (lerp 0.84 0.92 v))
+                             (setq blur 12)
+                             (setq fe-r (mix-channel 245 240 v))
+                             (setq fe-g (mix-channel 118 164 v))
+                             (setq fe-b (mix-channel 72 139 v))))
+                       (if (<= p 0.50)
+                           (let ((u (smooth-range 0 0.50 p)))
+                             (setq bg-a (lerp 1.00 0.84 u))
+                             (setq blur (lerp 0 12 u))
+                             (setq fe-r (mix-channel 34 220 u))
+                             (setq fe-g (mix-channel 37 88 u))
+                             (setq fe-b (mix-channel 33 46 u)))
+                         (let ((v (smooth-range 0.50 1.00 p)))
+                           (setq bg-a (lerp 0.84 0.92 v))
+                           (setq blur 12)
+                           (setq fe-r (mix-channel 220 150 v))
+                           (setq fe-g (mix-channel 88 60 v))
+                           (setq fe-b (mix-channel 46 40 v)))))
+                     (js-call header-style :setProperty "--header-scroll"
+                              (js-call p :toFixed 3))
+                     (js-call header-style :setProperty "--header-bg"
+                              (str "rgba(" bg-r ", " bg-g ", " bg-b ", " (js-call bg-a :toFixed 3) ")"))
+                     (js-call header-style :setProperty "--header-blur"
+                              (str (js-call blur :toFixed 1) "px"))
+                     (js-call header-style :setProperty "--header-peak"
+                              (js-call peak :toFixed 3))
+                     (js-call header-style :setProperty "--header-fe-color"
+                              (str "rgb(" fe-r ", " fe-g ", " fe-b ")"))
+                     (set-attr header "data-scrolled"
+                               (if (> p 0.03) "true" "false")))))
+               (schedule-scroll
+                 (lambda (event)
+                   (if has-raf
+                       (unless ticking
+                         (setq ticking t)
+                         (js-call win :requestAnimationFrame
+                                  (lambda (ts)
+                                    (setq ticking false)
+                                    (funcall apply-scroll))))
+                     (funcall apply-scroll)))))
+          (funcall apply-scroll)
+          (js-call win :addEventListener "scroll" schedule-scroll (js-object :passive t))
+          (js-call win :addEventListener "resize" schedule-scroll (js-object :passive t))
+          (when (present? (field win "matchMedia"))
+            (let ((mql (js-call win :matchMedia "(prefers-color-scheme: dark)")))
+              (when (present? (field mql "addEventListener"))
+                (js-call mql :addEventListener "change" schedule-scroll))))))))
+
   ;; ----------------------------------------------------- runtime readiness
 
   (defun bind-eli-status ()
@@ -263,6 +367,7 @@
     (bind-copy-buttons)
     (bind-doc-hub)
     (bind-language-switch)
+    (bind-header-scroll)
     (each (nodes "[data-eli-control]") (lambda (control) (set-field control "disabled" false)))
     (each (nodes "[data-eli-tools]") (lambda (section) (set-hidden section false)))
     (bind-eli-status))

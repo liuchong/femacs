@@ -6,8 +6,9 @@ CSS, and Eliscript source (`site.eli`). It follows the browser's color scheme an
 keeps commands and documentation readable on narrow screens.
 
 The published Eliscript **0.1.4** browser host compiles and runs `site.eli`
-in the browser. Eliscript owns the language-summary switch, accessible command
-tabs and copy controls, and documentation search. Headings, commands and links
+in the browser. Eliscript owns the scroll-driven header gradient and `FE` highlight,
+language-summary switch, accessible command tabs and copy controls, and
+documentation search. Headings, commands and links
 remain readable when the compiler is unavailable. The language toggle switches
 summary text only. The site artwork uses the compressed `packaging/assets/fe-logo.png`
 cutout derived pixel-for-pixel from `packaging/assets/fe-logo-original.png` and
