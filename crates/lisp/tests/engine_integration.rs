@@ -1841,8 +1841,16 @@ fn case_engine_phase4_incremental_major_finalizer_and_eval_leaf_gc_order() {
     assert_eq!(unreachable_ok, 1);
 
     // 2. Strongly-referenced finalizer must stay alive (count 0) across automatic Major GC,
-    // then run exactly once when dropped.
-    let live_ok = eval_int(
+    // then run exactly once when dropped. Split across separate top-level `eng.eval` calls with
+    // a conservative-stack scrub in between so unoptimized debug `Fdefvar`/`Fprogn` frames cannot
+    // leave a dead stack spill pinning `p4-ut-keep` across its own teardown.
+    #[inline(never)]
+    fn scrub_conservative_test_stack() {
+        let mut buf = [0u64; 512];
+        std::hint::black_box(&mut buf);
+    }
+
+    let while_live = eval_int(
         &mut eng,
         "(progn
            (defvar p4-ut-live-count 0)
@@ -1852,16 +1860,24 @@ fn case_engine_phase4_incremental_major_finalizer_and_eval_leaf_gc_order() {
            (defvar p4-ut-keep (make-finalizer #'p4-ut-live-cb))
            (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
            (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
-           (let ((while-live p4-ut-live-count))
-             (setq p4-ut-keep nil)
-             (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
-             (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
-             (let ((after-auto p4-ut-live-count))
-               (garbage-collect)
-               (unless (and (= while-live 0) (= after-auto 1) (= p4-ut-live-count 1))
-                 (error \"unexpected live->dead finalizer counts: live=%S auto=%S explicit=%S\"
-                        while-live after-auto p4-ut-live-count))
-               1)))",
+           p4-ut-live-count)",
+    );
+    assert_eq!(while_live, 0, "live finalizer ran unexpectedly before release");
+
+    assert_eq!(eval_int(&mut eng, "(progn (setq p4-ut-keep nil) 0)"), 0);
+    scrub_conservative_test_stack();
+
+    let live_ok = eval_int(
+        &mut eng,
+        "(progn
+           (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
+           (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
+           (let ((after-auto p4-ut-live-count))
+             (garbage-collect)
+             (unless (and (= after-auto 1) (= p4-ut-live-count 1))
+               (error \"unexpected live->dead finalizer counts: live=%S auto=%S explicit=%S\"
+                      0 after-auto p4-ut-live-count))
+             1))",
     );
     assert_eq!(live_ok, 1);
 
