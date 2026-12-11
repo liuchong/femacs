@@ -452,7 +452,7 @@ unsafe extern "C" {
    and `build/emacs-ref/src/config.h`).  */
 const PACKAGE_NAME: &CStr = c"femacs";
 const PACKAGE_VERSION: &CStr = c"32.0.50";
-const PACKAGE_BUGREPORT: &CStr = c"https://github.com/liuchong/femacs/issues";
+const PACKAGE_BUGREPORT: &CStr = c"https://github.com/femacs/femacs/issues";
 const COPYRIGHT: &CStr = c"Copyright (C) 2026 Free Software Foundation, Inc.";
 /* C reads `EMACS_CONFIGURATION`, `EMACS_CONFIG_FEATURES` and `EMACS_CONFIG_OPTIONS` from
    `config.h`, so they are `config.rs` constants now and not this file's text: the frozen
@@ -708,7 +708,7 @@ abbreviation for a --option.
 Various environment variables and window system resources also affect
 the operation of Emacs.  See the main documentation.
 
-Report bugs to https://github.com/liuchong/femacs/issues.  First, please see the Bugs
+Report bugs to https://github.com/femacs/femacs/issues.  First, please see the Bugs
 section of the Emacs manual or the file BUGS.
 ",
 ];

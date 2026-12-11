@@ -2,7 +2,7 @@
 //! - 5 crates.io crates (`lisp-vm`, `lisp-std`, `femacs`, `lisp`, `elisp`)
 //! - Prebuilt release archives + `SHA256SUMS.txt` on GitHub Releases
 //! - Zero-dependency npm wrapper (`femacs`, Eliscript `.eli` source)
-//! - Homebrew tap (`liuchong/homebrew-tap` / `packaging/homebrew/femacs.rb`)
+//! - Homebrew tap (`femacs/homebrew-tap` / `packaging/homebrew/femacs.rb`)
 //! - Shell installer (`docs/install.sh`)
 #![forbid(unsafe_code)]
 
@@ -109,7 +109,7 @@ pub(crate) const DIST_TARGETS: &[DistTarget] = &[
 ];
 
 const EXPECTED_HOMEPAGE: &str = "https://femacs.com/";
-const EXPECTED_REPOSITORY: &str = "https://github.com/liuchong/femacs";
+const EXPECTED_REPOSITORY: &str = "https://github.com/femacs/femacs";
 const EXPECTED_README: &str = "README.md";
 const MAX_CRATE_TARBALL_BYTES: u64 = 10 * 1024 * 1024;
 const TMP_REL_DIR: &str = "build/release-tmp";
@@ -616,21 +616,21 @@ pub(crate) fn render_release_notes(version: &str, already_published: &[String]) 
     format!(
         r##"## FEmacs & Standalone Lisp Runtime `v{version}`
 
-Unified workspace release `v{version}` spanning all five crates (`elisp`, `lisp`, `lisp-std`, `lisp-vm`, `femacs`), prebuilt `elisp` + `femacs` + `fe` archives (`SHA256SUMS.txt`), zero-dependency npm package (`femacs@{version}`), Homebrew tap (`liuchong/tap/femacs`), shell installer ([`install.sh`](https://femacs.com/install.sh)), and project documentation ([femacs.com](https://femacs.com/)).
+Unified workspace release `v{version}` spanning all five crates (`elisp`, `lisp`, `lisp-std`, `lisp-vm`, `femacs`), prebuilt `elisp` + `femacs` + `fe` archives (`SHA256SUMS.txt`), zero-dependency npm package (`femacs@{version}`), Homebrew tap (`femacs/tap/femacs`), shell installer ([`install.sh`](https://femacs.com/install.sh)), and project documentation ([femacs.com](https://femacs.com/)).
 {bootstrap_note}
 ### Published Packages (`v{version}`)
 
 | Crate / Channel | Version | Reference / Docs | Role |
 | --- | --- | --- | --- |
 {rows}| [`femacs` (npm)](https://www.npmjs.com/package/femacs) | `{version}` | Zero runtime dependencies | Prebuilt binary launcher exposing `elisp`, `femacs`, and `fe` |
-| [`liuchong/homebrew-tap`](https://github.com/liuchong/homebrew-tap) | `{version}` | `brew install liuchong/tap/elisp` / `femacs` | Split Homebrew Formulae for standalone `elisp` and editor launchers (`femacs`, `fe`) |
+| [`femacs/homebrew-tap`](https://github.com/femacs/homebrew-tap) | `{version}` | `brew install femacs/tap/elisp` / `femacs` | Split Homebrew Formulae for standalone `elisp` and editor launchers (`femacs`, `fe`) |
 
 ### Quickstart
 
 ```sh
 # 1. Homebrew (macOS & Linux — separate formulae)
-brew install liuchong/tap/elisp    # standalone Lisp CLI & REPL
-brew install liuchong/tap/femacs   # macOS Fe editor launchers (femacs, fe)
+brew install femacs/tap/elisp    # standalone Lisp CLI & REPL
+brew install femacs/tap/femacs   # macOS Fe editor launchers (femacs, fe)
 
 # 2. npm (zero runtime dependencies; includes elisp, femacs, fe)
 npm install -g femacs
@@ -671,7 +671,7 @@ fn main() -> Result<(), Error> {{
 
 ### Prebuilt Release Archives (`SHA256SUMS.txt`)
 
-Every release archive packs flat `elisp`, `femacs`, `fe`, and `LICENSE` verified against [`SHA256SUMS.txt`](https://github.com/liuchong/femacs/releases/download/v{version}/SHA256SUMS.txt):
+Every release archive packs flat `elisp`, `femacs`, `fe`, and `LICENSE` verified against [`SHA256SUMS.txt`](https://github.com/femacs/femacs/releases/download/v{version}/SHA256SUMS.txt):
 
 | Target Triple | Archive | Notes |
 | --- | --- | --- |
@@ -702,8 +702,8 @@ Every release archive packs flat `elisp`, `femacs`, `fe`, and `LICENSE` verified
 
 - Project website: https://femacs.com/
 - Standalone Lisp page: https://femacs.com/pages/lisp.html
-- Release workflow guide: https://github.com/liuchong/femacs/blob/v{version}/docs/release-process.md
-- Full workspace documentation: https://github.com/liuchong/femacs/blob/v{version}/README.md
+- Release workflow guide: https://github.com/femacs/femacs/blob/v{version}/docs/release-process.md
+- Full workspace documentation: https://github.com/femacs/femacs/blob/v{version}/README.md
 "##
     )
 }

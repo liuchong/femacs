@@ -3,7 +3,7 @@ set -eu
 
 FEMACS_VERSION="${FEMACS_VERSION:-0.0.3}"
 FEMACS_INSTALL_DIR="${FEMACS_INSTALL_DIR:-$HOME/.local/bin}"
-FEMACS_DOWNLOAD_BASE_URL="${FEMACS_DOWNLOAD_BASE_URL:-https://github.com/liuchong/femacs/releases/download/v${FEMACS_VERSION}}"
+FEMACS_DOWNLOAD_BASE_URL="${FEMACS_DOWNLOAD_BASE_URL:-https://github.com/femacs/femacs/releases/download/v${FEMACS_VERSION}}"
 FEMACS_ONLY="${FEMACS_ONLY:-all}"
 
 while [ "$#" -gt 0 ]; do

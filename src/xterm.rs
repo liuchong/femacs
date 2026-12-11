@@ -15023,7 +15023,7 @@ unsafe fn x_error_quitter (display: *mut Display, event: *mut XErrorEvent)
 
   XGetErrorText (display, (*event).error_code as c_int, buf.as_mut_ptr (),  // C 27098
 		 core::mem::size_of_val (&buf) as c_int);
-  sprintf (buf1.as_mut_ptr (), c"X protocol error: %s on protocol request %d\nSerial no: %lu\nFailing resource ID (if any): 0x%lx\nMinor code: %d\nThis is a bug!  Please report this to https://github.com/liuchong/femacs/issues!\n".as_ptr (),  // C 27099-27103
+  sprintf (buf1.as_mut_ptr (), c"X protocol error: %s on protocol request %d\nSerial no: %lu\nFailing resource ID (if any): 0x%lx\nMinor code: %d\nThis is a bug!  Please report this to https://github.com/femacs/femacs/issues!\n".as_ptr (),  // C 27099-27103
 	   buf.as_mut_ptr (), (*event).request_code as c_int, (*event).serial,
 	   (*event).resourceid, (*event).minor_code as c_int);           // C 27104
   x_connection_closed (display, buf1.as_mut_ptr (), false);             // C 27106

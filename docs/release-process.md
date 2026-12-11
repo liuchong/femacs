@@ -13,15 +13,15 @@ All public workspace crates, prebuilt release archives, the zero-dependency npm 
 | `elisp` | [Cargo.toml](../crates/elisp/Cargo.toml) | Rust `[[bin]]` (Tier 3) | Standalone general-purpose CLI, package manager & TTY REPL (depends on `lisp`) |
 | Prebuilt archives | GitHub Release (`SHA256SUMS.txt`) | `.tar.gz` (`elisp`, `femacs`, `fe`) | `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` |
 | `femacs` (npm) | [packaging/npm/femacs/](../packaging/npm/femacs/package.json) | Eliscript `.eli` -> ESM wrapper | Zero runtime deps; bundles in `prepack`, downloads SHA-256 verified release archives lazily |
-| `liuchong/tap/elisp` | [packaging/homebrew/elisp.rb](../packaging/homebrew/elisp.rb) | Homebrew Formula | Installs standalone `elisp` CLI & REPL via `liuchong/homebrew-tap` |
-| `liuchong/tap/femacs` | [packaging/homebrew/femacs.rb](../packaging/homebrew/femacs.rb) | Homebrew Formula | Installs macOS Fe editor launchers (`femacs`, `fe`) via `liuchong/homebrew-tap` |
+| `femacs/tap/elisp` | [packaging/homebrew/elisp.rb](../packaging/homebrew/elisp.rb) | Homebrew Formula | Installs standalone `elisp` CLI & REPL via `femacs/homebrew-tap` |
+| `femacs/tap/femacs` | [packaging/homebrew/femacs.rb](../packaging/homebrew/femacs.rb) | Homebrew Formula | Installs macOS Fe editor launchers (`femacs`, `fe`) via `femacs/homebrew-tap` |
 | `install.sh` | [docs/install.sh](../docs/install.sh) | POSIX shell (`femacs.com/install.sh`) | One-line SHA-256 verified install into `~/.local/bin` (`--only elisp|femacs`) |
 
 ### `v0.0.1` Bootstrap Note
 
 - `femacs 0.0.1` was published to crates.io earlier (`cli/`) and unified into `v0.0.1` using `--skip-already-published`.
 - Tag `v0.0.1` stays pinned at its original release commit (`874a28d0`); the `x86_64` prebuilt archives attached to `v0.0.1` include the portable non-aarch64 fallback in `NEAR_STACK_TOP!` from `CLN320`.
-- Starting with `v0.0.2+`, a single tag drives `femacs-build release` across all 5 crates, prebuilt archives, npm `femacs`, `liuchong/homebrew-tap`, and `docs/install.sh` together.
+- Starting with `v0.0.2+`, a single tag drives `femacs-build release` across all 5 crates, prebuilt archives, npm `femacs`, `femacs/homebrew-tap`, and `docs/install.sh` together.
 
 ## 2. Prerequisites
 
@@ -95,21 +95,21 @@ This single command:
 2. Creates and verifies GPG-signed tag `v<X.Y.Z>` on `HEAD` and pushes `origin v<X.Y.Z>`.
 3. Creates GitHub Release `v<X.Y.Z>` with standardized multi-channel release notes and uploads all `.tar.gz` archives + `SHA256SUMS.txt`.
 4. Tests and publishes `femacs@<X.Y.Z>` (`packaging/npm/femacs`) to npm.
-5. Copies `packaging/homebrew/{elisp,femacs}.rb` to `liuchong/homebrew-tap`, GPG-sign commits, and pushes `origin/master`.
+5. Copies `packaging/homebrew/{elisp,femacs}.rb` to `femacs/homebrew-tap`, GPG-sign commits, and pushes `origin/master`.
 
 ### Step E — npm OIDC Trusted Publishing (`.github/workflows/release.yml`)
 
 Manual-only (`workflow_dispatch`, zero push triggers) npm OIDC publishing workflow modeled on `eliscript`:
 
 1. Configure **Trusted Publisher** once at `https://www.npmjs.com/package/femacs/access`:
-   - **Organization or user**: `liuchong`
+   - **Organization or user**: `femacs`
    - **Repository**: `femacs`
    - **Workflow filename**: `release.yml`
    - **Environment name**: leave blank
 2. Dispatch after the signed tag `v<X.Y.Z>` and GitHub Release (`SHA256SUMS.txt` + archives) are live:
 
 ```sh
-gh workflow run release.yml --repo liuchong/femacs -f version=0.0.3 -f publish=true
+gh workflow run release.yml --repo femacs/femacs -f version=0.0.3 -f publish=true
 ```
 
 Pass `-f publish=false` (the default) to stage with `npm stage publish --access public --provenance` for explicit 2FA approval before general availability.

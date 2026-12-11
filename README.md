@@ -53,8 +53,8 @@ multi-core Elisp-compatible Lisp runtime across four crates:
 
 ```sh
 # Install prebuilt binaries via Homebrew (separate formulae), npm, or shell
-brew install liuchong/tap/elisp    # standalone Lisp CLI & REPL (`elisp`)
-brew install liuchong/tap/femacs   # macOS Fe editor launchers (`femacs`, `fe`)
+brew install femacs/tap/elisp    # standalone Lisp CLI & REPL (`elisp`)
+brew install femacs/tap/femacs   # macOS Fe editor launchers (`femacs`, `fe`)
 npm install -g femacs              # installs `elisp`, `femacs`, and `fe`
 curl -fsSL https://femacs.com/install.sh | sh   # supports `--only elisp|femacs`
 

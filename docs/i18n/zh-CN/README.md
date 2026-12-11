@@ -42,8 +42,8 @@ Rust 内核及原生 Swift macOS 界面已有可运行实现；功能验收与�
 
 ```sh
 # 预编译多平台分发（Homebrew 拆分为两个独立 Formula，按需安装）
-brew install liuchong/tap/elisp    # 仅安装独立 Elisp 运行时与 REPL (`elisp`)
-brew install liuchong/tap/femacs   # 安装 macOS 编辑器命令行启动器 (`femacs`, `fe`)
+brew install femacs/tap/elisp    # 仅安装独立 Elisp 运行时与 REPL (`elisp`)
+brew install femacs/tap/femacs   # 安装 macOS 编辑器命令行启动器 (`femacs`, `fe`)
 npm install -g femacs              # 含 `elisp`, `femacs`, `fe`
 curl -fsSL https://femacs.com/install.sh | sh   # 支持 `--only elisp|femacs`
 

@@ -1,7 +1,7 @@
 # elisp
 
 [![crates.io](https://img.shields.io/crates/v/elisp?logo=rust&label=crates.io)](https://crates.io/crates/elisp)
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/liuchong/femacs/blob/master/LICENSE)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/femacs/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
 A standalone, zero-C-dependency, general-purpose Elisp-compatible Lisp CLI, script runner, package manager, and interactive TTY REPL (`0.0.3`).
@@ -118,4 +118,4 @@ elisp --rpc http --rpc-addr 127.0.0.1:8080
 
 ## License
 
-Licensed under `GPL-3.0-or-later`. See [LICENSE](https://github.com/liuchong/femacs/blob/master/LICENSE).
+Licensed under `GPL-3.0-or-later`. See [LICENSE](https://github.com/femacs/femacs/blob/master/LICENSE).

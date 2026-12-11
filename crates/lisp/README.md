@@ -2,7 +2,7 @@
 
 [![crates.io](https://img.shields.io/crates/v/lisp?logo=rust&label=crates.io)](https://crates.io/crates/lisp)
 [![docs.rs](https://img.shields.io/docsrs/lisp)](https://docs.rs/lisp)
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/liuchong/femacs/blob/master/LICENSE)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/femacs/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
 Pure-Rust, No-GIL, Elisp-compatible embeddable Lisp runtime and standard library (`0.0.3`).
@@ -94,4 +94,4 @@ Key public types in `lisp`:
 
 ## License
 
-Licensed under `GPL-3.0-or-later`. See [LICENSE](https://github.com/liuchong/femacs/blob/master/LICENSE).
+Licensed under `GPL-3.0-or-later`. See [LICENSE](https://github.com/femacs/femacs/blob/master/LICENSE).

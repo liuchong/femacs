@@ -2,7 +2,7 @@
 
 [![crates.io](https://img.shields.io/crates/v/lisp-std?logo=rust&label=crates.io)](https://crates.io/crates/lisp-std)
 [![docs.rs](https://img.shields.io/docsrs/lisp-std)](https://docs.rs/lisp-std)
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/liuchong/femacs/blob/master/LICENSE)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/femacs/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
 100% pure-Rust (`#![forbid(unsafe_code)]`, zero `cc` or C `-sys` dependencies) standard library batteries for the standalone [`lisp`](https://crates.io/crates/lisp) runtime and [`elisp`](https://crates.io/crates/elisp) CLI (`0.0.3`).
@@ -55,4 +55,4 @@ Most users consume `lisp-std` indirectly through [`lisp`](https://crates.io/crat
 
 ## License
 
-Licensed under `GPL-3.0-or-later`. See [LICENSE](https://github.com/liuchong/femacs/blob/master/LICENSE).
+Licensed under `GPL-3.0-or-later`. See [LICENSE](https://github.com/femacs/femacs/blob/master/LICENSE).

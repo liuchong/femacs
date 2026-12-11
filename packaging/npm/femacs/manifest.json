@@ -1,7 +1,7 @@
 {
   "version": "0.0.3",
   "tag": "v0.0.3",
-  "releaseBaseUrl": "https://github.com/liuchong/femacs/releases/download/v0.0.3",
+  "releaseBaseUrl": "https://github.com/femacs/femacs/releases/download/v0.0.3",
   "binaries": ["elisp", "femacs", "fe"],
   "targets": {
     "darwin-arm64": {

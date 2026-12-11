@@ -5,7 +5,7 @@
     "femacs": "dist/bin/femacs.mjs"
   },
   "bugs": {
-    "url": "https://github.com/liuchong/femacs/issues"
+    "url": "https://github.com/femacs/femacs/issues"
   },
   "description": "Prebuilt FEmacs & standalone Elisp CLI binaries (elisp, femacs, fe) distributed as a zero-dependency launcher.",
   "devDependencies": {
@@ -37,7 +37,7 @@
   "repository": {
     "directory": "packaging/npm/femacs",
     "type": "git",
-    "url": "git+https://github.com/liuchong/femacs.git"
+    "url": "git+https://github.com/femacs/femacs.git"
   },
   "scripts": {
     "build": "elisp --batch -Q --script ./scripts/build.el",

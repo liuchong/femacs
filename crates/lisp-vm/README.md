@@ -2,7 +2,7 @@
 
 [![crates.io](https://img.shields.io/crates/v/lisp-vm?logo=rust&label=crates.io)](https://crates.io/crates/lisp-vm)
 [![docs.rs](https://img.shields.io/docsrs/lisp-vm)](https://docs.rs/lisp-vm)
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/liuchong/femacs/blob/master/LICENSE)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/femacs/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
 Standalone, zero-C-build-dependency Elisp-compatible Lisp virtual machine, garbage collector, bytecode engine, and low-level system runtime (`0.0.3`).
@@ -61,4 +61,4 @@ For almost all Rust application integrations, prefer [`lisp`](https://crates.io/
 
 ## License
 
-Licensed under `GPL-3.0-or-later`. See [LICENSE](https://github.com/liuchong/femacs/blob/master/LICENSE).
+Licensed under `GPL-3.0-or-later`. See [LICENSE](https://github.com/femacs/femacs/blob/master/LICENSE).

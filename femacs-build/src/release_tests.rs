@@ -140,8 +140,8 @@ fn release_notes_include_all_channels_and_windows_disclosure() {
         "lisp-std",
         "lisp-vm",
         "femacs",
-        "brew install liuchong/tap/elisp",
-        "brew install liuchong/tap/femacs",
+        "brew install femacs/tap/elisp",
+        "brew install femacs/tap/femacs",
         "npm install -g femacs",
         "https://femacs.com/install.sh",
     ] {

@@ -2,7 +2,7 @@
 
 Prebuilt **FEmacs** and standalone **Elisp** CLI binaries (`elisp`, `femacs`, `fe`) packaged for npm with **zero runtime npm dependencies**.
 
-The published npm package itself is a compact (~85 KiB) launcher compiled from pure [Eliscript](https://www.npmjs.com/package/eliscript) (`.eli`) source. On installation (or lazily on first invocation), it downloads the official release archive for your OS/architecture from [GitHub Releases](https://github.com/liuchong/femacs/releases/tag/v0.0.3), verifies its **SHA-256** checksum against `manifest.json`, and caches the native binaries locally.
+The published npm package itself is a compact (~85 KiB) launcher compiled from pure [Eliscript](https://www.npmjs.com/package/eliscript) (`.eli`) source. On installation (or lazily on first invocation), it downloads the official release archive for your OS/architecture from [GitHub Releases](https://github.com/femacs/femacs/releases/tag/v0.0.3), verifies its **SHA-256** checksum against `manifest.json`, and caches the native binaries locally.
 
 ## Quickstart
 
@@ -68,7 +68,7 @@ Once cached (in `~/Library/Caches/femacs-npm` on macOS or `${XDG_CACHE_HOME:-~/.
 | `linux-arm64` | `aarch64-unknown-linux-gnu` | `56110f50...` | Cross-compiled ELF via Zig (`max_GLIBC=2.30 <= 2.31`, ARM64 JIT I-cache flush) + remote GitHub Actions (`verify-linux.yml`) runtime verification |
 | `linux-x64` | `x86_64-unknown-linux-gnu` | `e32e22c9...` | Cross-compiled ELF via Zig (`max_GLIBC=2.30 <= 2.31`) + remote GitHub Actions (`verify-linux.yml`) runtime verification |
 
-Full SHA-256 digests are listed in `manifest.json` and [`SHA256SUMS.txt`](https://github.com/liuchong/femacs/releases/download/v0.0.3/SHA256SUMS.txt).
+Full SHA-256 digests are listed in `manifest.json` and [`SHA256SUMS.txt`](https://github.com/femacs/femacs/releases/download/v0.0.3/SHA256SUMS.txt).
 
 ## Programmatic Node.js / ESM API
 
@@ -92,8 +92,8 @@ const code = await runBinary("elisp", ["--no-auto-warm", "eval", "(+ 20 22)"]);
 ## Other Install Channels
 
 - **Homebrew (macOS & Linux — separate packages)**:
-  - Standalone Lisp runtime & REPL: `brew install liuchong/tap/elisp`
-  - macOS Fe editor launchers (`femacs`, `fe`): `brew install liuchong/tap/femacs`
+  - Standalone Lisp runtime & REPL: `brew install femacs/tap/elisp`
+  - macOS Fe editor launchers (`femacs`, `fe`): `brew install femacs/tap/femacs`
 - **Shell installer (macOS & Linux)**: `curl -fsSL https://femacs.com/install.sh | sh` (pass `--only elisp` or `--only femacs` to install a subset)
 - **Cargo (from source, all targets)**: `cargo install elisp` and `cargo install femacs --locked`
 - **Embed in Rust (`Cargo.toml`)**: `lisp = "0.0.3"` (`lisp-vm`, `lisp-std`, `lisp`, `elisp` on [crates.io](https://crates.io/crates/lisp))
@@ -102,6 +102,6 @@ const code = await runBinary("elisp", ["--no-auto-warm", "eval", "(+ 20 22)"]);
 
 - Project homepage & documentation: https://femacs.com/
 - Standalone Lisp & CLI guide: https://femacs.com/pages/lisp.html
-- GitHub Repository: https://github.com/liuchong/femacs
-- GitHub Release (`v0.0.3`): https://github.com/liuchong/femacs/releases/tag/v0.0.3
+- GitHub Repository: https://github.com/femacs/femacs
+- GitHub Release (`v0.0.3`): https://github.com/femacs/femacs/releases/tag/v0.0.3
 - License: `GPL-3.0-or-later`

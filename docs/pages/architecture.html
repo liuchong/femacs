@@ -35,7 +35,7 @@
       </nav>
       <div class="header-actions">
         <button type="button" class="language-button" lang="zh-CN" data-lang-switch data-eli-control disabled>中文摘要</button>
-        <a class="source-link" href="https://github.com/liuchong/femacs">GitHub <span aria-hidden="true">↗</span></a>
+        <a class="source-link" href="https://github.com/femacs/femacs">GitHub <span aria-hidden="true">↗</span></a>
       </div>
     </div>
   </header>
@@ -55,38 +55,38 @@
         <li><strong>Generate resources</strong><span>Lisp, data and toolchain inputs produce the resources for the selected product.</span></li>
         <li><strong>Load the portable dump</strong><span>The terminal and Cocoa products load the dump and their own resource layout at startup.</span></li>
       </ol>
-      <a class="text-link" href="https://github.com/liuchong/femacs/blob/master/docs/repository-bootstrap.md">Read the bootstrap design <span aria-hidden="true">↗</span></a>
+      <a class="text-link" href="https://github.com/femacs/femacs/blob/master/docs/repository-bootstrap.md">Read the bootstrap design <span aria-hidden="true">↗</span></a>
     </section>
     <section class="section reading" id="crate-layers-heading">
       <h2>Four-crate workspace layering</h2>
       <p>Standalone Lisp crates stay strictly isolated from editor binaries: <code>lisp-vm</code> owns the bytecode VM and opt-in <code>isolate_vm</code> per-thread storage; <code>lisp-std</code> provides 100% pure-Rust (<code>#![forbid(unsafe_code)]</code>) HTTP/TLS/SQL/codec modules; <code>lisp</code> unifies <code>Engine</code>, No-GIL pools, warm <code>.pdmp</code> caches, and package management; and <code>elisp</code> packages the CLI and TTY REPL. Editor targets disable standalone batteries.</p>
-      <p><a class="text-link" href="lisp.html">Explore Standalone Lisp crates <span aria-hidden="true">→</span></a> · <a class="text-link" href="https://github.com/liuchong/femacs/blob/master/docs/design/lisp-core.md">Read the standalone Lisp design <span aria-hidden="true">↗</span></a></p>
+      <p><a class="text-link" href="lisp.html">Explore Standalone Lisp crates <span aria-hidden="true">→</span></a> · <a class="text-link" href="https://github.com/femacs/femacs/blob/master/docs/design/lisp-core.md">Read the standalone Lisp design <span aria-hidden="true">↗</span></a></p>
     </section>
     <section class="section reading" id="vm-arch-heading">
       <h2>Evaluator and bytecode VM</h2>
       <p>The standard build uses the Rust evaluator and bytecode VM. Native compilation is available in an optional build using libgccjit. The review records where native execution helps and the compile-time and runtime costs that kept it optional.</p>
-      <a class="text-link" href="https://github.com/liuchong/femacs/blob/master/docs/runtime-modernization.md">Read the runtime design <span aria-hidden="true">↗</span></a>
+      <a class="text-link" href="https://github.com/femacs/femacs/blob/master/docs/runtime-modernization.md">Read the runtime design <span aria-hidden="true">↗</span></a>
     </section>
     <section class="section reading" id="gc-arch-heading">
       <h2>Garbage collection</h2>
       <p>The standard collector remains the default. An optional build exercises real automatic young-generation collections. The project records correctness and workload measurements separately and kept the young collector optional after its measured regressions.</p>
-      <a class="text-link" href="https://github.com/liuchong/femacs/blob/master/maintenance/releases/2026-11-20-stage3-ga5-ga6-ga7-ga8-closure.md">Read the runtime and GC acceptance record <span aria-hidden="true">↗</span></a>
+      <a class="text-link" href="https://github.com/femacs/femacs/blob/master/maintenance/releases/2026-11-20-stage3-ga5-ga6-ga7-ga8-closure.md">Read the runtime and GC acceptance record <span aria-hidden="true">↗</span></a>
     </section>
     <section class="section reading" id="native-ui">
       <h2>Native Cocoa and terminal display</h2>
       <p>The Swift Cocoa frontend handles Mac frames, input and desktop integration. The separate terminal product keeps the text interface. See the support matrix for the status of other platforms.</p>
-      <a class="text-link" href="https://github.com/liuchong/femacs/blob/master/docs/support-matrix.md">Read the support matrix <span aria-hidden="true">↗</span></a>
+      <a class="text-link" href="https://github.com/femacs/femacs/blob/master/docs/support-matrix.md">Read the support matrix <span aria-hidden="true">↗</span></a>
     </section>
   </main>
   <footer class="site-footer">
     <div class="shell footer-inner">
       <a class="footer-brand" href="../index.html">FEmacs</a>
-      <a href="https://github.com/liuchong/femacs/blob/master/LICENSE">GPL-3.0-or-later</a>
-      <a href="https://github.com/liuchong/femacs/releases/tag/v0.0.3">Releases (v0.0.3)</a>
+      <a href="https://github.com/femacs/femacs/blob/master/LICENSE">GPL-3.0-or-later</a>
+      <a href="https://github.com/femacs/femacs/releases/tag/v0.0.3">Releases (v0.0.3)</a>
       <a href="https://crates.io/crates/elisp">elisp</a>
       <a href="https://crates.io/crates/lisp">lisp</a>
       <a href="https://crates.io/crates/femacs">femacs</a>
-      <a href="https://github.com/liuchong/femacs/blob/master/docs/i18n/zh-CN/README.md" lang="zh-CN">中文 README</a>
+      <a href="https://github.com/femacs/femacs/blob/master/docs/i18n/zh-CN/README.md" lang="zh-CN">中文 README</a>
       <span class="site-runtime" data-eli-status data-eli-ready="false" role="status" data-eli-status-text>Eliscript 0.1.4</span>
     </div>
   </footer>
