@@ -4,7 +4,7 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/liuchong/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
-A standalone, zero-C-dependency, general-purpose Elisp-compatible Lisp CLI, script runner, package manager, and interactive TTY REPL (`0.0.2`).
+A standalone, zero-C-dependency, general-purpose Elisp-compatible Lisp CLI, script runner, package manager, and interactive TTY REPL (`0.0.3`).
 
 > Want to embed this Lisp runtime inside a Rust application (`cargo add lisp`)? See the library crate [`lisp`](https://crates.io/crates/lisp) ([docs.rs](https://docs.rs/lisp)).
 > Under the hood, `elisp` combines [`lisp`](https://crates.io/crates/lisp), [`lisp-std`](https://crates.io/crates/lisp-std), and [`lisp-vm`](https://crates.io/crates/lisp-vm) with a pure-Rust `rustyline` TTY frontend into one self-contained executable.
@@ -104,9 +104,9 @@ elisp --rpc http --rpc-addr 127.0.0.1:8080
 
 | Target | Architecture | Status | Verification Scope |
 | --- | --- | --- | --- |
-| macOS (`aarch64-apple-darwin`) | Real host | Verified | CLI integration (`eval`, `run`/shebang, `compile --strict`, `test`, `cache`, `exec`, `--rpc-addr`, `init`/`pkg`), PTY REPL, release `otool -L` (OS libs only), `cargo package` isolated rebuild, `fe-test` |
-| Linux (`aarch64-unknown-linux-gnu`) | Ephemeral Debian 12 VM | Verified | CLI/integration, release `ldd` (glibc + OS libs only), `.pdmp` warm cache, PTY REPL, 4-worker `NoGil` speedup, `init`/`pkg` workflow |
-| Linux (`x86_64-unknown-linux-gnu`) | Cross-compile | Verified | Clean `cargo check` |
+| macOS (`x86_64-apple-darwin`) | Real host | Verified | CLI integration (`eval`, `run`/shebang, `compile --strict`, `test`, `cache`, `exec`, `--rpc-addr`, `init`/`pkg`, subprocess spawn under `FEMACS_JIT=1/0`), release `otool -L` (OS libs only), `nm` (`_posix_spawn_file_actions_addchdir_np`), `cargo package` |
+| macOS (`aarch64-apple-darwin`) | Cross-compile + Mach-O | Audited | Clean `--release` cross-compile + Mach-O (`arm64`, `minos 11.0`), `otool -L` (OS libs only), `nm`/`dyld_info` (`_posix_spawn_file_actions_addchdir_np`, zero macOS >= 12.0 SDK symbols), Cranelift `aarch64` ISA |
+| Linux (`aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`) | GitHub Actions + Zig ELF | Verified | Remote `verify-linux.yml` (`ubuntu-latest` + `ubuntu-24.04-arm`) test + release runtime (subprocesses, JIT, `NoGil`), Zig ELF (`max_GLIBC=2.30 <= 2.31`) |
 | Windows (`x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`) | **Cross-compile ONLY** | Architecture Verified (No Windows Host Runtime) | Pure-Rust `windows-sys` Job Objects, Toolhelp32 process snapshots, `--rpc-addr` TCP loopback, and `LOCALAPPDATA` cache root pass `cargo check` (`default` & `--no-default-features`) with 0 warnings; **no physical Windows host runtime verification has been performed** |
 
 ## Related Crates

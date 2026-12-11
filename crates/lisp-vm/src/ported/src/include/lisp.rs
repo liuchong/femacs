@@ -2543,9 +2543,11 @@ pub struct Lisp_Hash_Table {
     /// 4-byte unit (bytes 60-63): weakness at bits 0-2, frozen_test at 3-4, mutable at 5,
     /// bytes 62-63 become padding.  Measured, not assumed:
     ///
+    /// ```text
     ///     t.index_bits = 0xAA; t.weakness = 5; t.frozen_test = 2; t.mutable = 1;
     ///     bytes 56..71: 00 00 00 00 aa 35 00 00 …   -> sizeof 72, index_bits 60,
     ///                                                  next_weak 64
+    /// ```
     ///
     /// The port had `_pad: [u8; 3]` plus a `u32` here, which made the struct 80 bytes (and 88
     /// before `hash_idx_t` was corrected) with `next_weak` at 72 — reviewer A's F1 and this

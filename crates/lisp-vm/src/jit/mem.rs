@@ -301,6 +301,8 @@ impl JitCodeSlab {
                         if mprotect(dst as *mut c_void, publish_len, PROT_READ | PROT_EXEC) != 0 {
                             return Err("mprotect(RX) failed on slab pages".into());
                         }
+                        #[cfg(target_arch = "aarch64")]
+                        flush_icache_range(dst, code.len());
                         last.cursor += publish_len;
                         self.total_used_bytes += code.len();
                         return Ok(dst as *const u8);
@@ -332,6 +334,8 @@ impl JitCodeSlab {
                     munmap(mem, map_len);
                     return Err("mprotect(RX) failed".into());
                 }
+                #[cfg(target_arch = "aarch64")]
+                flush_icache_range(non_null.as_ptr(), code.len());
                 self.chunks.push(SlabChunk {
                     ptr: non_null,
                     map_len,
@@ -458,6 +462,61 @@ fn os_page_size() -> usize {
     }
 }
 
+/// Flush ARM64 data and instruction caches over `[start .. start + len)` after RX sealing.
+#[cfg(all(unix, not(target_os = "macos"), target_arch = "aarch64"))]
+unsafe fn flush_icache_range(start: *const u8, len: usize) {
+    if len == 0 {
+        return;
+    }
+    let start_addr = start as usize;
+    let end_addr = start_addr.saturating_add(len);
+    let ctr: usize;
+    // SAFETY: Reading `ctr_el0` queries invariant EL0 cache-line granule sizes on ARM64 Linux.
+    unsafe {
+        core::arch::asm!(
+            "mrs {ctr}, ctr_el0",
+            ctr = out(reg) ctr,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    let dline = (4usize << ((ctr >> 16) & 0xf)).max(4);
+    let iline = (4usize << (ctr & 0xf)).max(4);
+    let mut addr = start_addr & !(dline - 1);
+    while addr < end_addr {
+        // SAFETY: `addr` iterates cache-line-aligned addresses within mapped executable pages;
+        // `dc cvau` cleans the D-cache line to Point of Unification.
+        unsafe {
+            core::arch::asm!(
+                "dc cvau, {addr}",
+                addr = in(reg) addr,
+                options(nostack, preserves_flags),
+            );
+        }
+        addr = addr.saturating_add(dline);
+    }
+    // SAFETY: `dsb ish` orders D-cache clean operations before I-cache invalidation.
+    unsafe {
+        core::arch::asm!("dsb ish", options(nostack, preserves_flags));
+    }
+    let mut iaddr = start_addr & !(iline - 1);
+    while iaddr < end_addr {
+        // SAFETY: `iaddr` iterates cache-line-aligned addresses within mapped executable pages;
+        // `ic ivau` invalidates stale I-cache lines to Point of Unification.
+        unsafe {
+            core::arch::asm!(
+                "ic ivau, {addr}",
+                addr = in(reg) iaddr,
+                options(nostack, preserves_flags),
+            );
+        }
+        iaddr = iaddr.saturating_add(iline);
+    }
+    // SAFETY: `dsb ish; isb` completes I-cache invalidation and synchronizes the instruction stream.
+    unsafe {
+        core::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags));
+    }
+}
+
 /// Allocate page-aligned executable memory and copy `code` into it with W^X enforcement.
 pub fn allocate_executable(code: &[u8]) -> Result<JitCodeRegion, String> {
     if code.is_empty() {
@@ -517,6 +576,8 @@ pub fn allocate_executable(code: &[u8]) -> Result<JitCodeRegion, String> {
                 munmap(mem, map_len);
                 return Err("mprotect(RX) failed".into());
             }
+            #[cfg(target_arch = "aarch64")]
+            flush_icache_range(mem as *const u8, code.len());
             let Some(non_null) = NonNull::new(mem as *mut u8) else {
                 munmap(mem, map_len);
                 return Err("mmap returned null".into());

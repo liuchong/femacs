@@ -1,30 +1,30 @@
 class Elisp < Formula
   desc "Standalone zero-C-dependency, No-GIL Elisp-compatible CLI and interactive REPL"
   homepage "https://femacs.com/pages/lisp.html"
-  version "0.0.2"
+  version "0.0.3"
   license "GPL-3.0-or-later"
 
   on_macos do
     on_arm do
-      url "https://github.com/liuchong/femacs/releases/download/v0.0.2/femacs-v0.0.2-aarch64-apple-darwin.tar.gz"
-      sha256 "a0e9978b824b7ec01ca11b0bb38f500ad7e256fa560c9ceac46fb36bda59b0b5"
+      url "https://github.com/liuchong/femacs/releases/download/v0.0.3/femacs-v0.0.3-aarch64-apple-darwin.tar.gz"
+      sha256 "94212f1722f534953580b28195d6519d5cc1209e329417b553c361e4d6d90b22"
     end
 
     on_intel do
-      url "https://github.com/liuchong/femacs/releases/download/v0.0.2/femacs-v0.0.2-x86_64-apple-darwin.tar.gz"
-      sha256 "1b9e2b4b91a47cfde0befaddb857dc7b5c57c2ca8ccaa1a815fc0677564018ec"
+      url "https://github.com/liuchong/femacs/releases/download/v0.0.3/femacs-v0.0.3-x86_64-apple-darwin.tar.gz"
+      sha256 "776bf93e350094c8929e2501a6fdbad11ecf5fd4abbca1899eef3d02fc35a037"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/liuchong/femacs/releases/download/v0.0.2/femacs-v0.0.2-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "96d775594d9de3adc77083c5384c96b38e6d4d51251d0aa9b91b1b0b8ef89fa5"
+      url "https://github.com/liuchong/femacs/releases/download/v0.0.3/femacs-v0.0.3-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "49a292a0a73c1fc1bf87216e7f6b13b5cc378c1ff5934bdf1a25b2ca0ae484a5"
     end
 
     on_intel do
-      url "https://github.com/liuchong/femacs/releases/download/v0.0.2/femacs-v0.0.2-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "a25d36e97993b33aacdd1ec7e474f58fd969736d7e46ab33e61d9239d5523ae4"
+      url "https://github.com/liuchong/femacs/releases/download/v0.0.3/femacs-v0.0.3-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "7a2d85dacf23a87c1701fc82c893c793494cab442510a66f2bb6c1bda52b7324"
     end
   end
 

@@ -7087,7 +7087,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 1543,
+      "bytes": 1583,
       "decision": "retain",
       "family": "rust-build",
       "path": "tools/zig-linux-linker.el",
@@ -7105,7 +7105,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "9c361850e4e980897222fb4ef6c6eaf664268b6f0f77e0fa9ca50505d029969e",
+      "sha256": "2546580fb3619dc19a6a3743c06212cf69678790c63c5cc9a92672129de1ad48",
       "uncertainty": null
     },
     {

@@ -472,7 +472,7 @@ fn backend_digest(identity: &BackendIdentity, label: &str) -> Result<String, Str
     feed(&mut digest, "library", &identity.library_sha256);
     feed(&mut digest, "target", &identity.target);
     feed(&mut digest, "deployment", &identity.deployment_target);
-    feed(&mut digest, "driver", "embedded");
+    feed(&mut digest, "driver", identity.driver.as_str());
     for tool in &identity.tools {
         feed(&mut digest, "tool-role", &tool.role);
         feed(&mut digest, "tool-id", &tool.logical_id);

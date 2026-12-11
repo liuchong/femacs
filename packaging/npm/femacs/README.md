@@ -2,7 +2,7 @@
 
 Prebuilt **FEmacs** and standalone **Elisp** CLI binaries (`elisp`, `femacs`, `fe`) packaged for npm with **zero runtime npm dependencies**.
 
-The published npm package itself is a compact (~85 KiB) launcher compiled from pure [Eliscript](https://www.npmjs.com/package/eliscript) (`.eli`) source. On installation (or lazily on first invocation), it downloads the official release archive for your OS/architecture from [GitHub Releases](https://github.com/liuchong/femacs/releases/tag/v0.0.1), verifies its **SHA-256** checksum against `manifest.json`, and caches the native binaries locally.
+The published npm package itself is a compact (~85 KiB) launcher compiled from pure [Eliscript](https://www.npmjs.com/package/eliscript) (`.eli`) source. On installation (or lazily on first invocation), it downloads the official release archive for your OS/architecture from [GitHub Releases](https://github.com/liuchong/femacs/releases/tag/v0.0.3), verifies its **SHA-256** checksum against `manifest.json`, and caches the native binaries locally.
 
 ## Quickstart
 
@@ -33,14 +33,14 @@ fe -R -nw notes.org
 
 ## What Is Inside This Package
 
-Every published tarball (`femacs@0.0.2`) contains only 10 small files and **0 runtime npm dependencies**:
+Every published tarball (`femacs@0.0.3`) contains only 10 small files and **0 runtime npm dependencies**:
 
 | Path in tarball | Purpose |
 | --- | --- |
 | `dist/bin/{elisp,femacs,fe}.mjs` | ESM CLI shim entrypoints exposed as npm `bin` commands |
 | `dist/index.mjs` | Zero-dep launcher API (platform lookup, SHA-256 verification, atomic local cache) |
 | `dist/postinstall.mjs` | Best-effort `postinstall` warm-up (warns instead of failing when offline) |
-| `manifest.json` | Release version (`0.0.2`), target triples, archive filenames, and expected SHA-256 digests |
+| `manifest.json` | Release version (`0.0.3`), target triples, archive filenames, and expected SHA-256 digests |
 | `types/index.d.ts` | TypeScript declarations for programmatic Node.js/ESM usage |
 | `README.md` & `LICENSE` | Package guide and `GPL-3.0-or-later` license |
 
@@ -56,19 +56,19 @@ Once cached (in `~/Library/Caches/femacs-npm` on macOS or `${XDG_CACHE_HOME:-~/.
 
 ### What Is NOT Included
 
-- **Cocoa `.app` bundle (`Femacs.app` / `Fe.app`)**: Not distributed inside this npm package; build from source on Apple Silicon macOS via `cargo x build-macos` ([Build guide](https://femacs.com/pages/start.html)).
-- **Prebuilt Windows binaries (`v0.0.2`)**: Windows does not have prebuilt archives in `v0.0.2`; install from Rust source via `cargo install elisp femacs` instead.
+- **Cocoa `.app` bundle (`Femacs.app` / `Fe.app`)**: Not distributed inside this npm package; build from source on macOS via `cargo x build-macos` ([Build guide](https://femacs.com/pages/start.html)).
+- **Prebuilt Windows binaries (`v0.0.3`)**: Windows does not have prebuilt archives in `v0.0.3`; install from Rust source via `cargo install elisp femacs` instead.
 
-## Supported Prebuilt Platforms (`v0.0.2`)
+## Supported Prebuilt Platforms (`v0.0.3`)
 
 | npm `platform-arch` | Target Triple | Archive SHA-256 Prefix | Verification Scope |
 | --- | --- | --- | --- |
-| `darwin-arm64` | `aarch64-apple-darwin` | `a0e9978b...` | Real Apple Silicon macOS host verified (`elisp`, `femacs`, `fe`, `otool -L` system dylibs only) |
-| `darwin-x64` | `x86_64-apple-darwin` | `1b9e2b4b...` | Cross-compiled Mach-O + `otool -L` system-dylib inspection (no physical Intel Mac / Rosetta runtime test) |
-| `linux-arm64` | `aarch64-unknown-linux-gnu` | `96d77559...` | Cross-compiled ELF via Zig (`glibc >= 2.31`); matches Debian 12 `aarch64` VM runtime |
-| `linux-x64` | `x86_64-unknown-linux-gnu` | `a25d36e9...` | Cross-compiled ELF via Zig (`glibc >= 2.31`) |
+| `darwin-arm64` | `aarch64-apple-darwin` | `95a59bf6...` | Cross-compiled Mach-O + `otool -L` / `nm` / SDK audit (`minos 11.0`, `_posix_spawn_file_actions_addchdir_np`, 0 macOS >= 12.0 SDK symbols, Cranelift `aarch64` ISA; no physical ARM Mac on build host) |
+| `darwin-x64` | `x86_64-apple-darwin` | `88344e9d...` | Real Intel macOS host verified (`elisp`, `femacs`, `fe`, macOS >= 10.15 `_posix_spawn_file_actions_addchdir_np`, `minos 11.0`, `otool -L` system dylibs only) |
+| `linux-arm64` | `aarch64-unknown-linux-gnu` | `56110f50...` | Cross-compiled ELF via Zig (`max_GLIBC=2.30 <= 2.31`, ARM64 JIT I-cache flush) + remote GitHub Actions (`verify-linux.yml`) runtime verification |
+| `linux-x64` | `x86_64-unknown-linux-gnu` | `e32e22c9...` | Cross-compiled ELF via Zig (`max_GLIBC=2.30 <= 2.31`) + remote GitHub Actions (`verify-linux.yml`) runtime verification |
 
-Full SHA-256 digests are listed in `manifest.json` and [`SHA256SUMS.txt`](https://github.com/liuchong/femacs/releases/download/v0.0.2/SHA256SUMS.txt).
+Full SHA-256 digests are listed in `manifest.json` and [`SHA256SUMS.txt`](https://github.com/liuchong/femacs/releases/download/v0.0.3/SHA256SUMS.txt).
 
 ## Programmatic Node.js / ESM API
 
@@ -96,12 +96,12 @@ const code = await runBinary("elisp", ["--no-auto-warm", "eval", "(+ 20 22)"]);
   - macOS Fe editor launchers (`femacs`, `fe`): `brew install liuchong/tap/femacs`
 - **Shell installer (macOS & Linux)**: `curl -fsSL https://femacs.com/install.sh | sh` (pass `--only elisp` or `--only femacs` to install a subset)
 - **Cargo (from source, all targets)**: `cargo install elisp` and `cargo install femacs --locked`
-- **Embed in Rust (`Cargo.toml`)**: `lisp = "0.0.2"` (`lisp-vm`, `lisp-std`, `lisp`, `elisp` on [crates.io](https://crates.io/crates/lisp))
+- **Embed in Rust (`Cargo.toml`)**: `lisp = "0.0.3"` (`lisp-vm`, `lisp-std`, `lisp`, `elisp` on [crates.io](https://crates.io/crates/lisp))
 
 ## Links
 
 - Project homepage & documentation: https://femacs.com/
 - Standalone Lisp & CLI guide: https://femacs.com/pages/lisp.html
 - GitHub Repository: https://github.com/liuchong/femacs
-- GitHub Release (`v0.0.2`): https://github.com/liuchong/femacs/releases/tag/v0.0.2
+- GitHub Release (`v0.0.3`): https://github.com/liuchong/femacs/releases/tag/v0.0.3
 - License: `GPL-3.0-or-later`

@@ -532,7 +532,8 @@ pub(crate) fn render_homebrew_formula(
          \x20 test do\n\
          \x20   assert_predicate bin/\"femacs\", :executable?\n\
          \x20   assert_predicate bin/\"fe\", :executable?\n\
-         \x20   assert_match(/Usage: fe|requires macOS|Fe\\.app|Femacs\\.app/, shell_output(\"#{{bin}}/fe --help 2>&1\", 0))\n\
+         \x20   output = IO.popen([bin/\"fe\", \"--help\"], err: [:child, :out], &:read)\n\
+         \x20   assert_match(/Usage: fe|requires macOS|Fe\\.app|Femacs\\.app/, output)\n\
          \x20 end\n\
          end\n"
     ))
@@ -679,8 +680,10 @@ Every release archive packs flat `elisp`, `femacs`, `fe`, and `LICENSE` verified
 | `aarch64-unknown-linux-gnu` | `femacs-v{version}-aarch64-unknown-linux-gnu.tar.gz` | Linux `aarch64` (`glibc >= 2.31`) |
 | `x86_64-unknown-linux-gnu` | `femacs-v{version}-x86_64-unknown-linux-gnu.tar.gz` | Linux `x86_64` (`glibc >= 2.31`) |
 
-### Highlights
+### Highlights (`v{version}`)
 
+- **macOS 15+ Subprocess Compatibility Fix**: Switched `posix_spawn_file_actions_addchdir` (macOS 26.0+ only) to `posix_spawn_file_actions_addchdir_np` (macOS 10.15+) across `lisp-vm` (`callproc.rs`) and macOS Cocoa target config, eliminating lazy-bind `Segmentation fault: 11` crashes on macOS 15 Sequoia and earlier while preserving macOS 26+ compatibility (`minos 11.0`).
+- **Linux ARM64 JIT I-Cache Flush & Portable Dumper Bounds**: Added `ctr_el0`/`dc cvau`/`ic ivau` I-cache invalidation after `mprotect(RX)` for non-macOS `aarch64` JIT code slabs (`crates/lisp-vm/src/jit/mem.rs`) and corrupt-header section bounds validation + `checked_add` (`pdumper.rs`).
 - **Four-crate standalone architecture**: Pure `[lib]` `lisp` (`default = ["vm", "std"]`, orthogonal `vm`, `std`, and `pkg` features, `default-features = false` zero-VM reuse), pure `[[bin]]` `elisp` (`default = ["repl-tty", "std"]`, `elisp> ` REPL prompt), pure VM `lisp-vm` (`isolate_vm`), and 100% pure-Rust `#![forbid(unsafe_code)]` `lisp-std`.
 - **Zero-C-toolchain build graph**: Builds cleanly without `cc`, `cmake`, `pkg-config`, `bindgen`, OpenSSL, or C SQLite; macOS release binaries link solely `/usr/lib/libiconv.2.dylib` and `/usr/lib/libSystem.B.dylib`.
 - **22 Pure-Rust `stdlib/std/*` Modules**: `std/task`, `std/chan`, `std/sync`, HTTPS/HTTP client & embedded HTTP/1.1 server (`std/http`), `redb` ACID KV + transactional SQL engine (`std/kv`, `std/db`), JSON/TOML/CSV/YAML/Base64/URL codecs, `tar`/`zip`/`gzip`/`zlib` (`std/archive`), CSPRNG/SHA/HMAC/UUID (`std/crypto`), timezones (`std/time`), `walkdir`/glob FS, regex, bounded subprocesses (`std/proc`), `.env`, CLI flag parsing, and structured logging.
@@ -690,10 +693,9 @@ Every release archive packs flat `elisp`, `femacs`, `fe`, and `LICENSE` verified
 
 | Target | Status | Verification Scope |
 | --- | --- | --- |
-| **macOS (`aarch64-apple-darwin`)** | Verified (real host) | Zero-warning 14-target build/check matrix, full unit & integration tests, TTY REPL, `fe-test` (`9/9` & `39/39`), `otool -L` OS-libs-only linkage, 4-crate `cargo package` rebuild, and real-network npm + `install.sh` smoke tests |
-| **macOS (`x86_64-apple-darwin`)** | Cross-compile + Mach-O verified | Clean `--release` cross-compile + `otool -L` system-dylib inspection (`libiconv.2` & `libSystem.B` only); no physical Intel Mac or Rosetta runtime test |
-| **Linux (`aarch64-unknown-linux-gnu`)** | Verified (ephemeral Debian 12 VM) + release ELF | Unit & integration suites, release `ldd` (glibc + system libs only), `.pdmp` warm cache, PTY REPL, 4-worker `NoGil` speedup, and Zig-linked `--release` archive (`glibc >= 2.31`) |
-| **Linux (`x86_64-unknown-linux-gnu`)** | Cross-compile + release ELF verified | Zig-linked `--release` ELF x86-64 binary build & clean `cargo check` across standalone crates; not executed on physical x86-64 Linux hardware |
+| **macOS (`x86_64-apple-darwin`)** | Verified (real host) | Real Intel macOS host runtime: full `--lib --tests --bins` suites, subprocess spawning (`call-process` with custom `default-directory`, `make-process`, `std-proc-run`) under `FEMACS_JIT=1/0`, `/Applications/Fe.app` & `femacs`/`fe` launchers, `minos 11.0`, `otool -L` OS-libs-only linkage, `nm` (`_posix_spawn_file_actions_addchdir_np`, zero macOS 26-only symbols), and `cargo package` |
+| **macOS (`aarch64-apple-darwin`)** | Cross-compile + Mach-O audited | Clean `--release` cross-compile + Mach-O/SDK/ISA audit (`arm64`, `minos 11.0`, `libiconv.2` & `libSystem.B` only, `_posix_spawn_file_actions_addchdir_np` bound cleanly, zero macOS >= 12.0 SDK symbols, zero `$INODE64`/`$1050` leaks, Cranelift `aarch64` ISA present); no physical Apple Silicon host on build machine |
+| **Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`)** | GH Actions + Zig ELF verified | Zig-linked `--release` ELF archives (`max_GLIBC=2.30 <= 2.31`, ARM64 JIT I-cache flush) + remote GitHub Actions (`verify-linux.yml`: `ubuntu-latest` & `ubuntu-24.04-arm`) unit/integration tests and release runtime (subprocesses, JIT loop, 4-worker `NoGil`) |
 | **Windows (`x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`)** | **Cross-compile architecture verified ONLY** | Clean `cargo check` across default & minimal features (`windows-sys` Job Objects, Toolhelp32 snapshots, TCP loopback `--rpc-addr`, `LOCALAPPDATA` cache root); **no physical Windows host runtime verification has been performed** (no prebuilt Windows binary in `v{version}`) |
 
 ### Links

@@ -102,6 +102,7 @@ pub type free_func = Option<unsafe extern "C" fn (opaque: voidpf, address: voidp
 /// C: zlib.h 90: `struct internal_state;` - an incomplete type only ever named through a pointer
 /// (PORTING.md 0.1-2's zero-sized stand-in; its size never enters a layout).
 #[cfg (feature = "have_zlib")]
+#[repr(C)]
 pub struct internal_state { _private: [u8; 0] }
 
 /// C: zlib.h 92-112, the state record.  C's `z_const` (zconf.h 289-293) is empty unless

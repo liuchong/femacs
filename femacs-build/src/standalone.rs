@@ -555,6 +555,7 @@ pub(super) fn lisp_package_manifest_value_with_commit(
     }))
 }
 
+#[cfg(test)]
 pub(super) fn lisp_package_manifest_value(
     repo: &Path,
     stage: &Path,

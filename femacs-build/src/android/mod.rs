@@ -13,13 +13,14 @@ mod gate;
 mod package;
 pub(crate) mod toolchain;
 pub(crate) use config::{
-    BuildTarget, UnitsManifest, build_target, config_source, expected_objects, load_units,
-    support_directory,
+    BuildTarget, build_target, config_source, expected_objects, load_units, support_directory,
 };
+#[cfg(test)]
+pub(crate) use config::UnitsManifest;
 pub(crate) use package::package_apk;
-pub(crate) use toolchain::{
-    AndroidToolchain, Jdk, ToolchainOptions, discover_toolchain, parse_numeric_version,
-};
+pub(crate) use toolchain::{AndroidToolchain, ToolchainOptions, discover_toolchain};
+#[cfg(test)]
+pub(crate) use toolchain::{Jdk, parse_numeric_version};
 #[derive(Debug)]
 pub(crate) enum AndroidError {
     Input(String),

@@ -1,0 +1,92 @@
+# Manual-only Linux verification workflow across x86_64 and aarch64.
+# Never triggers automatically on push or pull_request.
+name: Verify Linux
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            triple: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            triple: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@master
+      - name: Run standalone crate test suites (${{ matrix.triple }})
+        run: cargo test --locked -p lisp-vm -p lisp-std -p femacs -p lisp -p elisp
+      - name: Build release CLI binaries (${{ matrix.triple }})
+        run: cargo build --locked --release -p elisp -p femacs
+      - name: Inspect ELF dynamic dependencies (${{ matrix.triple }})
+        run: |
+          set -eu
+          for b in elisp femacs fe; do
+            echo "=== ldd target/release/$b ==="
+            ldd "target/release/$b"
+          done
+      - name: Verify release elisp, femacs, and fe (${{ matrix.triple }})
+        run: |
+          set -eu
+          workdir="$(mktemp -d)"
+          sub="$workdir/sub"
+          mkdir -p "$sub"
+          sub_slash="$sub/"
+          export LISP_CACHE_DIR="$workdir/cache"
+          target/release/elisp --version
+          target/release/elisp cache warm --quiet
+
+          for jit in 1 0; do
+            out="$(FEMACS_JIT="$jit" target/release/elisp --batch -Q --eval "
+              (progn
+                (require 'std/proc)
+                (let* ((default-directory \"$sub_slash\")
+                       (sync-out (with-temp-buffer
+                                   (let ((rc (call-process \"sh\" nil t nil \"-c\" \"pwd\")))
+                                     (list rc (string-trim (buffer-string))))))
+                       (std-res (std-proc-run \"sh\" '(\"-c\" \"pwd\") (list (list \"cwd\" \"$sub_slash\"))))
+                       (async-buf (generate-new-buffer \" *linux-proc*\"))
+                       (proc (make-process :name \"linux-proc\" :buffer async-buf
+                                           :command '(\"sh\" \"-c\" \"pwd; echo async-ok\") :noquery t)))
+                  (while (process-live-p proc)
+                    (accept-process-output proc 0.05))
+                  (let ((async-exit (process-exit-status proc))
+                        (async-out (with-current-buffer async-buf (string-trim (buffer-string)))))
+                    (unless (equal sync-out (list 0 \"$sub\"))
+                      (error \"call-process failed: %S\" sync-out))
+                    (unless (and (gethash \"ok\" std-res)
+                                 (equal (string-trim (gethash \"stdout\" std-res \"\")) \"$sub\"))
+                      (error \"std-proc-run failed: %S\" std-res))
+                    (unless (and (eql async-exit 0) (string-match-p \"async-ok\" async-out))
+                      (error \"make-process failed: %S %S\" async-exit async-out))
+                    (princ \"linux-spawn-ok\"))))")"
+            test "$out" = "linux-spawn-ok"
+          done
+
+          jit_sum="$(FEMACS_JIT=1 target/release/elisp --batch -Q --eval "
+            (let ((f (byte-compile (lambda (n) (let ((i 0) (s 0)) (while (< i n) (setq s (+ s i) i (1+ i))) s)))))
+              (princ (funcall f 10000)))")"
+          test "$jit_sum" = "49995000"
+
+          nogil_out="$(target/release/elisp --concurrency=no-gil eval "
+            (progn (require 'std/task)
+              (let ((futs (mapcar (lambda (x) (std-task-spawn (lambda () (* x x)))) '(2 3 4 5))))
+                (mapcar #'std-task-await futs)))")"
+          test "$nogil_out" = "(4 9 16 25)"
+
+          for launcher in femacs fe; do
+            set +e
+            err="$(target/release/$launcher --help 2>&1)"
+            rc=$?
+            set -e
+            test "$rc" -eq 1
+            test "$err" = "$launcher: the Fe application launcher requires macOS"
+          done
+          rm -rf "$workdir"

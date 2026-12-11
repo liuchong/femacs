@@ -965,6 +965,99 @@ fn test_kill_emacs_hook_implicit_and_explicit_exit(
     }
 }
 
+fn test_subprocess_and_macos_spawn_symbol_compat(
+    bin: &Path,
+    work_dir: &Path,
+    cache_dir: &Path,
+) {
+    let sub_dir = work_dir.join("spawn-cwd-check");
+    fs::create_dir_all(&sub_dir).expect("create subprocess cwd dir");
+    let canonical_sub = fs::canonicalize(&sub_dir).unwrap_or_else(|_| sub_dir.clone());
+    let expected_pwd = canonical_sub
+        .to_string_lossy()
+        .trim_end_matches('/')
+        .to_string();
+    let default_dir = format!("{expected_pwd}/");
+    let elisp_probe = format!(
+        "(progn
+           (require 'std/proc)
+           (let* ((default-directory {default_dir:?})
+                  (sync-out (with-temp-buffer
+                              (let ((rc (call-process \"sh\" nil t nil \"-c\" \"pwd\")))
+                                (list rc (string-trim (buffer-string))))))
+                  (std-res (std-proc-run \"sh\" '(\"-c\" \"pwd\") (list (list \"cwd\" {default_dir:?}))))
+                  (std-ok (gethash \"ok\" std-res))
+                  (std-out (string-trim (gethash \"stdout\" std-res \"\")))
+                  (async-buf (generate-new-buffer \" *it-proc*\"))
+                  (proc (make-process
+                         :name \"it-proc\"
+                         :buffer async-buf
+                         :command '(\"sh\" \"-c\" \"pwd; echo async-ok\")
+                         :noquery t)))
+             (while (process-live-p proc)
+               (accept-process-output proc 0.05))
+             (let ((async-exit (process-exit-status proc))
+                   (async-out (with-current-buffer async-buf
+                                (prog1 (string-trim (buffer-string))
+                                  (kill-buffer (current-buffer))))))
+               (unless (equal sync-out (list 0 {expected_pwd:?}))
+                 (error \"call-process mismatch: %S\" sync-out))
+               (unless (and std-ok (equal std-out {expected_pwd:?}))
+                 (error \"std-proc-run mismatch: %S %S\" std-ok std-out))
+               (unless (and (eql async-exit 0)
+                            (string-match-p \"async-ok\" async-out))
+                 (error \"make-process mismatch: %S %S\" async-exit async-out))
+               (princ \"spawn-ok\"))))",
+        default_dir = default_dir,
+        expected_pwd = expected_pwd,
+    );
+
+    for jit_flag in ["1", "0"] {
+        let mut cmd = Command::new(bin);
+        cmd.args(["--no-auto-warm", "--batch", "-Q", "--eval", &elisp_probe])
+            .current_dir("/tmp")
+            .env("LISP_CACHE_DIR", cache_dir)
+            .env("FEMACS_JIT", jit_flag);
+        scrub_cmd_env(&mut cmd);
+        let out = cmd.output().expect("execute subprocess compatibility probe");
+        assert!(
+            out.status.success(),
+            "subprocess probe failed under FEMACS_JIT={jit_flag}: {out:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "spawn-ok",
+            "unexpected stdout under FEMACS_JIT={jit_flag}: {out:?}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let nm_out = Command::new("/usr/bin/nm")
+            .args(["-u", "-m"])
+            .arg(bin)
+            .output()
+            .expect("run /usr/bin/nm on elisp binary");
+        assert!(nm_out.status.success(), "/usr/bin/nm failed: {nm_out:?}");
+        let nm_text = String::from_utf8_lossy(&nm_out.stdout);
+        assert!(
+            !nm_text.lines().any(|line| {
+                line.contains("_posix_spawn_file_actions_addchdir")
+                    && !line.contains("_posix_spawn_file_actions_addchdir_np")
+            }),
+            "macOS binary must not import macOS 26-only _posix_spawn_file_actions_addchdir:\n{nm_text}"
+        );
+        assert!(
+            nm_text
+                .lines()
+                .any(|line| line.contains("_posix_spawn_file_actions_addchdir_np")),
+            "macOS binary must import _posix_spawn_file_actions_addchdir_np for macOS >=10.15 compatibility"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&sub_dir);
+}
+
 fn main() {
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_elisp"));
     let tmp_root = env::temp_dir().join(format!("elisp-it-{}", std::process::id()));
@@ -979,6 +1072,9 @@ fn main() {
 
     println!("running elisp dogfood v0.0.2 regression checks");
     test_dogfood_v002_regressions(&bin, &work_dir, &cache_dir);
+
+    println!("running elisp subprocess & macOS spawn symbol compat checks");
+    test_subprocess_and_macos_spawn_symbol_compat(&bin, &work_dir, &cache_dir);
 
     println!("running elisp warm bytecode pdmp & runtime defaults checks");
     test_warm_bytecode_pdmp_and_runtime_defaults(&bin, &tmp_root);

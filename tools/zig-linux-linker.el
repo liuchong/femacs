@@ -2,7 +2,7 @@
 ;;; zig-linux-linker.el --- Filtered Zig CC linker wrapper -*- lexical-binding: t; -*-
 
 ;;; Commentary:
-;; Keep argv literal; only the two unsupported AArch64 linker hints are filtered.
+;; Keep argv literal; only the unsupported or deprecated linker hints are filtered.
 
 ;;; Code:
 
@@ -26,7 +26,8 @@
     (kill-emacs 2))
   (dolist (arg argv)
     (unless (or (equal arg "--fix-cortex-a53-843419")
-                (equal arg "-Wl,--fix-cortex-a53-843419"))
+                (equal arg "-Wl,--fix-cortex-a53-843419")
+                (equal arg "-Wl,-O1"))
       (push arg kept)))
   (let* ((res (std-proc-run zig-prog (append (list "cc" "-target" triple) (nreverse kept))))
          (out (gethash "stdout" res ""))

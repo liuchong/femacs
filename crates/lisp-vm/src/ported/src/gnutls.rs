@@ -161,24 +161,28 @@ pub type gnutls_pk_algorithm_t = c_uint;
 pub type gnutls_certificate_print_formats_t = c_uint;
 /// C: crypto.h 32: `typedef struct api_cipher_hd_st *gnutls_cipher_hd_t;`
 #[cfg (feature = "have_gnutls")]
+#[repr(C)]
 pub struct api_cipher_hd_st { _private: [u8; 0] }
 /// C: crypto.h 32: the pointer type itself.
 #[cfg (feature = "have_gnutls")]
 pub type gnutls_cipher_hd_t = *mut api_cipher_hd_st;
 /// C: crypto.h 83: `typedef struct api_aead_cipher_hd_st *gnutls_aead_cipher_hd_t;`
 #[cfg (feature = "have_gnutls")]
+#[repr(C)]
 pub struct api_aead_cipher_hd_st { _private: [u8; 0] }
 /// C: crypto.h 83: the pointer type itself.
 #[cfg (feature = "have_gnutls")]
 pub type gnutls_aead_cipher_hd_t = *mut api_aead_cipher_hd_st;
 /// C: crypto.h 127: `typedef struct hash_hd_st *gnutls_hash_hd_t;`
 #[cfg (feature = "have_gnutls")]
+#[repr(C)]
 pub struct hash_hd_st { _private: [u8; 0] }
 /// C: crypto.h 127: the pointer type itself.
 #[cfg (feature = "have_gnutls")]
 pub type gnutls_hash_hd_t = *mut hash_hd_st;
 /// C: crypto.h 128: `typedef struct hmac_hd_st *gnutls_hmac_hd_t;`
 #[cfg (feature = "have_gnutls")]
+#[repr(C)]
 pub struct hmac_hd_st { _private: [u8; 0] }
 /// C: crypto.h 128: the pointer type itself.
 #[cfg (feature = "have_gnutls")]

@@ -5,7 +5,7 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/liuchong/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
-100% pure-Rust (`#![forbid(unsafe_code)]`, zero `cc` or C `-sys` dependencies) standard library batteries for the standalone [`lisp`](https://crates.io/crates/lisp) runtime and [`elisp`](https://crates.io/crates/elisp) CLI (`0.0.2`).
+100% pure-Rust (`#![forbid(unsafe_code)]`, zero `cc` or C `-sys` dependencies) standard library batteries for the standalone [`lisp`](https://crates.io/crates/lisp) runtime and [`elisp`](https://crates.io/crates/elisp) CLI (`0.0.3`).
 
 Enabled by default via the `std` feature in both `lisp` (`default = ["vm", "std"]`) and `elisp` (`default = ["repl-tty", "std"]`), while keeping minimal VM embedders (`default-features = false, features = ["vm"]`) and editor consumers completely isolated from HTTP, TLS, archive, or database dependencies.
 
@@ -33,7 +33,7 @@ Enabled by default via the `std` feature in both `lisp` (`default = ["vm", "std"
 
 ```toml
 [dependencies]
-lisp-std = "0.0.2"
+lisp-std = "0.0.3"
 ```
 
 Most users consume `lisp-std` indirectly through [`lisp`](https://crates.io/crates/lisp) (`lisp::stdlib`), where a shared `StdRuntime` is automatically wired into the root `Engine` and `NoGil` worker threads. Direct callers can instantiate `StdRuntime` and dispatch operations over `StdValue` directly.
@@ -48,9 +48,9 @@ Most users consume `lisp-std` indirectly through [`lisp`](https://crates.io/crat
 
 | Target | Status | Verification Scope |
 | --- | --- | --- |
-| macOS (`aarch64-apple-darwin`) | Verified | Unit suite (`8/8`), live HTTP/SQL/`NoGil` integration tests, release system-only linkage |
-| Linux (`aarch64-unknown-linux-gnu`) | Verified | Ephemeral Debian 12 Lima VM unit & integration suites |
-| Linux (`x86_64-unknown-linux-gnu`) | Cross-compile verified | Clean `cargo check` |
+| macOS (`x86_64-apple-darwin`) | Verified | Unit suite (`10/10`), live HTTP/SQL/`std-proc-run`/`NoGil` integration tests, release system-only linkage |
+| macOS (`aarch64-apple-darwin`) | Cross-compile + Mach-O | Clean `--release` cross-compile + system-only Mach-O linkage |
+| Linux (`aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`) | Verified | Remote `verify-linux.yml` (`ubuntu-latest` + `ubuntu-24.04-arm`) unit & release suites |
 | Windows (`x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`) | **Cross-compile ONLY** | Clean `cargo check` across default & test targets; **no physical Windows host runtime verification has been performed** |
 
 ## License

@@ -5701,7 +5701,11 @@ fn dump_mmap_contiguous (maps: *mut dump_memory_map, nr_maps: c_int) -> bool
         eassert! ((*maps.offset (i as isize)).private.is_null ());
         if i != nr_maps - 1
           { eassert! ((*maps.offset (i as isize)).spec.size % worst_case_page_size as size_t == 0); }
-        total_size += (*maps.offset (i as isize)).spec.size;
+        let Some (next_total) = total_size.checked_add ((*maps.offset (i as isize)).spec.size) else {
+          *errno () = EINVAL;
+          return false;
+        };
+        total_size = next_total;
       }
       i += 1;
     }
@@ -6754,13 +6758,25 @@ pub unsafe extern "C-unwind" fn pdumper_load (dump_filename: *const c_char, argv
 
   err = pdumper_load_result::PDUMPER_LOAD_OOM as c_int;
 
-  adj_discardable_start = { (*header).discardable_start };
+  let raw_discardable: dump_off = (*header).discardable_start;
+  let raw_cold: dump_off = (*header).cold_start;
   dump_page_size = dump_get_max_page_size ();
+  if raw_discardable < 0 || raw_cold < 0 || (raw_cold as intptr_t) > dump_size
+    {
+      err = pdumper_load_result::PDUMPER_LOAD_BAD_FILE_TYPE as c_int;
+      break 'out;
+    }
   /* Snap to next page boundary.  */
-  adj_discardable_start = ROUNDUP (adj_discardable_start as isize,
-                                   dump_page_size as isize) as dump_off;
+  let adj_isize: isize = ROUNDUP (raw_discardable as isize,
+                                  dump_page_size as isize);
+  if adj_isize < 0 || adj_isize > raw_cold as isize
+    {
+      err = pdumper_load_result::PDUMPER_LOAD_BAD_FILE_TYPE as c_int;
+      break 'out;
+    }
+  adj_discardable_start = adj_isize as dump_off;
   eassert! (adj_discardable_start % dump_page_size == 0);
-  eassert! (adj_discardable_start <= /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe { (*header).cold_start });
+  eassert! (adj_discardable_start <= raw_cold);
 
   sections[dump_section::DS_HOT as usize].spec = dump_memory_map_spec {
      fd: dump_fd,

@@ -5,7 +5,7 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/liuchong/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
-Pure-Rust, No-GIL, Elisp-compatible embeddable Lisp runtime and standard library (`0.0.2`).
+Pure-Rust, No-GIL, Elisp-compatible embeddable Lisp runtime and standard library (`0.0.3`).
 
 > Looking for the standalone CLI and interactive REPL (`cargo install elisp`)? See [`elisp`](https://crates.io/crates/elisp).
 > Architecture overview: `lisp` combines the low-level VM ([`lisp-vm`](https://crates.io/crates/lisp-vm)), bundled core standard library, No-GIL multi-core runtime, and pure-Rust standard library batteries ([`lisp-std`](https://crates.io/crates/lisp-std)) behind a `#![forbid(unsafe_code)]` Rust API.
@@ -87,9 +87,9 @@ Key public types in `lisp`:
 
 | Target | Architecture | Status | Verification Scope |
 | --- | --- | --- | --- |
-| macOS (`aarch64-apple-darwin`) | Real host | Verified | Full `cargo test` (`--all-features`, `--no-default-features --features vm`, `--no-default-features`), `engine_integration`, `std_batteries_integration`, `isolate_vm`, release `otool -L`, `cargo package` isolated rebuild |
-| Linux (`aarch64-unknown-linux-gnu`) | Ephemeral Debian 12 VM | Verified | Unit, integration, release `ldd` (glibc + OS libs only), `.pdmp` warm cache, `NoGil` 4-worker speedup |
-| Linux (`x86_64-unknown-linux-gnu`) | Cross-compile | Verified | Clean `cargo check` |
+| macOS (`x86_64-apple-darwin`) | Real host | Verified | Full `cargo test` (`--lib --tests --bins`), `engine_integration`, `std_batteries_integration`, `cli_integration` subprocesses, release `otool -L` & `nm`, `cargo package` |
+| macOS (`aarch64-apple-darwin`) | Cross-compile + Mach-O | Audited | Clean `--release` cross-compile + Mach-O (`arm64`, `minos 11.0`), `otool -L` (OS libs only), `nm` (`_posix_spawn_file_actions_addchdir_np`, zero macOS >= 12.0 SDK symbols) |
+| Linux (`aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`) | GitHub Actions + Zig ELF | Verified | Remote `verify-linux.yml` (`ubuntu-latest` + `ubuntu-24.04-arm`) unit/integration + release runtime (`NoGil`, subprocesses, JIT), Zig ELF (`max_GLIBC=2.30 <= 2.31`) |
 | Windows (`x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`) | **Cross-compile ONLY** | Architecture Verified (No Windows Host Runtime) | Pure-Rust `windows-sys` Job Objects, Toolhelp32 process snapshots, memory accounting, `RpcTransport` TCP loopback, and `LOCALAPPDATA` cache root pass `cargo check` across all targets with 0 warnings; **no physical Windows host runtime verification has been performed** |
 
 ## License

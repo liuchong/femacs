@@ -5,7 +5,7 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](https://github.com/liuchong/femacs/blob/master/LICENSE)
 [![Project website](https://img.shields.io/badge/docs-femacs.com-blue)](https://femacs.com/pages/lisp.html)
 
-Standalone, zero-C-build-dependency Elisp-compatible Lisp virtual machine, garbage collector, bytecode engine, and low-level system runtime (`0.0.2`).
+Standalone, zero-C-build-dependency Elisp-compatible Lisp virtual machine, garbage collector, bytecode engine, and low-level system runtime (`0.0.3`).
 
 > Looking for the ergonomic high-level Rust embedder API (`Engine`, `Value`, `prelude`, and `std/*`)? See [`lisp`](https://crates.io/crates/lisp).
 > Looking for the standalone CLI and interactive TTY REPL (`cargo install elisp`)? See [`elisp`](https://crates.io/crates/elisp).
@@ -28,7 +28,7 @@ Standalone, zero-C-build-dependency Elisp-compatible Lisp virtual machine, garba
 
 ```toml
 [dependencies]
-lisp-vm = { version = "0.0.2", features = ["isolate_vm"] }
+lisp-vm = { version = "0.0.3", features = ["isolate_vm"] }
 ```
 
 ```rust,no_run
@@ -54,9 +54,9 @@ For almost all Rust application integrations, prefer [`lisp`](https://crates.io/
 
 | Target | Status | Verification Scope |
 | --- | --- | --- |
-| macOS (`aarch64-apple-darwin`) | Verified | Real host `--lib`, `--features isolate_vm --lib`, and release system-only linkage |
-| Linux (`aarch64-unknown-linux-gnu`) | Verified | Ephemeral Debian 12 Lima VM unit, `isolate_vm`, release `ldd`, `.pdmp`, `NoGil` execution |
-| Linux (`x86_64-unknown-linux-gnu`) | Cross-compile verified | Clean `cargo check` |
+| macOS (`x86_64-apple-darwin`) | Verified | Real host `--lib` (`46/46`), release system-only linkage, `_posix_spawn_file_actions_addchdir_np` subprocess spawn (`minos 11.0`) |
+| macOS (`aarch64-apple-darwin`) | Cross-compile + Mach-O | Clean `--release` cross-compile + Mach-O (`arm64`, `minos 11.0`), `_posix_spawn_file_actions_addchdir_np`, 0 macOS >= 12.0 SDK symbols, Cranelift `aarch64` ISA |
+| Linux (`aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu`) | Verified | Remote `verify-linux.yml` (`ubuntu-latest` + `ubuntu-24.04-arm`) unit & release JIT/subprocess runtime, ARM64 JIT I-cache flush, Zig ELF (`max_GLIBC=2.30`) |
 | Windows (`x86_64-pc-windows-msvc`, `x86_64-pc-windows-gnu`) | **Cross-compile ONLY** | Architecture verified (LLP64 layouts, UCRT errno, `mini-gmp`/`bignum` limb widths, `sys_jmp_buf`); **no physical Windows host runtime verification has been performed** |
 
 ## License

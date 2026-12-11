@@ -206,8 +206,15 @@ pub(crate) fn selected_object_name(stem: &str, checking: bool, swift: bool) -> S
     if checking && !swift { format!("{stem}.checking.o") } else { format!("{stem}.o") }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum BackendDriver { Embedded }
+impl BackendDriver {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Embedded => "embedded",
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub(crate) struct BackendTool {
     role: String, source: PathBuf, logical_id: String,
@@ -231,8 +238,7 @@ pub(crate) struct BackendIdentity {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct RuntimeBuildConfig {
-    source_digest: String, config_digest: String, config_file: PathBuf,
-    backend_identity: Option<BackendIdentity>,
+    config_file: PathBuf,
 }
 fn package_relative(path: &Path) -> bool {
     !path.as_os_str().is_empty() && path.components().all(|component| matches!(component, Component::Normal(_)))
@@ -511,7 +517,7 @@ fn portable_backend(identity: &BackendIdentity) -> Value {
         "schema": identity.schema, "version": identity.version,
         "header_sha256": identity.header_sha256, "library_sha256": identity.library_sha256,
         "target": identity.target, "deployment_target": identity.deployment_target,
-        "driver": "embedded", "abi_id": identity.abi_id, "cache_key": identity.cache_key,
+        "driver": identity.driver.as_str(), "abi_id": identity.abi_id, "cache_key": identity.cache_key,
         "tools": identity.tools.iter().map(|tool| serde_json::json!({
             "role": tool.role, "logical_id": tool.logical_id, "sha256": tool.sha256,
             "version_receipt": tool.version_receipt })).collect::<Vec<_>>(),
@@ -805,7 +811,7 @@ fn prepare_leg(repo: &Path, opts: &RuntimeBuildOptions, root: &Path, leg: &str) 
             .transpose().map_err(|e| e.to_string())?
     }))?;
     crate::tooling::write_json(&root.join("runtime-binding.json"), &binding)?;
-    Ok(RuntimeBuildConfig { source_digest: source, config_digest: digest, config_file, backend_identity })
+    Ok(RuntimeBuildConfig { config_file })
 }
 fn record_product(repo: &Path, root: &Path, product: RuntimeProduct) -> Result<(), String> {
     let binding = verify_selected_root(repo, root)?.ok_or("missing completed product binding")?;

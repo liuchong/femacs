@@ -53,6 +53,7 @@ pub struct timespec
 /// make `tm_gmtoff`/`tm_zone` live.  The layout is the frozen target's, measured with
 /// the frozen configuration:
 ///
+/// ```text
 ///     $ cat > /tmp/tm.c <<'EOF'
 ///     #include <stddef.h>
 ///     #include <time.h>
@@ -63,6 +64,7 @@ pub struct timespec
 ///     EOF
 ///     $ clang -o /tmp/tm /tmp/tm.c && /tmp/tm
 ///     56 32 40 48
+/// ```
 ///
 /// i.e. nine `int` members at 0..32 (with `tm_isdst` last), four bytes of padding, the
 /// `long tm_gmtoff` at 40 and the `char *tm_zone` at 48.

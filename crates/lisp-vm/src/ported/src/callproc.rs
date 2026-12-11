@@ -232,12 +232,14 @@ unsafe extern "C" {
   fn posix_spawn_file_actions_adddup2 (actions: *mut posix_spawn_file_actions_t,
                                        fd: c_int, newfd: c_int) -> c_int;
   /// C: int posix_spawn_file_actions_addchdir (posix_spawn_file_actions_t *, const char *)
-  #[cfg (all (not (target_os = "linux"), not (feature = "not_have_posix_spawn_file_actions_addchdir"),
+  #[cfg (all (not (target_os = "linux"), not (target_os = "macos"),
+              not (feature = "not_have_posix_spawn_file_actions_addchdir"),
               not (feature = "have_haiku")))]
   fn posix_spawn_file_actions_addchdir (actions: *mut posix_spawn_file_actions_t,
                                         path: *const c_char) -> c_int;
   /// C: int posix_spawn_file_actions_addchdir_np (posix_spawn_file_actions_t *, const char *)
-  #[cfg (any (target_os = "linux", feature = "not_have_posix_spawn_file_actions_addchdir",
+  #[cfg (any (target_os = "linux", target_os = "macos",
+              feature = "not_have_posix_spawn_file_actions_addchdir",
               feature = "have_haiku"))]
   fn posix_spawn_file_actions_addchdir_np (actions: *mut posix_spawn_file_actions_t,
                                            path: *const c_char) -> c_int;
@@ -1612,12 +1614,14 @@ unsafe fn emacs_posix_spawn_init_actions (actions: *mut posix_spawn_file_actions
       /* Haiku appears to have linkable posix_spawn_file_actions_chdir,
 	 but it always fails.  So use the _np function instead.  */
       // C 1358: `#if defined HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDCHDIR && !defined HAIKU`, whose
-      // `#else` (C 1360-1362) is the `_np` spelling.  `no_posix_spawn_addchdir` was a gate no
-      // configuration produces, so Android took the first arm and imported the name.
-      #[cfg (all (not (target_os = "linux"), not (feature = "not_have_posix_spawn_file_actions_addchdir"),
+      // `#else` (C 1360-1362) is the `_np` spelling.  macOS uses `_np` (10.15-26+) because
+      // `posix_spawn_file_actions_addchdir` was introduced only in macOS 26.0.
+      #[cfg (all (not (target_os = "linux"), not (target_os = "macos"),
+                  not (feature = "not_have_posix_spawn_file_actions_addchdir"),
                   not (feature = "have_haiku")))]
       { error = posix_spawn_file_actions_addchdir (actions, cwd); }
-      #[cfg (not (all (not (target_os = "linux"), not (feature = "not_have_posix_spawn_file_actions_addchdir"),
+      #[cfg (not (all (not (target_os = "linux"), not (target_os = "macos"),
+                       not (feature = "not_have_posix_spawn_file_actions_addchdir"),
                        not (feature = "have_haiku"))))]
       { error = posix_spawn_file_actions_addchdir_np (actions, cwd); }
       if error != 0

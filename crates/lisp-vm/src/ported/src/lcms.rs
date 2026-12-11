@@ -78,6 +78,7 @@ pub type cmsHANDLE = *mut c_void;
 /// C: lcms2.h 1109: `typedef struct _cmsContext_struct* cmsContext;` - an incomplete type named
 /// only through a pointer (PORTING.md 0.1-2's zero-sized stand-in).
 #[cfg (feature = "have_lcms2")]
+#[repr(C)]
 pub struct _cmsContext_struct { _private: [u8; 0] }
 /// C: lcms2.h 1109: the pointer type itself.
 #[cfg (feature = "have_lcms2")]
