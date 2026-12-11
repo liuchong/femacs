@@ -878,6 +878,50 @@ fn case_engine_nogil_8thread_gc_jit_isolation() {
     println!("[A01] 8-thread + dual-isolate interleaved GC+JIT+fset isolation passed");
 }
 
+fn detect_physical_cpu_cores() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(entries) = fs::read_dir("/sys/devices/system/cpu") {
+            let mut siblings = std::collections::BTreeSet::new();
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(s) = name.to_str() else { continue };
+                let Some(rest) = s.strip_prefix("cpu") else {
+                    continue;
+                };
+                if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                if let Ok(raw) = fs::read_to_string(entry.path().join("topology/thread_siblings_list"))
+                {
+                    let trimmed = raw.trim();
+                    if !trimmed.is_empty() {
+                        siblings.insert(trimmed.to_string());
+                    }
+                }
+            }
+            if !siblings.is_empty() {
+                return siblings.len();
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("sysctl").args(["-n", "hw.physicalcpu"]).output() {
+            if out.status.success() {
+                if let Ok(n) = String::from_utf8_lossy(&out.stdout).trim().parse::<usize>() {
+                    if n > 0 {
+                        return n;
+                    }
+                }
+            }
+        }
+    }
+    thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+}
+
 fn case_engine_nogil_4core_scaling() {
     let workload_src = "(progn
       (setq lexical-binding t)
@@ -948,7 +992,34 @@ fn case_engine_nogil_4core_scaling() {
         speedup,
         cfg!(debug_assertions),
     );
-    let min_speedup = if cfg!(debug_assertions) { 2.0 } else { 3.0 };
+    let logical_cpus = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let physical_cores = detect_physical_cpu_cores().min(logical_cpus).max(1);
+    let min_speedup = match physical_cores {
+        4.. => {
+            if cfg!(debug_assertions) {
+                2.0
+            } else {
+                3.0
+            }
+        }
+        3 => {
+            if cfg!(debug_assertions) {
+                1.6
+            } else {
+                2.2
+            }
+        }
+        2 => {
+            if cfg!(debug_assertions) {
+                1.3
+            } else {
+                1.6
+            }
+        }
+        _ => 0.5,
+    };
     assert!(
         speedup >= min_speedup,
         "4-core NoGil direct scaling below threshold: {speedup:.2}x < {min_speedup:.2}x"
@@ -1015,10 +1086,13 @@ fn case_engine_nogil_4core_scaling() {
 
     let pmap_speedup = dur_w1.as_secs_f64() / dur_w4.as_secs_f64().max(1e-9);
     println!(
-        "[A02] std-task-parallel-map w1_ms={:.2} w4_ms={:.2} speedup={:.2}x (debug={})",
+        "[A02] std-task-parallel-map w1_ms={:.2} w4_ms={:.2} speedup={:.2}x (min={:.2}x physical_cores={} logical_cpus={} debug={})",
         dur_w1.as_secs_f64() * 1000.0,
         dur_w4.as_secs_f64() * 1000.0,
         pmap_speedup,
+        min_speedup,
+        physical_cores,
+        logical_cpus,
         cfg!(debug_assertions),
     );
     assert!(
