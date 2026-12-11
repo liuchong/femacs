@@ -9,8 +9,9 @@ The published Eliscript **0.1.4** browser host compiles and runs `site.eli`
 in the browser. Eliscript owns the language-summary switch, accessible command
 tabs and copy controls, and documentation search. Headings, commands and links
 remain readable when the compiler is unavailable. The language toggle switches
-summary text only. The site artwork uses the unchanged `packaging/assets/fe-logo.png`
-master and its published copy under `docs/pages/assets/`.
+summary text only. The site artwork uses the compressed `packaging/assets/fe-logo.png`
+cutout derived pixel-for-pixel from `packaging/assets/fe-logo-original.png` and
+copied to `docs/pages/assets/fe-logo.png`.
 
 ## Preview
 

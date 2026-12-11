@@ -1,13 +1,39 @@
 # Fe: iron F and vertical GNU-horn master
 
-`fe-logo.png` is the permanent original transparent master for both READMEs.
+`fe-logo-original.png` preserves the permanent untouched original master
+(`1402x1122`, SHA-256
+`f1f9a253f61f8490c252bcf764481c98047f8d427a6e1abdf101141fa38ebf2c`).
+`fe-logo-cutout.png` is the full-resolution pixel-preserved transparent cutout
+(`1106x843`) centered with stray background noise removed and used by
+`fe-packaging`. `fe-logo.png` (`512x390`) is the compressed display image used
+by both READMEs and `docs/pages/assets/fe-logo.png`.
+
+All emblem and Dock icon variants live together in this directory for direct
+inspection:
+
+| Variant | File | Dimensions | Purpose |
+| --- | --- | --- | --- |
+| Original master | `fe-logo-original.png` | `1402x1122` | Untouched original transparent artwork master |
+| Cutout master | `fe-logo-cutout.png` | `1106x843` | Full-resolution background-cleaned, tightly centered cutout |
+| Display logo | `fe-logo.png` | `512x390` | Compressed PNG for README and `femacs.com` Pages |
+| Dock icon (light preview) | `fe-dock-icon-light.png` | `512x512` | Raster preview rendered from `Fe.icon/Assets/Light.svg` |
+| Dock icon (dark preview) | `fe-dock-icon-dark.png` | `512x512` | Raster preview rendered from `Fe.icon/Assets/Dark.svg` |
+| macOS Dock source | `Fe.icon/Assets/Light.svg`, `Dark.svg` | Vector | Layered Icon Composer sources compiled by `actool` |
+
+<p align="center">
+  <img src="fe-logo.png" width="160" alt="Fe compressed cutout logo">
+  <img src="fe-dock-icon-light.png" width="110" alt="Fe light Dock icon">
+  <img src="fe-dock-icon-dark.png" width="110" alt="Fe dark Dock icon">
+</p>
 An ordinary upright F retains a light iron texture and rust
 accents. The smaller right-hand sign follows a GNU horn pair rotated clockwise
 into a vertical arrangement: two inward-facing returns, no added middle branch
 and no animal face. The rounded central shoulder strengthens the e reading at small sizes
 without an added horizontal bar. Preserve the original PNG and its provenance.
 
-A built-in image-generation edit produced the original master. The separate
+A built-in image-generation edit produced the original master. Keep the
+original bytes untouched in `fe-logo-original.png`; never regenerate artwork
+when updating cutout framing or compressed exports. The separate
 `Fe.icon` package holds the user-approved fog-silver and gunmetal Dock variants.
 Their matching geometric paths trace the original alpha outline. Vector shapes
 retain selected rust accents. Xcode compiles the package into appearance-specific

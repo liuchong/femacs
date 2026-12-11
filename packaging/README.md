@@ -6,8 +6,12 @@ and platform packaging. It packages an existing editor build; it does not replac
 
 ## Artwork
 
-`assets/fe-logo.png` is the original iron master used by both READMEs.
-The macOS Dock artwork lives in [Fe.icon](assets/Fe.icon/icon.json), with
+`assets/fe-logo-original.png` preserves the untouched original artwork master,
+`assets/fe-logo-cutout.png` is the full-resolution tightly centered cutout
+compiled into `fe-packaging`, and `assets/fe-logo.png` is the compressed
+display logo used by both READMEs. The colocated Dock icon previews
+(`assets/fe-dock-icon-light.png`, `assets/fe-dock-icon-dark.png`) render the
+layered vectors in [Fe.icon](assets/Fe.icon/icon.json), which uses
 light and dark SVGs that use the same F and horn contours and restrained rust
 accents.
 Artwork provenance and attribution are in [assets/README.md](assets/README.md).

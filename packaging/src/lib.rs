@@ -4,7 +4,7 @@ use resvg::{tiny_skia, usvg};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
 
-pub const LOGO: &[u8] = include_bytes!("../assets/fe-logo.png");
+pub const LOGO: &[u8] = include_bytes!("../assets/fe-logo-cutout.png");
 pub const APP_ICON_LIGHT: &[u8] = include_bytes!("../assets/Fe.icon/Assets/Light.svg");
 pub const APP_ICON_DARK: &[u8] = include_bytes!("../assets/Fe.icon/Assets/Dark.svg");
 
@@ -310,6 +310,11 @@ mod tests {
         assert_eq!(count, 11);
         assert!(render_app_icon(APP_ICON_LIGHT, 0).is_err());
         assert!(render_app_icon(APP_ICON_LIGHT, 4096).is_err());
+        let logo_thumb = render(LOGO, 64).expect("render cutout master");
+        let logo_img = tiny_skia::Pixmap::decode_png(&logo_thumb).expect("decode cutout PNG");
+        assert_eq!((logo_img.width(), logo_img.height()), (64, 64));
+        assert_eq!(logo_img.pixel(0, 0).expect("corner").alpha(), 0);
+        assert_eq!(logo_img.pixel(12, 32).expect("F stem").alpha(), 255);
         eprintln!(
             "artwork_and_icns_representations seconds={}",
             start.elapsed().as_secs_f64()
