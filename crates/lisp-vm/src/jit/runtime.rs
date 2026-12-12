@@ -757,16 +757,11 @@ unsafe extern "C" fn helper_call_ic_miss(
                         let has_rest = (args_template & 0x80) != 0;
                         let max_args = (args_template >> 8) & 0x7f;
                         if !has_rest && min_args == max_args && nargs as isize == max_args {
-                            let sym_hint = if BARE_SYMBOL_P(callee) {
-                                Some(callee)
-                            } else {
-                                None
-                            };
-                            if let Some(meta) = crate::jit::lookup_or_compile_for_ic(
-                                target,
-                                args_template,
-                                sym_hint,
-                            ) {
+                            // Cold targets reach bytecode entry via Ffuncall below,
+                            // where they share the normal Tier 1 hotness counter.
+                            if let Some(meta) =
+                                crate::jit::lookup_compiled_for_ic(target, args_template)
+                            {
                                 let epoch_now = crate::jit::current_function_def_epoch();
                                 let kind = if !meta.leaf_entry.is_null() {
                                     IC_KIND_LEX_LEAF

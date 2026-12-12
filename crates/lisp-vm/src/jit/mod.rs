@@ -1676,63 +1676,36 @@ pub unsafe fn try_execute_closure(
     }
 }
 
-/// Compile or retrieve cached metadata for an IC target closure immediately upon call-site miss.
+/// Retrieve an IC target after normal bytecode entry has promoted it to Tier 1.
 #[cfg(feature = "cranelift_jit")]
-pub(crate) unsafe fn lookup_or_compile_for_ic(
+pub(crate) unsafe fn lookup_compiled_for_ic(
     fun: Lisp_Object,
     args_template: ptrdiff_t,
-    sym_hint: Option<Lisp_Object>,
 ) -> Option<IcCompileMeta> {
     if !is_jit_enabled() {
-        return None;
-    }
-    let min_args = args_template & 0x7f;
-    let has_rest = (args_template & 0x80) != 0;
-    let max_args = (args_template >> 8) & 0x7f;
-    if has_rest || min_args != max_args {
         return None;
     }
     // SAFETY: Caller supplies a live fixed-arity lexical `CLOSUREP(fun)` on active Lisp thread.
     unsafe {
         let bytestr = AREF(fun, CLOSURE_CODE as isize);
         let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
-        let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
-        {
-            let jit = &mut *current_jit_ptr();
-            if let Some(idx) = jit.dispatch.find_slot_index(bytestr, vector, args_template) {
-                match &mut jit.dispatch.slots[idx].state {
-                    DispatchSlotState::Compiled(entry) => {
-                        return Some(IcCompileMeta {
-                            full_entry: entry.full_entry,
-                            leaf_entry: entry.leaf_entry,
-                            call_ics_ptr: entry
-                                .call_ics
-                                .as_mut()
-                                .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr()),
-                            vectorp: entry.vectorp,
-                            max_stack: entry.max_stack,
-                            leaf_shape: entry.leaf_shape,
-                            leaf_param: entry.leaf_param,
-                        });
-                    }
-                    DispatchSlotState::Rejected => return None,
-                    DispatchSlotState::Counting(_)
-                    | DispatchSlotState::Empty
-                    | DispatchSlotState::Tombstone => {}
-                }
-            }
-        }
-        let code_len = SCHARS(bytestr) as usize;
-        let code_slice = core::slice::from_raw_parts(SDATA(bytestr) as *const u8, code_len);
-        compile_and_insert(
-            bytestr,
-            vector,
-            args_template,
-            code_slice,
-            max_args as usize,
-            max_stack,
-            sym_hint,
-        )
+        let jit = &mut *current_jit_ptr();
+        let idx = jit.dispatch.find_slot_index(bytestr, vector, args_template)?;
+        let DispatchSlotState::Compiled(entry) = &mut jit.dispatch.slots[idx].state else {
+            return None;
+        };
+        Some(IcCompileMeta {
+            full_entry: entry.full_entry,
+            leaf_entry: entry.leaf_entry,
+            call_ics_ptr: entry
+                .call_ics
+                .as_mut()
+                .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr()),
+            vectorp: entry.vectorp,
+            max_stack: entry.max_stack,
+            leaf_shape: entry.leaf_shape,
+            leaf_param: entry.leaf_param,
+        })
     }
 }
 

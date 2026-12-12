@@ -33,6 +33,8 @@ use crate::common::*;
 const NURSERY_BLOCKS: usize = 32;
 const NURSERY_SPAN_BYTES: usize = NURSERY_BLOCKS * BLOCK_ALIGN; // 1 MiB
 const MINOR_TRIGGER_ALLOCS: usize = 32_768;
+const MINOR_TRIGGER_DIRTY_CONSES: usize = 65_536;
+const MINOR_TRIGGER_NEW_VECTORS: usize = 32_768;
 const MIN_NURSERY_USABLE_CONSES: usize = 4_096;
 pub(crate) const MINOR_PREEMPT_MIN_ALLOCS: usize = MIN_NURSERY_USABLE_CONSES;
 const MAX_RETIRED_ARENAS: usize = 64;
@@ -235,9 +237,11 @@ struct NurseryState {
     // Container-level remembered set written by slot barrier (`FxPtrSet` deduplicates per container).
     remembered_containers: FxPtrSet,
     // Old conses passed via `XCONS` whose fields may be mutated without `XSETCAR`/`XSETCDR`.
-    dirty_old_conses: Vec<Lisp_Object>,
+    dirty_old_conses: FxPtrSet,
+    new_dirty_old_conses: usize,
     // Vectors/pseudovectors allocated since the last major cycle (some fields are initialized directly).
     young_vectors: Vec<usize>,
+    new_young_vectors: usize,
     minor_filter_active: bool,
     minor_queue: Vec<*mut Lisp_Cons>,
 }
@@ -262,8 +266,10 @@ impl NurseryState {
             retired_arenas: Vec::new(),
             remembered_nursery: Vec::new(),
             remembered_containers: FxPtrSet::new(),
-            dirty_old_conses: Vec::new(),
+            dirty_old_conses: FxPtrSet::new(),
+            new_dirty_old_conses: 0,
             young_vectors: Vec::new(),
+            new_young_vectors: 0,
             minor_filter_active: false,
             minor_queue: Vec::new(),
         }
@@ -507,7 +513,9 @@ pub(crate) unsafe fn teardown_isolate_gc(gc: &mut IsolateGcState) {
     gc.nursery.remembered_nursery.clear();
     gc.nursery.remembered_containers.clear();
     gc.nursery.dirty_old_conses.clear();
+    gc.nursery.new_dirty_old_conses = 0;
     gc.nursery.young_vectors.clear();
+    gc.nursery.new_young_vectors = 0;
     gc.nursery.minor_filter_active = false;
     gc.nursery.minor_queue.clear();
 
@@ -583,7 +591,9 @@ pub unsafe fn reset_state() {
             gc.nursery.remembered_nursery.clear();
             gc.nursery.remembered_containers.clear();
             gc.nursery.dirty_old_conses.clear();
+            gc.nursery.new_dirty_old_conses = 0;
             gc.nursery.young_vectors.clear();
+            gc.nursery.new_young_vectors = 0;
             gc.nursery.minor_queue.clear();
             gc.nursery.minor_filter_active = false;
             gc.stats = GcStats::default();
@@ -1055,16 +1065,18 @@ pub fn note_raw_cons_escape(cell: Lisp_Object) {
         let in_nursery = base != 0 && ptr.wrapping_sub(base) < NURSERY_SPAN_BYTES;
         let phase = gc.major_phase;
         let marking = phase == MajorGcPhase::Marking as u8 || phase == MajorGcPhase::Remark as u8;
-        if marking || !in_nursery {
-            if marking || (!in_nursery && gc.nursery.initialized) {
-                gc.nursery.dirty_old_conses.push(cell);
-                if phase == MajorGcPhase::Idle as u8 && gc.nursery.dirty_old_conses.len() >= 65_536 {
-                    gc.minor_pending = true;
-                }
+        if (marking || (!in_nursery && gc.nursery.initialized))
+            && gc.nursery.dirty_old_conses.insert(ptr)
+        {
+            gc.nursery.new_dirty_old_conses += 1;
+            if phase == MajorGcPhase::Idle as u8
+                && gc.nursery.new_dirty_old_conses >= MINOR_TRIGGER_DIRTY_CONSES
+            {
+                gc.minor_pending = true;
             }
-            if marking {
-                gc.major.gray_stack.push(cell);
-            }
+        }
+        if marking {
+            gc.major.gray_stack.push(cell);
         }
     }
 }
@@ -1080,7 +1092,8 @@ pub fn note_alloc_vectorlike(v: *mut Lisp_Vector) {
         let gc = &mut *current_gc_ptr();
         if gc.nursery.initialized {
             gc.nursery.young_vectors.push(v as usize);
-            if gc.nursery.young_vectors.len() >= 32_768 {
+            gc.nursery.new_young_vectors += 1;
+            if gc.nursery.new_young_vectors >= MINOR_TRIGGER_NEW_VECTORS {
                 gc.minor_pending = true;
             }
         }
@@ -1513,9 +1526,11 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
 
             // 3. Seed old conses whose fields were mutated directly via `XCONS` without `XSETCAR`.
             let dirty = core::mem::take(&mut gc.nursery.dirty_old_conses);
+            gc.nursery.new_dirty_old_conses = 0;
             let base = gc.nursery_base;
-            let mut next_dirty = Vec::new();
-            for c in dirty {
+            let mut next_dirty = FxPtrSet::new();
+            for raw in dirty.iter() {
+                let c = raw as Lisp_Object;
                 if CONSP(c) && !pdumper_object_p(c as *mut c_void) {
                     let cell = lisp_h_XCONS_untracked(c);
                     let car = (*cell).u.s.car;
@@ -1532,7 +1547,7 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
                             trace_value_into_nursery(&mut gc.nursery, cdr);
                         }
                         if car_n || cdr_n {
-                            next_dirty.push(c);
+                            next_dirty.insert(raw);
                         }
                     }
                 }
@@ -1541,6 +1556,7 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
 
             // 4. Scan newly allocated vectors & pseudovectors (`young_vectors`) in case slots were initialized directly.
             let yvecs = core::mem::take(&mut gc.nursery.young_vectors);
+            gc.nursery.new_young_vectors = 0;
             let mut retained_vecs = Vec::new();
             for v_addr in yvecs {
                 let v = v_addr as *mut Lisp_Vector;
@@ -2048,6 +2064,8 @@ unsafe fn step_major_remark_slice() {
         let (remark_list, mut visited, dirty, nursery_rem, new_allocs, late_gray, mut young_vecs) = {
             let gc = &mut *current_gc_ptr();
             gc.nursery.remembered_containers.clear();
+            gc.nursery.new_dirty_old_conses = 0;
+            gc.nursery.new_young_vectors = 0;
             (
                 core::mem::take(&mut gc.major.remark_black_roots),
                 core::mem::take(&mut gc.major.visited_noncons),
@@ -2304,7 +2322,9 @@ pub unsafe fn prepare_for_full_gc() {
             gc.nursery.remembered_nursery.clear();
             gc.nursery.remembered_containers.clear();
             gc.nursery.dirty_old_conses.clear();
+            gc.nursery.new_dirty_old_conses = 0;
             gc.nursery.young_vectors.clear();
+            gc.nursery.new_young_vectors = 0;
             gc.nursery.minor_filter_active = false;
             gc.intercept_active = false;
             gc.major_phase = MajorGcPhase::Idle as u8;

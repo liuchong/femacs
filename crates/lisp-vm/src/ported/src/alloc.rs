@@ -10568,7 +10568,7 @@ pub(crate) unsafe fn gc_seed_incremental_major_roots () {
 pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
   visited: &crate::gc_engine::FxPtrSet,
   remark_list: &[Lisp_Object],
-  dirty: &[Lisp_Object],
+  dirty: &crate::gc_engine::FxPtrSet,
   nursery_rem: &[Lisp_Object],
   new_allocs: &[Lisp_Object],
   late_gray: &[Lisp_Object],
@@ -10718,7 +10718,8 @@ pub(crate) unsafe fn gc_run_remark_and_noncons_sweep (
         }
       }
     }
-    for &c in dirty {
+    for raw in dirty.iter() {
+      let c = raw as Lisp_Object;
       if CONSP (c) && !pdumper_object_p (c as *mut c_void) {
         let cell = lisp_h_XCONS_untracked (c);
         if !deadp ((*cell).u.s.car) {
