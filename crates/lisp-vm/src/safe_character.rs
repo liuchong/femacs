@@ -139,7 +139,8 @@ pub fn unibyte_string_slice(args: &[Lisp_Object]) -> Lisp_Object {
     let str_obj = make_uninit_string(args.len() as ptrdiff_t);
     for (idx, &arg) in args.iter().enumerate() {
         let b = check_integer_range(arg, 0, 255) as u8;
-        SSET(str_obj, idx, b);
+        // This string has not been published and cannot be cached as bytecode.
+        copy_to_lisp_string_slice(str_obj, idx, &[b]);
     }
     str_obj
 }
