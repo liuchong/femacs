@@ -2867,8 +2867,14 @@ DEFUN! ("buffer-swap-text", Fbuffer_swap_text, Sbuffer_swap_text,
   crate::rope::invalidate_buffer_rope ((current_buffer! ()));
   crate::rope::invalidate_buffer_rope (other_buffer);
   swapfield! (tmp_own_text, other_buffer, (current_buffer! ()), own_text, buffer_text);
-  eassert! ((*(current_buffer! ())).text == &raw mut (*(current_buffer! ())).own_text);
-  eassert! ((*other_buffer).text == &raw mut (*other_buffer).own_text);
+  // The Rope registry is keyed by the address of each own_text field.
+  let here_text = &raw mut (*(current_buffer! ())).own_text;
+  let other_text = &raw mut (*other_buffer).own_text;
+  let tracked_difference = ((*here_text).bits ^ (*other_text).bits) & BUFFER_TEXT_ROPE_TRACKED;
+  (*here_text).bits ^= tracked_difference;
+  (*other_text).bits ^= tracked_difference;
+  eassert! ((*(current_buffer! ())).text == here_text);
+  eassert! ((*other_buffer).text == other_text);
   // C 2609-2614 is `#ifdef REL_ALLOC` (undef): the two `r_alloc_reset_variable` calls.
 
   swapfield! (tmp_pt, other_buffer, (current_buffer! ()), pt, ptrdiff_t);

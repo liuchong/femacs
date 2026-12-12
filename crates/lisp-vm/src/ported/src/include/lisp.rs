@@ -5897,13 +5897,20 @@ pub fn fill_lisp_string_byte (dst: Lisp_Object, byte: u8) {
 
 #[inline(always)]
 pub fn lisp_string_bytes_vec (s: Lisp_Object) -> Vec<u8> {
+    let mut bytes = Vec::new ();
+    copy_lisp_string_bytes_to_vec (s, &mut bytes);
+    bytes
+}
+
+#[inline(always)]
+pub fn copy_lisp_string_bytes_to_vec (s: Lisp_Object, bytes: &mut Vec<u8>) {
     assert! (STRINGP (s));
+    bytes.clear ();
     let len = SBYTES (s) as usize;
-    if len == 0 {
-        return Vec::new ();
+    if len != 0 {
+        /* SAFETY: STRINGP(s) was checked and no Lisp calls or GC run while copying its bytes. */
+        unsafe { bytes.extend_from_slice (core::slice::from_raw_parts (SDATA (s), len)); }
     }
-    /* SAFETY: `STRINGP(s)` verified above; copies `SBYTES(s)` bytes immediately before any GC can occur. */
-    unsafe { core::slice::from_raw_parts (SDATA (s), len).to_vec () }
 }
 
 #[inline(always)]

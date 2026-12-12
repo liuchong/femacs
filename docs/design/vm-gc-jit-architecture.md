@@ -172,12 +172,14 @@ The initial Cranelift Tier-1 prototype suffered two architectural penalties on f
 5. **Bytecode Interpreter (`Bcall`) Zero-JIT Parity**:
    - Cache resolved closure layout and leaf classification by closure identity and the isolate's current function-definition epoch.
    - Register cached bytecode strings by identity so ordinary string updates avoid scanning native dispatch and OSR tables. GC rebuilds the index from live native entries after clearing interpreter metadata.
-   - Resolve native code through the JIT dispatch table when JIT is enabled. Native call-site caches reuse compiled targets, while cold lexical targets enter the interpreter and follow the usual promotion threshold.
-   - Automatic Tier 1, dynamic leaf, and OSR compilation share one per-isolate
-     allowance. A 16 ms burst admits early hot code, then compilation is metered
-     at one thirty-second of elapsed time. Failed attempts consume the allowance.
-     A temporarily deferred function keeps its hotness and can compile later.
-     The next 63 eligible attempts skip the clock after a budget rejection.
+   - Resolve native code through the JIT dispatch table when JIT is enabled. Native call-site caches reuse compiled targets. A verified single-argument lexical leaf can use the existing inline operation and live constant slot before it compiles independently. Other cold lexical targets enter the interpreter and follow the usual promotion threshold.
+   - Tier 1 and dynamic leaf compilation share a per-isolate call budget.
+     OSR has a separate per-isolate budget and requires two probes for the
+     same bytecode, constant vector, loop header and stack depth. The call
+     budget starts with 10 ms and earns 1/40 of elapsed time. OSR
+     starts with 4 ms and earns 1/128 of elapsed time. Failed
+     attempts consume the applicable budget. Deferred sites keep their
+     hotness. That budget skips the next 63 clock probes after rejection.
      A positive `FEMACS_JIT_THRESHOLD` explicitly selects fixed-threshold
      behavior for diagnostics. Eager compilation and AOT are independent of
      automatic admission.

@@ -218,6 +218,35 @@
          (let* ((records (json-parse-string text))
                 (encoded (json-serialize records)))
            (list (length records) (secure-hash 'sha256 encoded))))))
+    ((or 'regex-anchored 'regex-sparse-lines)
+     (let* ((record "INFO message=ready id=01234567 status=200\n")
+            (line (if (eq workload 'regex-anchored)
+                      record
+                    (concat "DEBUG " (make-string 510 ?x) " λ\n" record)))
+            (text (mapconcat #'identity (make-list 12000 line) "")))
+       (lambda ()
+         (with-temp-buffer
+           (insert text)
+           (goto-char (point-min))
+           (let ((count 0)
+                 (id-sum 0))
+             (while (re-search-forward "^INFO .*id=\\([0-9]+\\) status=200$" nil t)
+               (setq count (1+ count)
+                     id-sum (+ id-sum (string-to-number (match-string 1)))))
+             (list count id-sum))))))
+    ('hot-bitwise
+     (require 'bytecomp)
+     (defalias 'p4-bvr--bitwise-step
+       (byte-compile (lambda (acc i)
+                       (logand #x3fffffff (logxor (+ acc 13579) (* i 17))))))
+     (let ((run (byte-compile
+                 (lambda (n)
+                   (let ((i 0) (acc 7))
+                     (while (< i n)
+                       (setq acc (p4-bvr--bitwise-step acc i) i (1+ i)))
+                     acc)))))
+       (dotimes (_ 20) (funcall run 15000))
+       (lambda () (funcall run 12000000))))
     ('mixed-allocation
      (lambda ()
        (let ((working-set (make-hash-table :size 4096))
@@ -268,9 +297,15 @@
 (defun p4-bvr--jit-report (script elisp cache-dir)
   (let ((env (list (concat "LISP_CACHE_DIR=" cache-dir) "LISP_NO_AUTO_WARM=1" "LC_ALL=C"))
         lines)
-    (dolist (spec '((many-closures 16859136 :cpu-ms 1.35) (fused-sum 12499997500000 :bench-ms 2.0)))
+    (dolist (spec '((many-closures 16859136 :cpu-ms 1.35)
+                    (lexical-funcall 5000002 :bench-ms 0.90)
+                    (lexical-defun 5000002 :bench-ms 0.90)
+                    (fused-sum 12499997500000 :bench-ms 2.0)))
       (pcase-let* ((`(,workload ,expected ,metric ,limit) spec)
-                   (expr (p4-bvr--workload-expression script `(p4-bvr--run-jit-workload ',workload)))
+                   (expr (pcase workload
+                           ('lexical-funcall (p4-bvr--mk-bc-b1 5000000))
+                           ('lexical-defun (p4-bvr--mk-bc-b2 5000000))
+                           (_ (p4-bvr--workload-expression script `(p4-bvr--run-jit-workload ',workload)))))
                    (args (list "--batch" "-Q" "--eval" expr))
                    (samples (make-hash-table :test #'eq))
                    (compile-us nil))
@@ -380,7 +415,8 @@
     (push (format "Workloads (%s, three trials per engine, median inner wall time)"
                   system-configuration)
           lines)
-    (dolist (workload '(utf16-small-strings utf16-bulk compile buffer-edits json mixed-allocation))
+    (dolist (workload '(utf16-small-strings utf16-bulk compile buffer-edits json
+                        regex-anchored regex-sparse-lines hot-bitwise mixed-allocation))
       (message "[%s] Benchmarking %s" (format-time-string "%FT%T%z") workload)
       (let ((expr (p4-bvr--workload-expression script `(p4-bvr--run-workload ',workload)))
             (samples (make-hash-table :test #'equal))

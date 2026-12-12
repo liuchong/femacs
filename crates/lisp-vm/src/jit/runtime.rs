@@ -31,6 +31,9 @@ pub const IC_KIND_LEX_LEAF: u8 = 1;
 pub const IC_KIND_LEX_FULL: u8 = 2;
 pub const IC_KIND_DYN_LEAF: u8 = 3;
 pub const IC_KIND_GENERIC: u8 = 4;
+pub const IC_KIND_FIXNUM_AND: u8 = 5;
+pub const IC_KIND_FIXNUM_OR: u8 = 6;
+pub const IC_KIND_FIXNUM_XOR: u8 = 7;
 
 pub const TINY_LEAF_NONE: u8 = 0;
 pub const TINY_LEAF_ADD_IMM: u8 = 1;
@@ -725,6 +728,51 @@ unsafe extern "C" fn helper_call_self(
     }
 }
 
+unsafe fn cold_tiny_lexical_ic(
+    callee: Lisp_Object,
+    target: Lisp_Object,
+    template: ptrdiff_t,
+) -> Option<JitCallSiteIc> {
+    use crate::jit::{
+        BC_LEAF_ADD_CONST_SLOT, BC_LEAF_ADD_IMM, BC_LEAF_IDENTITY, BC_LEAF_MUL_CONST_SLOT,
+        BC_LEAF_SUB_CONST_SLOT, classify_bc_leaf, current_jit_ptr,
+    };
+
+    if template != 0x101 {
+        return None;
+    }
+    // SAFETY: The caller resolved a live lexical closure on the active VM thread. The classifier
+    // validates bytecode shape and slot indices. GC and registered bytecode writes advance the
+    // guarded epoch before a cached constant slot can become stale.
+    unsafe {
+        let bytestr = AREF(target, CLOSURE_CODE as isize);
+        let vector = AREF(target, CLOSURE_CONSTANTS as isize);
+        if !STRINGP(bytestr) || STRING_MULTIBYTE(bytestr) || !VECTORP(vector) {
+            return None;
+        }
+        let vectorp = fam_base(core::ptr::addr_of_mut!((*XVECTOR(vector)).contents));
+        let (op, param) = classify_bc_leaf(template, bytestr, vector, SDATA(bytestr), vectorp);
+        let (leaf_shape, leaf_param) = match op {
+            BC_LEAF_IDENTITY => (TINY_LEAF_IDENTITY, 0),
+            BC_LEAF_ADD_IMM => (TINY_LEAF_ADD_IMM, param << 2),
+            BC_LEAF_ADD_CONST_SLOT => (TINY_LEAF_ADD_CONST_SLOT, vectorp.add(param as usize) as i64),
+            BC_LEAF_SUB_CONST_SLOT => (TINY_LEAF_SUB_CONST_SLOT, vectorp.add(param as usize) as i64),
+            BC_LEAF_MUL_CONST_SLOT => (TINY_LEAF_MUL_CONST_SLOT, vectorp.add(param as usize) as i64),
+            _ => return None,
+        };
+        let jit = &mut *current_jit_ptr();
+        jit.register_bytecode_string(bytestr);
+        Some(JitCallSiteIc {
+            expected_callee: callee as u64,
+            expected_epoch: jit.function_def_epoch,
+            kind: IC_KIND_LEX_LEAF,
+            leaf_shape,
+            leaf_param,
+            ..JitCallSiteIc::EMPTY
+        })
+    }
+}
+
 unsafe extern "C" fn helper_call_ic_miss(
     ctx: *mut JitCallCtx,
     ic_idx: u64,
@@ -745,17 +793,28 @@ unsafe extern "C" fn helper_call_ic_miss(
             {
                 let target = if BARE_SYMBOL_P(callee) {
                     (*XBARE_SYMBOL(callee)).u.s.function
-                } else if CLOSUREP(callee) {
+                } else if CLOSUREP(callee) || SUBRP(callee) {
                     callee
                 } else {
                     Qnil()
                 };
                 if SUBRP(target) {
-                    // Keep using Ffuncall for this target without probing for native code again.
+                    let subr = XSUBR(target);
+                    let mut kind = IC_KIND_GENERIC;
+                    if nargs == 2 && (*subr).max_args as isize == MANY {
+                        type ManyFn = unsafe extern "C-unwind" fn(isize, *mut Lisp_Object) -> Lisp_Object;
+                        let entry = (*subr).function.aMANY.map(|f| f as usize);
+                        kind = match entry {
+                            Some(p) if p == (Flogand as ManyFn) as usize => IC_KIND_FIXNUM_AND,
+                            Some(p) if p == (Flogior as ManyFn) as usize => IC_KIND_FIXNUM_OR,
+                            Some(p) if p == (Flogxor as ManyFn) as usize => IC_KIND_FIXNUM_XOR,
+                            _ => IC_KIND_GENERIC,
+                        };
+                    }
                     *(*ctx).call_ics.add(ic_idx as usize) = JitCallSiteIc {
                         expected_callee: callee as u64,
                         expected_epoch: crate::jit::current_function_def_epoch(),
-                        kind: IC_KIND_GENERIC,
+                        kind,
                         ..JitCallSiteIc::EMPTY
                     };
                 }
@@ -815,6 +874,8 @@ unsafe extern "C" fn helper_call_ic_miss(
                                         return v;
                                     }
                                 }
+                            } else if let Some(ic) = cold_tiny_lexical_ic(callee, target, args_template) {
+                                *(*ctx).call_ics.add(ic_idx as usize) = ic;
                             }
                         }
                     } else if nargs == 1

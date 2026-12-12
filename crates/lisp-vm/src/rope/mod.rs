@@ -1,6 +1,6 @@
 //! SumTree Rope buffer backing and SIMD bridge for `crates/lisp-vm` (`C14`).
 //!
-//! Large buffers (`>= ROPE_DIRECT_BYTES`) switch to lazy-flat Rope-authoritative mutations
+//! Large buffers can switch to lazy-flat Rope-authoritative mutations
 //! (`BUFFER_TEXT_ROPE_ACTIVE | BUFFER_TEXT_GAP_STALE`), preserving all gap-buffer metadata
 //! (`Z`, `Z_BYTE`, markers, intervals, overlays, undo, narrowing) in `O(log N)` without
 //! full-buffer `memmove`, and materializing the flat gap buffer on demand only when legacy
@@ -123,7 +123,7 @@ pub unsafe fn snapshot_buffer_rope(b: *mut buffer) -> (u64, Arc<RopeText>) {
             .map(|e| (e.revision, e.materialize_count, e.flat_sync_budget))
             .unwrap_or((0, 0, 0));
         let next_rev = prev_rev.wrapping_add(1);
-        (*text).bits |= BUFFER_TEXT_ROPE_ACTIVE;
+        (*text).bits |= BUFFER_TEXT_ROPE_ACTIVE | BUFFER_TEXT_ROPE_TRACKED;
         guard.insert(
             key,
             BufferRopeEntry {
@@ -147,9 +147,11 @@ pub unsafe fn snapshot_buffer_rope(b: *mut buffer) -> (u64, Arc<RopeText>) {
 pub unsafe fn buffer_revision(b: *mut buffer) -> u64 {
     // SAFETY: Caller supplies a valid live `*mut buffer` with non-null `text`.
     unsafe {
-        let key = (*b).text as usize;
-        let modiff = (*(*b).text).modiff as u64;
+        let text = (*b).text;
+        let key = text as usize;
+        let modiff = (*text).modiff as u64;
         let mut guard = registry().lock().expect("rope registry lock");
+        (*text).bits |= BUFFER_TEXT_ROPE_TRACKED;
         let entry = guard.entry(key).or_insert_with(|| BufferRopeEntry {
             rope: Arc::new(RopeText::new(false)),
             rope_valid: false,
@@ -195,7 +197,11 @@ pub unsafe fn bump_buffer_revision(b: *mut buffer) {
         if b.is_null() || (*b).text.is_null() {
             return;
         }
-        let key = (*b).text as usize;
+        let text = (*b).text;
+        if ((*text).bits & BUFFER_TEXT_ROPE_TRACKED) == 0 {
+            return;
+        }
+        let key = text as usize;
         let mut guard = registry().lock().expect("rope registry lock");
         if let Some(entry) = guard.get_mut(&key) {
             entry.revision = entry.revision.wrapping_add(1);
@@ -248,6 +254,17 @@ pub unsafe fn should_use_rope_direct(
         }
         if total_after >= ROPE_ALWAYS_DIRECT_BYTES {
             return true;
+        }
+        // A small append at the existing gap of an untracked unibyte buffer
+        // can keep amortizing gap growth without building a Rope for every
+        // successive byte string. Tracked buffers continue to update the Rope.
+        if (1..=32).contains(&extra_bytes)
+            && (bits & BUFFER_TEXT_ROPE_TRACKED) == 0
+            && edit_byte_1based == (*text).z_byte
+            && edit_byte_1based == (*text).gpt_byte
+            && !buffer_text_is_multibyte(b)
+        {
+            return false;
         }
         let key = text as usize;
         let mut guard = registry().lock().expect("rope registry lock");

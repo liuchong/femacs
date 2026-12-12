@@ -83,7 +83,7 @@ impl ClosureFastMeta {
     };
 }
 
-/// Classify ultra-compact 1-arg pure lexical closures for zero-frame `JIT=0` bytecode dispatch.
+/// Classify compact, pure lexical closures shared by bytecode dispatch and native call-site caches.
 /// Constants are indexed by slot so in-place `(aset (aref f 2) ...)` updates apply live.
 #[inline]
 pub(crate) unsafe fn classify_bc_leaf(
@@ -169,12 +169,59 @@ fn env_threshold_override() -> Option<u64> {
         .filter(|&v| v > 0)
 }
 
-// Allow a short initial burst and meter later automatic compilation against
-// elapsed time. A single large compile can consume future credit.
 #[cfg(feature = "cranelift_jit")]
-const AUTO_COMPILE_RATIO: u32 = 32;
+#[derive(Clone, Copy)]
+enum AutomaticCompileKind {
+    Call,
+    Loop,
+}
+
 #[cfg(feature = "cranelift_jit")]
-const AUTO_COMPILE_BURST: Duration = Duration::from_millis(16 * AUTO_COMPILE_RATIO as u64);
+struct AutomaticCompileBudget {
+    debt_until: Option<Instant>,
+    retry: u8,
+    burst: Duration,
+    ratio: u32,
+}
+
+#[cfg(feature = "cranelift_jit")]
+impl AutomaticCompileBudget {
+    fn new(burst_ms: u64, ratio: u32) -> Self {
+        Self {
+            debt_until: None,
+            retry: 0,
+            burst: Duration::from_millis(burst_ms * u64::from(ratio)),
+            ratio,
+        }
+    }
+
+    fn start(&mut self) -> Option<Instant> {
+        if self.retry > 0 {
+            self.retry -= 1;
+            return None;
+        }
+        let now = Instant::now();
+        if self
+            .debt_until
+            .is_some_and(|until| until.saturating_duration_since(now) >= self.burst)
+        {
+            // Sample the clock infrequently while this kind of compilation is deferred.
+            self.retry = 63;
+            return None;
+        }
+        Some(now)
+    }
+
+    fn charge(&mut self, started: Instant, elapsed: Duration) {
+        let debt_start = self.debt_until.unwrap_or(started).max(started);
+        self.debt_until = debt_start.checked_add(elapsed.saturating_mul(self.ratio));
+    }
+
+    fn clear(&mut self) {
+        self.debt_until = None;
+        self.retry = 0;
+    }
+}
 
 #[cfg(feature = "cranelift_jit")]
 #[inline(always)]
@@ -501,6 +548,7 @@ struct OsrCompiledEntry {
 enum OsrSlotState {
     Empty,
     Tombstone,
+    Observed,
     Compiled(OsrCompiledEntry),
     Rejected,
 }
@@ -1065,9 +1113,9 @@ pub(crate) struct IsolateJitState {
     pub(crate) enabled: bool,
     threshold_override: Option<u64>,
     #[cfg(feature = "cranelift_jit")]
-    automatic_compile_debt_until: Option<Instant>,
+    call_compile_budget: AutomaticCompileBudget,
     #[cfg(feature = "cranelift_jit")]
-    automatic_compile_retry: u8,
+    loop_compile_budget: AutomaticCompileBudget,
     pub(crate) hits: u64,
     pub(crate) compiles: u64,
     pub(crate) bailouts: u64,
@@ -1113,9 +1161,9 @@ impl IsolateJitState {
             enabled: env_jit_enabled(),
             threshold_override: env_threshold_override(),
             #[cfg(feature = "cranelift_jit")]
-            automatic_compile_debt_until: None,
+            call_compile_budget: AutomaticCompileBudget::new(10, 40),
             #[cfg(feature = "cranelift_jit")]
-            automatic_compile_retry: 0,
+            loop_compile_budget: AutomaticCompileBudget::new(4, 128),
             hits: 0,
             compiles: 0,
             bailouts: 0,
@@ -1149,30 +1197,26 @@ impl IsolateJitState {
     }
 
     #[cfg(feature = "cranelift_jit")]
-    fn start_automatic_compile(&mut self, now: impl FnOnce() -> Instant) -> Option<Instant> {
-        if self.automatic_compile_retry > 0 {
-            self.automatic_compile_retry -= 1;
-            return None;
+    fn automatic_compile_budget(&mut self, kind: AutomaticCompileKind) -> &mut AutomaticCompileBudget {
+        match kind {
+            AutomaticCompileKind::Call => &mut self.call_compile_budget,
+            AutomaticCompileKind::Loop => &mut self.loop_compile_budget,
         }
-        let now = now();
-        if self
-            .automatic_compile_debt_until
-            .is_some_and(|until| until.saturating_duration_since(now) >= AUTO_COMPILE_BURST)
-        {
-            // Avoid reading the clock on every hot bytecode call while compilation is deferred.
-            self.automatic_compile_retry = 63;
-            return None;
-        }
-        Some(now)
     }
 
     #[cfg(feature = "cranelift_jit")]
-    fn record_automatic_compile(&mut self, started: Instant, elapsed: Duration) {
+    fn start_automatic_compile(&mut self, kind: AutomaticCompileKind) -> Option<Instant> {
+        if self.threshold_override.is_some() {
+            return Some(Instant::now());
+        }
+        self.automatic_compile_budget(kind).start()
+    }
+
+    #[cfg(feature = "cranelift_jit")]
+    fn record_automatic_compile(&mut self, kind: AutomaticCompileKind, started: Instant, elapsed: Duration) {
         self.compile_ns = self.compile_ns.saturating_add(elapsed.as_nanos() as u64);
         if self.threshold_override.is_none() {
-            let debt_start = self.automatic_compile_debt_until.unwrap_or(started).max(started);
-            self.automatic_compile_debt_until =
-                debt_start.checked_add(elapsed.saturating_mul(AUTO_COMPILE_RATIO));
+            self.automatic_compile_budget(kind).charge(started, elapsed);
         }
     }
 
@@ -1187,8 +1231,8 @@ impl IsolateJitState {
             self.dispatch.clear_all(self.active_jit_frames, &mut self.retired_call_ics);
             self.osr_table.clear_all(self.active_jit_frames, &mut self.retired_call_ics);
             self.dyn_leaf_table.clear_all();
-            self.automatic_compile_debt_until = None;
-            self.automatic_compile_retry = 0;
+            self.call_compile_budget.clear();
+            self.loop_compile_budget.clear();
             if self.active_jit_frames == 0 {
                 self.retired_call_ics.clear();
             }
@@ -1272,35 +1316,22 @@ pub(crate) unsafe fn teardown_current_isolate_jit() {
 #[inline(never)]
 unsafe fn invalidate_mutated_bytestr(jit: &mut IsolateJitState, str_obj: Lisp_Object) {
     let target = str_obj as usize;
-    let mut matched = false;
     for cm in jit.closure_meta.iter_mut() {
         if cm.fun != 0 && cm.bytestr == target {
             *cm = ClosureFastMeta::EMPTY;
-            matched = true;
         }
     }
     #[cfg(feature = "cranelift_jit")]
     {
-        if jit
-            .dispatch
-            .evict_bytestr(str_obj, jit.active_jit_frames, &mut jit.retired_call_ics)
-        {
-            matched = true;
-        }
-        if jit
-            .osr_table
-            .evict_bytestr(str_obj, jit.active_jit_frames, &mut jit.retired_call_ics)
-        {
-            matched = true;
-        }
-        if jit.dyn_leaf_table.evict_bytestr(str_obj) {
-            matched = true;
-        }
+        jit.dispatch
+            .evict_bytestr(str_obj, jit.active_jit_frames, &mut jit.retired_call_ics);
+        jit.osr_table
+            .evict_bytestr(str_obj, jit.active_jit_frames, &mut jit.retired_call_ics);
+        jit.dyn_leaf_table.evict_bytestr(str_obj);
     }
-    if matched {
-        jit.function_def_epoch = jit.function_def_epoch.wrapping_add(1);
-        jit.bytestr_mutation_epoch = jit.bytestr_mutation_epoch.wrapping_add(1);
-    }
+    // A registered bytecode string may be used only by an inline cache.
+    jit.function_def_epoch = jit.function_def_epoch.wrapping_add(1);
+    jit.bytestr_mutation_epoch = jit.bytestr_mutation_epoch.wrapping_add(1);
 }
 
 /// Invalidate bytecode caches when a registered code string is mutated.
@@ -1621,7 +1652,7 @@ pub(crate) unsafe fn lookup_or_compile_dyn_leaf_for_ic(
                 return cached.ok();
             }
         }
-        let t0 = (&mut *current_jit_ptr()).start_automatic_compile(Instant::now)?;
+        let t0 = (&mut *current_jit_ptr()).start_automatic_compile(AutomaticCompileKind::Call)?;
         let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
         let code_len = SCHARS(bytestr) as usize;
         let code_slice = core::slice::from_raw_parts(SDATA(bytestr) as *const u8, code_len);
@@ -1639,7 +1670,7 @@ pub(crate) unsafe fn lookup_or_compile_dyn_leaf_for_ic(
         );
         let elapsed = t0.elapsed();
         let jit = &mut *current_jit_ptr();
-        jit.record_automatic_compile(t0, elapsed);
+        jit.record_automatic_compile(AutomaticCompileKind::Call, t0, elapsed);
         jit.register_bytecode_string(bytestr);
         match res {
             Ok(Some((leaf_code, leaf_shape, leaf_param, dyn_sym_cidx))) => {
@@ -1735,13 +1766,25 @@ pub unsafe fn try_execute_osr(
                                 .map_or(core::ptr::null_mut(), |b| b.as_mut_ptr());
                         }
                         OsrSlotState::Rejected => return None,
-                        OsrSlotState::Empty | OsrSlotState::Tombstone => {}
+                        OsrSlotState::Observed | OsrSlotState::Empty | OsrSlotState::Tombstone => {}
                     }
+                } else if jit.threshold_override.is_none() {
+                    // Require a second backedge probe for this loop. The first probe
+                    // can belong to a different loop sharing the frame's quit counter.
+                    jit.register_bytecode_string(bytestr);
+                    jit.osr_table.insert_state(
+                        bytestr,
+                        vector,
+                        loop_header_pc,
+                        entry_depth,
+                        OsrSlotState::Observed,
+                    );
+                    return None;
                 }
             }
 
             if hit_entry.is_null() {
-                let t0 = (&mut *current_jit_ptr()).start_automatic_compile(Instant::now)?;
+                let t0 = (&mut *current_jit_ptr()).start_automatic_compile(AutomaticCompileKind::Loop)?;
                 let code_len = SCHARS(bytestr) as usize;
                 let code_slice = core::slice::from_raw_parts(bytestr_data, code_len);
                 let const_len = ASIZE(vector) as usize;
@@ -1756,7 +1799,7 @@ pub unsafe fn try_execute_osr(
                 );
                 let elapsed = t0.elapsed();
                 let jit = &mut *current_jit_ptr();
-                jit.record_automatic_compile(t0, elapsed);
+                jit.record_automatic_compile(AutomaticCompileKind::Loop, t0, elapsed);
                 jit.register_bytecode_string(bytestr);
                 let artifact = match res {
                     Ok(art) => art,
@@ -1843,7 +1886,7 @@ unsafe fn compile_and_insert(
     sym_hint: Option<Lisp_Object>,
 ) -> Option<IcCompileMeta> {
     // SAFETY: Update the owning isolate's budget without holding the state across compilation.
-    let t0 = unsafe { (&mut *current_jit_ptr()).start_automatic_compile(Instant::now) }?;
+    let t0 = unsafe { (&mut *current_jit_ptr()).start_automatic_compile(AutomaticCompileKind::Call) }?;
     // SAFETY: `vector` is a live `Lisp_Vector` on the active Lisp thread; no `IsolateJitState`
     // borrow is active while compiling.
     let (const_len, vectorp, constants_raw): (usize, *const u64, Vec<u64>) = unsafe {
@@ -1867,7 +1910,7 @@ unsafe fn compile_and_insert(
 
     // SAFETY: Owning Lisp thread holds exclusive access to the active isolate's JIT state; no other borrow is live here.
     let jit = unsafe { &mut *current_jit_ptr() };
-    jit.record_automatic_compile(t0, elapsed);
+    jit.record_automatic_compile(AutomaticCompileKind::Call, t0, elapsed);
     jit.register_bytecode_string(bytestr);
 
     let artifact = match res {
@@ -2452,6 +2495,25 @@ mod tests {
                 teardown_current_isolate_jit();
             }
         }
+    }
+
+    #[cfg(feature = "cranelift_jit")]
+    #[test]
+    fn automatic_call_debt_leaves_loop_credit_available() {
+        let mut state = IsolateJitState::new();
+        state.threshold_override = None;
+        let start = Instant::now();
+        let charge = Duration::from_secs(1);
+
+        state.record_automatic_compile(AutomaticCompileKind::Call, start, charge);
+        assert!(state.start_automatic_compile(AutomaticCompileKind::Call).is_none());
+        assert!(state.start_automatic_compile(AutomaticCompileKind::Loop).is_some());
+
+        state.record_automatic_compile(AutomaticCompileKind::Loop, start, charge);
+        assert!(state.start_automatic_compile(AutomaticCompileKind::Loop).is_none());
+        state.teardown();
+        assert!(state.start_automatic_compile(AutomaticCompileKind::Call).is_some());
+        assert!(state.start_automatic_compile(AutomaticCompileKind::Loop).is_some());
     }
 
     #[cfg(feature = "cranelift_jit")]

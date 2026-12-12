@@ -39,7 +39,8 @@ use super::runtime::{
     H_CALL_N, H_CALL_SELF, H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N, H_CONS, H_EQ_SLOW,
     H_EQUAL, H_FSET_FN, H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N, H_MEMQ, H_NTH, H_SAFEPOINT,
     H_SET_FN, H_SUBSTRING, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND, H_VARBIND, H_VARREF,
-    H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_KIND_GENERIC, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
+    H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_KIND_FIXNUM_AND, IC_KIND_FIXNUM_OR,
+    IC_KIND_FIXNUM_XOR, IC_KIND_GENERIC, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
     IC_OFF_EXPECTED_CALLEE, IC_OFF_EXPECTED_EPOCH, IC_OFF_KIND, IC_OFF_LEAF_ENTRY,
     IC_OFF_LEAF_PARAM, IC_OFF_LEAF_SHAPE, IC_OFF_TARGET_CLOSURE, IC_OFF_TARGET_VECTORP, IC_SIZE,
     OSR_EXIT_CONTINUE, OSR_EXIT_RETURN, SYM_OFF_BITS, SYM_OFF_VAL, SYM_REDIRECT_AND_TRAP_MASK_I64,
@@ -1798,6 +1799,45 @@ fn compile_body(
                     let generic = builder.ins().icmp_imm(IntCC::Equal, kind, IC_KIND_GENERIC as i64);
                     builder.ins().brif(generic, leaf_deopt_blk, &[], native_kind_blk, &[]);
                     builder.switch_to_block(native_kind_blk);
+                    if call_nargs == 2 {
+                        let check_fixnums_blk = builder.create_block();
+                        let closure_kind_blk = builder.create_block();
+                        let bitwise_blk = builder.create_block();
+                        let is_bitwise = builder.ins().icmp_imm(
+                            IntCC::UnsignedGreaterThanOrEqual,
+                            kind,
+                            IC_KIND_FIXNUM_AND as i64,
+                        );
+                        let within_bitwise_range = builder.ins().icmp_imm(
+                            IntCC::UnsignedLessThanOrEqual,
+                            kind,
+                            IC_KIND_FIXNUM_XOR as i64,
+                        );
+                        let is_bitwise = builder.ins().band(is_bitwise, within_bitwise_range);
+                        builder.ins().brif(is_bitwise, check_fixnums_blk, &[], closure_kind_blk, &[]);
+
+                        builder.switch_to_block(check_fixnums_blk);
+                        let [lhs, rhs, ..] = arg_vals;
+                        let lhs_tag = builder.ins().bxor_imm(lhs, FIXNUM_TAG);
+                        let rhs_tag = builder.ins().bxor_imm(rhs, FIXNUM_TAG);
+                        let either_wrong = builder.ins().bor(lhs_tag, rhs_tag);
+                        let wrong_tag = builder.ins().band_imm(either_wrong, FIXNUM_MASK);
+                        let both_fixnums = builder.ins().icmp_imm(IntCC::Equal, wrong_tag, 0);
+                        builder.ins().brif(both_fixnums, bitwise_blk, &[], leaf_deopt_blk, &[]);
+
+                        builder.switch_to_block(bitwise_blk);
+                        // The payload starts above FIXNUM_MASK. AND and OR preserve the tag.
+                        let and = builder.ins().band(lhs, rhs);
+                        let or = builder.ins().bor(lhs, rhs);
+                        let xor = builder.ins().bxor(lhs, rhs);
+                        let xor = builder.ins().bor_imm(xor, FIXNUM_TAG);
+                        let is_and = builder.ins().icmp_imm(IntCC::Equal, kind, IC_KIND_FIXNUM_AND as i64);
+                        let is_or = builder.ins().icmp_imm(IntCC::Equal, kind, IC_KIND_FIXNUM_OR as i64);
+                        let or_xor = builder.ins().select(is_or, or, xor);
+                        let result = builder.ins().select(is_and, and, or_xor);
+                        builder.ins().jump(merge_blk, &[result.into()]);
+                        builder.switch_to_block(closure_kind_blk);
+                    }
                     let is_dyn =
                         builder
                             .ins()

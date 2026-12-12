@@ -422,6 +422,8 @@ pub const BUFFER_TEXT_INHIBIT_SHRINKING: u8 = 1 << 0;
 pub const BUFFER_TEXT_REDISPLAY: u8 = 1 << 1;
 pub const BUFFER_TEXT_ROPE_ACTIVE: u8 = 1 << 2;
 pub const BUFFER_TEXT_GAP_STALE: u8 = 1 << 3;
+/// A Rope registry entry has been created for this live, potentially shared buffer text.
+pub const BUFFER_TEXT_ROPE_TRACKED: u8 = 1 << 4;
 
 #[inline(always)]
 pub unsafe fn ensure_buf_gap_ready (b: *mut buffer)

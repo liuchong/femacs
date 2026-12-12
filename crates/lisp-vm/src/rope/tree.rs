@@ -908,8 +908,13 @@ fn insert_node(
     match &mut node.kind {
         NodeKind::Leaf(bytes) => {
             if bytes.len() + data.len() <= MAX_LEAF_BYTES {
-                bytes.splice(offset..offset, data.iter().copied());
-                node.summary = simd_summarize_chunk(bytes, multibyte);
+                if !multibyte && offset == bytes.len() {
+                    node.summary = node.summary.add(simd_summarize_chunk(data, false));
+                    bytes.extend_from_slice(data);
+                } else {
+                    bytes.splice(offset..offset, data.iter().copied());
+                    node.summary = simd_summarize_chunk(bytes, multibyte);
+                }
                 return Vec::new();
             }
             let mut combined = Vec::with_capacity(bytes.len() + data.len());

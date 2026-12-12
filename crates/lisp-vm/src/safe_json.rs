@@ -108,6 +108,7 @@ static JSON_PLAIN_CHAR: [u8; 256] = [
 
 struct JsonOut {
     buf: Vec<u8>,
+    string_bytes: Vec<u8>,
     chars_delta: ptrdiff_t,
     maxdepth: c_int,
     conf: JsonConfiguration,
@@ -121,7 +122,8 @@ fn string_not_unicode(obj: Lisp_Object) -> ! {
 impl JsonOut {
     fn out_string(&mut self, str_obj: Lisp_Object, skip: usize) {
         const HEXCHAR: [u8; 16] = *b"0123456789ABCDEF";
-        let bytes = lisp_string_bytes_vec(str_obj);
+        copy_lisp_string_bytes_to_vec(str_obj, &mut self.string_bytes);
+        let bytes = &self.string_bytes;
         let multibyte = STRING_MULTIBYTE(str_obj);
         self.buf.reserve(bytes.len() + 2);
         self.buf.push(b'"');
@@ -337,6 +339,7 @@ fn serialize_to_out(object: Lisp_Object, kw_args: &[Lisp_Object]) -> JsonOut {
 
     let mut jo = JsonOut {
         buf: Vec::with_capacity(64),
+        string_bytes: Vec::new(),
         chars_delta: 0,
         maxdepth: 50,
         conf,
@@ -660,6 +663,25 @@ impl SafeJsonParser {
         if leading_colon {
             self.byte_workspace.push(b':');
         }
+        if let JsonInputSource::Slice { bytes, .. } = &self.source {
+            let tail = &bytes[self.cursor..];
+            let plain = tail
+                .iter()
+                .position(|&b| JSON_PLAIN_CHAR[b as usize] == 0)
+                .unwrap_or(tail.len());
+            self.cursor += plain;
+            if !leading_colon && tail.get(plain) == Some(&b'"') {
+                self.cursor += 1;
+                let ascii = &tail[..plain];
+                let nchars = plain as ptrdiff_t;
+                return if intern {
+                    intern_multibyte_bytes(ascii, nchars)
+                } else {
+                    make_multibyte_string_bytes(ascii, nchars)
+                };
+            }
+            self.byte_workspace.extend_from_slice(&tail[..plain]);
+        }
         let mut chars_delta: ptrdiff_t = 0;
 
         loop {
@@ -953,12 +975,12 @@ impl SafeJsonParser {
 
         match self.conf.array_type {
             JsonArrayType::Array => {
-                let count = self.object_workspace.len() - first;
-                let vec_obj = make_vector(count as ptrdiff_t, Qnil());
-                for i in 0..count {
-                    rarely_quit(i as u64);
-                    ASET(vec_obj, i as ptrdiff_t, self.object_workspace[first + i]);
+                if self.object_workspace.len() == first {
+                    return make_vector(0, Qnil());
                 }
+                maybe_quit();
+                // The parser workspace roots every element until the new vector is initialized.
+                let vec_obj = Fvector_slice(&mut self.object_workspace.as_mut_slice()[first..]);
                 self.object_workspace.truncate(first);
                 vec_obj
             }

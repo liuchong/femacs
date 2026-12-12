@@ -33,6 +33,10 @@ fn spawn_child_case(case: &str, cache_dir: &Path) {
     cmd.env(TEST_ENV_KEY, case)
         .env("LISP_CACHE_DIR", cache_dir);
     scrub_cmd_env(&mut cmd);
+    if case == "engine_phase3_jit_ic_leaf_osr_and_gc_aba" {
+        // Exercise the OSR deoptimization path independently of prior compilation debt.
+        cmd.env("FEMACS_JIT_THRESHOLD", "16");
+    }
     let out = cmd.output().expect("spawn child test case");
     if !out.status.success() {
         panic!(
@@ -100,6 +104,28 @@ fn case_engine_new_roundtrips_and_call() {
     second.eval("(setq it-iso-var 222)").expect("set var on second isolate");
     assert_eq!(engine.eval("it-iso-var").expect("read first"), Value::Int(111));
     assert_eq!(second.eval("it-iso-var").expect("read second"), Value::Int(222));
+
+    let swap_ok = eval_int(
+        &mut engine,
+        r#"(with-temp-buffer
+             (let ((other (generate-new-buffer " *rope-swap-control*")))
+               (unwind-protect
+                   (progn
+                     (set-buffer-multibyte nil)
+                     (insert "alpha")
+                     (let ((before (plist-get (femacs-rope-stats) :revision)))
+                       (with-current-buffer other
+                         (set-buffer-multibyte nil)
+                         (insert "beta"))
+                       (buffer-swap-text other)
+                       (goto-char (point-max))
+                       (insert "?")
+                       (let ((after (plist-get (femacs-rope-stats) :revision)))
+                         ;; Swap invalidation, the edit, and the fresh snapshot each advance it.
+                         (if (and (= (- after before) 3) (equal (buffer-string) "beta?")) 1 0))))
+                 (kill-buffer other))))"#,
+    );
+    assert_eq!(swap_ok, 1, "Rope revision or buffer contents changed after swap");
 }
 
 fn case_engine_register_fn_and_bytes_roundtrip() {
@@ -1508,6 +1534,48 @@ fn case_engine_phase3_jit_ic_leaf_osr_and_gc_aba() {
                         (unless (= (funcall ovf-drv f2 most-positive-fixnum)
                                    (* most-positive-fixnum 2))
                           (error \"phase3 mul overflow deopt failed\")))
+                      ;; A tiny lexical call site may be cached before its callee compiles.
+                      (when enable-jit
+                        (let* ((drv (byte-compile (lambda (fn x) (funcall fn x))))
+                               (leaf (byte-compile (lambda (x) (+ x 3))))
+                               (code (aref leaf 1)))
+                          (femacs-jit-compile drv)
+                          (garbage-collect)
+                          (let ((misses (plist-get (femacs-jit-status) :ic-misses)))
+                            (dotimes (_ 8)
+                              (unless (= (funcall drv leaf 10) 13)
+                                (error \"phase3 cold tiny leaf result changed\")))
+                            (unless (= (plist-get (femacs-jit-status) :ic-misses) (1+ misses))
+                              (error \"phase3 cold tiny leaf kept probing the JIT cache\")))
+                          (aset (aref leaf 2) 0 40)
+                          (unless (= (funcall drv leaf 10) 50)
+                            (error \"phase3 cold tiny leaf cached a constant value\"))
+                          (aset code 2 #o132)
+                          (unless (= (funcall drv leaf 10) -30)
+                            (error \"phase3 cold tiny leaf ignored bytecode mutation\"))))
+                      ;; Two-argument bitwise subrs use guarded fixnums and the generic fallback.
+                      (let ((bit-drv (byte-compile (lambda (fn x y) (funcall fn x y))))
+                            (wide (ash 1 80)))
+                        (when enable-jit
+                          (unless (femacs-jit-compile bit-drv)
+                            (error \"phase3 bitwise driver did not compile\")))
+                        (dolist (entry '((logand 6) (logior -1) (logxor -7)))
+                          (let ((fn (car entry)) (expected (cadr entry)))
+                            (funcall bit-drv fn -2 7)
+                            (unless (= (funcall bit-drv fn -2 7) expected)
+                              (error \"phase3 tagged fixnum result wrong: %s\" fn))
+                            (unless (= (funcall bit-drv fn wide -1) (funcall fn wide -1))
+                              (error \"phase3 bitwise bignum fallback failed: %s\" fn))
+                            (unless (condition-case nil (progn (funcall bit-drv fn 1.5 7) nil)
+                                      (wrong-type-argument t))
+                              (error \"phase3 invalid bitwise argument accepted: %s\" fn))))
+                        (fset 'p3-it-bitwise (symbol-function 'logand))
+                        (funcall bit-drv 'p3-it-bitwise 6 3)
+                        (unless (= (funcall bit-drv 'p3-it-bitwise 6 3) 2)
+                          (error \"phase3 bitwise alias failed\"))
+                        (fset 'p3-it-bitwise (lambda (_x _y) 99))
+                        (unless (= (funcall bit-drv 'p3-it-bitwise 6 3) 99)
+                          (error \"phase3 bitwise alias reused invalidated cache\")))
                       ;; Mutable constants vector & in-place mutable bytecode string (JIT=t & JIT=nil)
                       (let ((mut-c (byte-compile (lambda (x) (+ x 3))))
                             (mut-drv (byte-compile (lambda (fn x)
@@ -1654,8 +1722,9 @@ fn case_engine_phase3_jit_ic_leaf_osr_and_gc_aba() {
              (femacs-jit-set-enabled t)
              (let ((threshold (plist-get (femacs-jit-status) :threshold)))
                (when (<= 2 threshold 64)
+                 ;; A non-tiny target must still promote through the ordinary Tier 1 counter.
                  (let ((caller (byte-compile (lambda (f x) (funcall f x))))
-                       (target (byte-compile (lambda (x) (+ x 13)))))
+                       (target (byte-compile (lambda (x) (+ (* x 2) 12)))))
                    (garbage-collect)
                    (femacs-jit-compile caller)
                    (let ((compiled (plist-get (femacs-jit-status) :compiles)))
@@ -1663,7 +1732,7 @@ fn case_engine_phase3_jit_ic_leaf_osr_and_gc_aba() {
                                   (= (plist-get (femacs-jit-status) :compiles) compiled))
                        (error \"phase3 native caller compiled a cold IC target\"))
                      (dotimes (_ threshold)
-                       (unless (= (funcall caller target 2) 15)
+                       (unless (= (funcall caller target 2) 16)
                          (error \"phase3 native caller changed its IC target result\")))
                      (unless (> (plist-get (femacs-jit-status) :compiles) compiled)
                        (error \"phase3 native caller did not promote a hot IC target\"))))))
