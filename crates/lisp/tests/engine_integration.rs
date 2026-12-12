@@ -1479,6 +1479,38 @@ fn case_engine_phase2_gc_slot_escape_and_minor_reclaim() {
     assert_eq!(ok, 1);
 }
 
+fn case_engine_minor_gc_bitmap_survivors() {
+    let mut eng = Engine::new().expect("init engine");
+    let sum = eval_int(
+        &mut eng,
+        r#"(progn
+             (garbage-collect)
+             (femacs-gc-reset-stats)
+             (let ((gc-cons-threshold most-positive-fixnum)
+                   (keep (make-vector 8192 nil))
+                   (sum 0))
+               (dotimes (i (length keep))
+                 (aset keep i (cons i nil)))
+               (dotimes (round 5)
+                 (dotimes (i 70000) (cons i round))
+                 (dotimes (i (length keep))
+                   (setcdr (aref keep i) (cons (+ i round) round))))
+               (dotimes (i (length keep))
+                 (let ((item (aref keep i)))
+                   (unless (and (= (car item) i) (= (cadr item) (+ i 4)) (= (cddr item) 4))
+                     (error "A nursery edge changed at %d" i))
+                   (setq sum (+ sum (cadr item)))))
+               (let ((stats (femacs-gc-stats)))
+                 (unless (and (>= (plist-get stats :minor-count) 5)
+                              (>= (plist-get stats :minor-reclaimed) 250000)
+                              (> (plist-get stats :minor-promoted) 0)
+                              (zerop (plist-get stats :major-completed)))
+                   (error "Expected nursery reclamation and promotion: %S" stats)))
+               sum))"#,
+    );
+    assert_eq!(sum, 33_583_104);
+}
+
 fn case_engine_phase3_jit_ic_leaf_osr_and_gc_aba() {
     let mut eng = Engine::new().expect("init engine");
     let ok = eval_int(
@@ -2129,6 +2161,7 @@ fn main() {
             "engine_phase2_gc_slot_escape_and_minor_reclaim" => {
                 case_engine_phase2_gc_slot_escape_and_minor_reclaim()
             }
+            "engine_minor_gc_bitmap_survivors" => case_engine_minor_gc_bitmap_survivors(),
             "engine_phase3_jit_ic_leaf_osr_and_gc_aba" => {
                 case_engine_phase3_jit_ic_leaf_osr_and_gc_aba()
             }
@@ -2168,6 +2201,7 @@ fn main() {
         "engine_nogil_4core_scaling",
         "engine_nogil_200_lifecycle_zero_leak",
         "engine_phase2_gc_slot_escape_and_minor_reclaim",
+        "engine_minor_gc_bitmap_survivors",
         "engine_phase3_jit_ic_leaf_osr_and_gc_aba",
         "engine_jit_fixnums_and_generic_calls",
         "engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit",

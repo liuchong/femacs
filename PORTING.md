@@ -18,6 +18,10 @@
 
 ## 0. 总则
 
+### P-490：Minor GC 的 nursery 位图遍历（2026-12-12）
+
+真实编译负载的采样将 Minor GC 列为主要运行时成本。保留根、写屏障、升代计数和空闲链的访问顺序，按位图字播种老 cons、汇总幸存者，并只为未标记的 cons 改写空闲链。活动 nursery 的地址范围已与 dump 映射隔离，追踪时先用该范围筛选 cons。独立检查老 cons 的年轻引用、跨位图字及末字的回收，并用真实编译输出和暂停分布验证收益。
+
 ### P-489：解散 `crates/femacs-pure` 与引入原生 Lisp 测试框架工具政策（2026-11-27）
 
 1. **解散无明确边界的 `crates/femacs-pure`**：经全仓消费者核实，`crates/femacs-tools` 对 `femacs_pure` 零代码引用，`src/include/macuvs.rs` 属于 `src/` 头文件镜像，其余 `14` 个 `#![forbid(unsafe_code)]` 模块（`c_ctype`、`bitops`、`filemode`、`filevercmp`、`md5`、`memmem`、`mini_gmp`、`sha1`、`sha256`、`sha3`、`sha512`、`signal_names`、`strcase`、`timespec`）`100%` 仅服务于 `crates/femacs-sys` 内的 `lib/*.rs` 与 `lib/include/*.rs`。现彻底解散 `crates/femacs-pure`，将上述 `14` 个 `#![forbid(unsafe_code)]` 安全模块直接归位至 `crates/femacs-sys/src/`（借助 `extern crate self as femacs_sys;` 使 `lib/include/*.rs` 在 `femacs-sys` 与 `femacs-vm` 中统一解析为 `::femacs_sys::*`），将 `src/include/macuvs.rs` 挂载归位至 `crates/femacs-vm/src/lib.rs`（保留编译期与单测长度断言），并移除 `Cargo.toml`、`femacs-tools`、`femacs-build` 与门禁脚本中的 `femacs-pure` 依赖与旧名。全部 `14` 份模块与 `macuvs.rs` 继续保持 `#![forbid(unsafe_code)]` 与全量单元测试；release 构建随 `femacs-sys` 统一使用默认 `overflow-checks = false`（`cargo test` 与 `FEMACS_OVERFLOW_CHECKS=on` 仍开启溢出检查，算法内显式使用 `wrapping_*`/`saturating_*`/`checked_*`）。

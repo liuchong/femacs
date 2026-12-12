@@ -1252,13 +1252,7 @@ pub unsafe fn intercept_mark_object(obj: Lisp_Object) -> bool {
             return false;
         }
         if gc.nursery.minor_filter_active {
-            if CONSP(obj) && !pdumper_object_p(obj as *mut c_void) {
-                let raw = (obj as usize) - (Lisp_Type::Lisp_Cons as usize);
-                let base = gc.nursery_base;
-                if base != 0 && raw.wrapping_sub(base) < NURSERY_SPAN_BYTES {
-                    mark_nursery_cell_and_enqueue(&mut gc.nursery, raw as *mut Lisp_Cons);
-                }
-            }
+            trace_value_into_nursery(&mut gc.nursery, obj);
             return true;
         }
         if gc.major.major_seed_active {
@@ -1281,13 +1275,10 @@ unsafe fn mark_nursery_cell_and_enqueue(n: &mut NurseryState, cell: *mut Lisp_Co
     }
     // SAFETY: Valid cell inside `n.blocks[blk_idx]`.
     unsafe {
-        if deadp((*cell).u.s.car) {
-            return;
-        }
         let word = in_blk / BITS_PER_BITS_WORD;
         let bit = (1 as bits_word) << (in_blk % BITS_PER_BITS_WORD);
         let blk = n.blocks[blk_idx];
-        if ((*blk).gcmarkbits[word] & bit) == 0 {
+        if ((*blk).gcmarkbits[word] & bit) == 0 && !deadp((*cell).u.s.car) {
             (*blk).gcmarkbits[word] |= bit;
             n.minor_queue.push(cell);
         }
@@ -1295,16 +1286,18 @@ unsafe fn mark_nursery_cell_and_enqueue(n: &mut NurseryState, cell: *mut Lisp_Co
 }
 
 #[inline]
-unsafe fn trace_value_into_nursery(n: &mut NurseryState, val: Lisp_Object) {
-    if CONSP(val) && !pdumper_object_p(val as *mut c_void) {
+unsafe fn trace_value_into_nursery(n: &mut NurseryState, val: Lisp_Object) -> bool {
+    if CONSP(val) && n.base != 0 {
         let raw = (val as usize) - (Lisp_Type::Lisp_Cons as usize);
-        if n.base != 0 && raw.wrapping_sub(n.base) < NURSERY_SPAN_BYTES {
-            // SAFETY: Valid nursery cons cell.
+        if raw.wrapping_sub(n.base) < NURSERY_SPAN_BYTES {
+            // SAFETY: The active nursery is a separate allocation from every dump mapping.
             unsafe {
                 mark_nursery_cell_and_enqueue(n, raw as *mut Lisp_Cons);
             }
+            return true;
         }
     }
+    false
 }
 
 /// Query whether Nursery minor collection watermark tripped.
@@ -1365,7 +1358,7 @@ pub unsafe fn step_active_incremental() -> bool {
     }
 }
 
-/// Run fast stop-the-world Minor GC over the 512 KiB Nursery (`< 0.3 ms` P99).
+/// Run stop-the-world Minor GC over the active 1 MiB nursery.
 pub unsafe fn run_minor_gc() -> (usize, usize) {
     let t0 = Instant::now();
     // SAFETY: Caller is at safepoint (`!gc_in_progress && garbage_collection_inhibited == 0`).
@@ -1383,29 +1376,27 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
             sync_nursery_fast_list_to_state(gc);
             *gc_in_progress.as_mut_ptr() = true;
 
-            // Zero nursery mark bits before scanning roots.
-            for b in 0..NURSERY_BLOCKS {
-                let blk = gc.nursery.blocks[b];
-                (*blk).gcmarkbits.fill(0);
-            }
             gc.nursery.minor_queue.clear();
 
-            // 1. Seed survived older nursery conses (`oldbits`).
+            // 1. Replace the mark bitmap with the surviving older conses.
             for b in 0..NURSERY_BLOCKS {
                 let blk = gc.nursery.blocks[b];
-                for w in 0..(*blk).gcmarkbits.len() {
-                    let mut m = gc.nursery.oldbits[b][w];
-                    while m != 0 {
-                        let bit = m.trailing_zeros() as usize;
-                        m &= m - 1;
-                        let idx = w * BITS_PER_BITS_WORD + bit;
-                        if idx < CONS_BLOCK_SIZE {
-                            let cell = &raw mut (*blk).conses[idx];
-                            if !deadp((*cell).u.s.car) {
-                                mark_nursery_cell_and_enqueue(&mut gc.nursery, cell);
-                            }
+                for (word, first) in (0..CONS_BLOCK_SIZE).step_by(BITS_PER_BITS_WORD).enumerate() {
+                    let width = (CONS_BLOCK_SIZE - first).min(BITS_PER_BITS_WORD);
+                    let mask = bits_word::MAX >> (BITS_PER_BITS_WORD - width);
+                    let mut older = gc.nursery.oldbits[b][word] & mask;
+                    let mut marked = older;
+                    while older != 0 {
+                        let bit = older.trailing_zeros() as usize;
+                        older &= older - 1;
+                        let cell = &raw mut (*blk).conses[first + bit];
+                        if deadp((*cell).u.s.car) {
+                            marked &= !(1 << bit);
+                        } else {
+                            gc.nursery.minor_queue.push(cell);
                         }
                     }
+                    (*blk).gcmarkbits[word] = marked;
                 }
             }
 
@@ -1527,7 +1518,6 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
             // 3. Seed old conses whose fields were mutated directly via `XCONS` without `XSETCAR`.
             let dirty = core::mem::take(&mut gc.nursery.dirty_old_conses);
             gc.nursery.new_dirty_old_conses = 0;
-            let base = gc.nursery_base;
             let mut next_dirty = FxPtrSet::new();
             for raw in dirty.iter() {
                 let c = raw as Lisp_Object;
@@ -1536,16 +1526,8 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
                     let car = (*cell).u.s.car;
                     let cdr = (*cell).u.s.u.cdr;
                     if !deadp(car) {
-                        let car_n =
-                            CONSP(car) && base != 0 && (car as usize).wrapping_sub(base) < NURSERY_SPAN_BYTES;
-                        let cdr_n =
-                            CONSP(cdr) && base != 0 && (cdr as usize).wrapping_sub(base) < NURSERY_SPAN_BYTES;
-                        if car_n {
-                            trace_value_into_nursery(&mut gc.nursery, car);
-                        }
-                        if cdr_n {
-                            trace_value_into_nursery(&mut gc.nursery, cdr);
-                        }
+                        let car_n = trace_value_into_nursery(&mut gc.nursery, car);
+                        let cdr_n = trace_value_into_nursery(&mut gc.nursery, cdr);
                         if car_n || cdr_n {
                             next_dirty.insert(raw);
                         }
@@ -1583,14 +1565,7 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
                     let contents = fam_base(core::ptr::addr_of_mut!((*v).contents));
                     let mut holds_nursery = false;
                     for i in start_idx..end_idx {
-                        let elt = *contents.offset(i);
-                        if CONSP(elt)
-                            && base != 0
-                            && (elt as usize).wrapping_sub(base) < NURSERY_SPAN_BYTES
-                        {
-                            holds_nursery = true;
-                            trace_value_into_nursery(&mut gc.nursery, elt);
-                        }
+                        holds_nursery |= trace_value_into_nursery(&mut gc.nursery, *contents.offset(i));
                     }
                     if holds_nursery && end_idx <= LARGE_CONTAINER_SLOT_THRESHOLD {
                         retained_vecs.push(v_addr);
@@ -1642,29 +1617,25 @@ pub unsafe fn run_minor_gc() -> (usize, usize) {
         gc.nursery.free_list = core::ptr::null_mut();
         for b in 0..NURSERY_BLOCKS {
             let blk = gc.nursery.blocks[b];
-            for idx in 0..CONS_BLOCK_SIZE {
-                let cell = &raw mut (*blk).conses[idx];
-                let word = idx / BITS_PER_BITS_WORD;
-                let bit = (1 as bits_word) << (idx % BITS_PER_BITS_WORD);
-                if deadp((*cell).u.s.car) {
-                    gc.nursery.oldbits[b][word] &= !bit;
-                    (*cell).u.s.u.chain = gc.nursery.free_list;
-                    gc.nursery.free_list = cell;
-                    continue;
-                }
-                if ((*blk).gcmarkbits[word] & bit) != 0 {
-                    live += 1;
-                    if (gc.nursery.oldbits[b][word] & bit) == 0 {
-                        gc.nursery.oldbits[b][word] |= bit;
-                        promoted += 1;
+            for (word, first) in (0..CONS_BLOCK_SIZE).step_by(BITS_PER_BITS_WORD).enumerate() {
+                let width = (CONS_BLOCK_SIZE - first).min(BITS_PER_BITS_WORD);
+                let mask = bits_word::MAX >> (BITS_PER_BITS_WORD - width);
+                let marked = core::mem::take(&mut (*blk).gcmarkbits[word]) & mask;
+                live += marked.count_ones() as usize;
+                promoted += (marked & !gc.nursery.oldbits[b][word]).count_ones() as usize;
+                gc.nursery.oldbits[b][word] = marked;
+
+                let mut free = mask & !marked;
+                while free != 0 {
+                    let bit = free.trailing_zeros() as usize;
+                    free &= free - 1;
+                    let cell = &raw mut (*blk).conses[first + bit];
+                    if !deadp((*cell).u.s.car) {
+                        (*cell).u.s.car = dead_object();
+                        reclaimed += 1;
                     }
-                    (*blk).gcmarkbits[word] &= !bit;
-                } else {
-                    gc.nursery.oldbits[b][word] &= !bit;
-                    (*cell).u.s.car = dead_object();
                     (*cell).u.s.u.chain = gc.nursery.free_list;
                     gc.nursery.free_list = cell;
-                    reclaimed += 1;
                 }
             }
         }

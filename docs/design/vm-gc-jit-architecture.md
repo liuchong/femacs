@@ -80,6 +80,7 @@ Under default `lexical-binding = t`, every call to an interpreted lexical closur
    - Inside `maybe_garbage_collect()`, when `run_minor_gc()` runs:
      - Credit `reclaimed_bytes = reclaimed * sizeof(Lisp_Cons)` back into `consing_until_gc += reclaimed_bytes` (capped below current `gc_threshold`) when `reclaimed > 0`, ensuring loops allocating purely short-lived garbage stay in `< 0.25 ms` minor collections instead of triggering spurious major GCs.
      - Promote only genuinely surviving nursery conses reachable from roots, `remembered_slots`, and `dirty_old_conses`.
+   - Seed and sweep the active nursery by bitmap word. Filter explicitly freed older conses before tracing, account for live and newly promoted conses from the marked bits, and rebuild the freelist in ascending slot traversal order. Mask the partial final word to the number of cons slots in a block.
 
 ### 3.3 Zero-SipHash Tri-Color Incremental Major GC
 
