@@ -155,6 +155,37 @@
 (defun p4-bvr--mk-bc-b2 (n)
   (format "(progn (require 'bytecomp) (defun bvr--b2-fn (x) (+ x 3)) (byte-compile 'bvr--b2-fn) (let ((drv (byte-compile (lambda (k) (let ((i 0) (s 0)) (while (< i k) (setq s (bvr--b2-fn i) i (1+ i))) s))))) (funcall drv 100) (let ((t0 (float-time)) (r (funcall drv %d))) (princ (format \"BENCH_MS=%%.3f\\nBENCH_RESULT=%%S\\n\" (* (- (float-time) t0) 1000.0) r)) (when (fboundp 'femacs-jit-status) (princ (format \"JIT_STAT=%%S\\n\" (femacs-jit-status)))))))" n))
 
+(defun p4-bvr--mk-bc-b2-eager (n)
+  "Measure N direct calls after preparing both native entries."
+  (prin1-to-string
+   `(let ((native (femacs-jit-set-enabled nil)))
+      (require 'bytecomp)
+      (defun bvr--b2-fn (x) (+ x 3))
+      (byte-compile 'bvr--b2-fn)
+      (let ((drv (byte-compile
+                  (lambda (k)
+                    (let ((i 0) (s 0))
+                      (while (< i k)
+                        (setq s (bvr--b2-fn i) i (1+ i)))
+                      s)))))
+        (when native
+          (femacs-jit-compile (symbol-function 'bvr--b2-fn))
+          (femacs-jit-compile drv)
+          (femacs-jit-set-enabled t))
+        (funcall drv 250000)
+        (let* ((before (femacs-jit-status))
+               (t0 (float-time))
+               (result (funcall drv ,n))
+               (ms (* 1000.0 (- (float-time) t0)))
+               (after (femacs-jit-status)))
+          (when (and native
+                     (or (/= (plist-get before :compiles) (plist-get after :compiles))
+                         (/= (plist-get before :osr-hits) (plist-get after :osr-hits))
+                         (<= (plist-get after :hits) (plist-get before :hits))))
+            (error "Expected steady-state execution of the prepared native driver"))
+          (princ (format "BENCH_MS=%.3f\nBENCH_RESULT=%S\nJIT_STAT=%S\n"
+                         ms result after)))))))
+
 (defun p4-bvr--mk-bc-b4 (n)
   (format "(progn (require 'bytecomp) (let ((f (byte-compile (eval '(lambda (bvr--dyn-x) (+ bvr--dyn-x 3)) nil))) (drv (byte-compile (lambda (fn k) (let ((i 0) (s 0)) (while (< i k) (setq s (funcall fn i) i (1+ i))) s))))) (funcall drv f 100) (let ((t0 (float-time)) (r (funcall drv f %d))) (princ (format \"BENCH_MS=%%.3f\\nBENCH_RESULT=%%S\\n\" (* (- (float-time) t0) 1000.0) r)) (when (fboundp 'femacs-jit-status) (princ (format \"JIT_STAT=%%S\\n\" (femacs-jit-status)))))))" n))
 
@@ -352,19 +383,24 @@
     (dolist (spec '((many-closures 16859136 :cpu-ms 1.35)
                     (lexical-funcall 5000002 :bench-ms 0.90)
                     (lexical-defun 5000002 :bench-ms 0.90)
+                    (lexical-defun-eager 20000002 :bench-ms 0.90)
                     (fused-sum 12499997500000 :bench-ms 2.0)))
       (pcase-let* ((`(,workload ,expected ,metric ,limit) spec)
                    (expr (pcase workload
                            ('lexical-funcall (p4-bvr--mk-bc-b1 5000000))
                            ('lexical-defun (p4-bvr--mk-bc-b2 5000000))
+                           ('lexical-defun-eager (p4-bvr--mk-bc-b2-eager 20000000))
                            (_ (p4-bvr--workload-expression script `(p4-bvr--run-jit-workload ',workload)))))
                    (args (list "--batch" "-Q" "--eval" expr))
+                   (workload-env (if (eq workload 'lexical-defun-eager)
+                                     (cons "FEMACS_JIT_THRESHOLD=100000000" env)
+                                   env))
                    (samples (make-hash-table :test #'eq))
                    (compile-us nil))
         (dotimes (trial 3)
           (dolist (mode (if (= trial 1) '(off auto) '(auto off)))
             (let* ((enabled (eq mode 'auto))
-                   (mode-env (if enabled env (cons "FEMACS_JIT=0" env)))
+                   (mode-env (if enabled workload-env (cons "FEMACS_JIT=0" workload-env)))
                    (run (p4-bvr--run-supervised elisp elisp mode-env args))
                    (elapsed (plist-get run metric))
                    (jit (plist-get run :jit)))
