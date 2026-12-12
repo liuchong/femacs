@@ -198,6 +198,24 @@
                           (let ((n (+ x ,i)))
                             (when (>= n 0) (logand n 255)))))))
              (setq total (+ total (funcall fun i))))))))
+    ('bytecode-assembly
+     (require 'bytecomp)
+     (lambda ()
+       (with-temp-buffer
+         (set-buffer-multibyte nil)
+         (dotimes (i 10000)
+           ;; LAP entries are mutable and may not be reused after assembly.
+           (let* ((tag (list 'TAG nil))
+                  (constant (logand i 127))
+                  (lap (list (cons 'byte-constant constant)
+                             (cons 'byte-goto-if-nil tag)
+                             (cons 'byte-constant 1)
+                             (list 'byte-return)
+                             tag
+                             (cons 'byte-constant 2)
+                             (list 'byte-return))))
+             (insert (byte-compile-lapcode lap))))
+         (list (buffer-size) (secure-hash 'sha256 (current-buffer))))))
     ('buffer-edits
      (let ((text (mapconcat #'identity
                             (make-list 20000 "INFO request=abc status=200\n") "")))
@@ -210,6 +228,21 @@
                (replace-match "request=masked-id" t t)
                (setq count (1+ count)))
              (list count (secure-hash 'sha256 (current-buffer))))))))
+    ('buffer-local-edits
+     (let ((text (mapconcat #'identity
+                            (make-list 20000 "title = λ; label = draft\n") "")))
+       (lambda ()
+         (with-temp-buffer
+           (insert text)
+           (buffer-enable-undo)
+           (goto-char (point-min))
+           (dotimes (_ 4000)
+             (forward-line 3)
+             (forward-char 8)
+             (insert "中")
+             (delete-char 1)
+             (undo-boundary))
+           (list (buffer-size) (point) (secure-hash 'sha256 (current-buffer)))))))
     ('json
      (let ((text (concat "[" (mapconcat #'identity
                                         (make-list 16000 "[42,\"widget\",true,null]") ",")
@@ -218,6 +251,25 @@
          (let* ((records (json-parse-string text))
                 (encoded (json-serialize records)))
            (list (length records) (secure-hash 'sha256 encoded))))))
+    ('json-objects
+     (let* ((record "{\"id\":42,\"name\":\"λ中\",\"meta\":{\"active\":true},\"tags\":[\"x\",\"y\"]}")
+            (text (concat "[" (mapconcat #'identity (make-list 5000 record) ",") "]")))
+       (lambda ()
+         (let* ((records (json-parse-string text))
+                (encoded (json-serialize records))
+                (decoded (json-parse-string encoded))
+                (count (length decoded)))
+           (unless (and (= count 5000)
+                        (cl-every
+                         (lambda (entry)
+                           (and (= (hash-table-count entry) 4)
+                                (eql (gethash "id" entry) 42)
+                                (equal (gethash "name" entry) "λ中")
+                                (eq (gethash "active" (gethash "meta" entry)) t)
+                                (equal (gethash "tags" entry) ["x" "y"])))
+                         decoded))
+             (error "JSON object round trip changed the data"))
+           count))))
     ((or 'regex-anchored 'regex-sparse-lines)
      (let* ((record "INFO message=ready id=01234567 status=200\n")
             (line (if (eq workload 'regex-anchored)
@@ -415,8 +467,9 @@
     (push (format "Workloads (%s, three trials per engine, median inner wall time)"
                   system-configuration)
           lines)
-    (dolist (workload '(utf16-small-strings utf16-bulk compile buffer-edits json
-                        regex-anchored regex-sparse-lines hot-bitwise mixed-allocation))
+    (dolist (workload '(utf16-small-strings utf16-bulk compile bytecode-assembly
+                        buffer-edits buffer-local-edits json json-objects regex-anchored
+                        regex-sparse-lines hot-bitwise mixed-allocation))
       (message "[%s] Benchmarking %s" (format-time-string "%FT%T%z") workload)
       (let ((expr (p4-bvr--workload-expression script `(p4-bvr--run-workload ',workload)))
             (samples (make-hash-table :test #'equal))
