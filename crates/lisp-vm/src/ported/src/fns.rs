@@ -644,7 +644,7 @@ unsafe fn concat_to_string (nargs: ptrdiff_t, args: *mut Lisp_Object) -> Lisp_Ob
 		{ toindex_byte += CHAR_STRING (c, SDATA (result).offset (toindex_byte)) as ptrdiff_t; }
 	      else
 		{
-		  SSET (result, toindex_byte as usize, c as u8);
+		  copy_to_lisp_string_slice (result, toindex_byte as usize, &[c as u8]);
 		  toindex_byte += 1;
 		}
 	      toindex += 1;
@@ -661,7 +661,7 @@ unsafe fn concat_to_string (nargs: ptrdiff_t, args: *mut Lisp_Object) -> Lisp_Ob
 		{ toindex_byte += CHAR_STRING (c, SDATA (result).offset (toindex_byte)) as ptrdiff_t; }
 	      else
 		{
-		  SSET (result, toindex_byte as usize, c as u8);
+		  copy_to_lisp_string_slice (result, toindex_byte as usize, &[c as u8]);
 		  toindex_byte += 1;
 		}
 	      toindex += 1;

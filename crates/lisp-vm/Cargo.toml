@@ -16,7 +16,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["cranelift_jit"]
-isolate_vm = []
+isolate_vm = ["dep:object", "object/read_core"]
 tty_terminfo = []
 have_ns = []
 have_window_system = []

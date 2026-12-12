@@ -1457,9 +1457,10 @@ unsafe fn load_pdump (argc: c_int, argv: *mut *mut c_char,
   /* Look for "emacs-FINGERPRINT.pdmp" in PATH_EXEC.  We hardcode
      "emacs" in "emacs-FINGERPRINT.pdmp" so that the Emacs binary
      still works if the user copies and renames it.  */
+  let Some (image_fingerprint) = crate::pdumper::current_dump_fingerprint () else { break 'out; };
   hexbuf_size = 2 * FINGERPRINT_SIZE as ptrdiff_t;
   hexbuf = xmalloc (hexbuf_size as usize + 1) as *mut c_char;
-  hexbuf_digest (hexbuf, (fingerprint.as_ptr ()) as *const c_void,
+  hexbuf_digest (hexbuf, image_fingerprint.as_ptr () as *const c_void,
 		 FINGERPRINT_SIZE as c_int);
   *hexbuf.offset (hexbuf_size) = 0;
   needed = (strlen (path_exec) as ptrdiff_t
@@ -1676,8 +1677,13 @@ unsafe fn emacs_init_body (mut argc: c_int, argv: *mut *mut c_char,
     {
       if (*initialized.as_mut_ptr ())
         {
-          dump_fingerprint ((*stdout.as_mut_ptr ()), c"".as_ptr (), (fingerprint.as_mut_ptr ()) as *mut c_uchar);
-          exit (0);
+          if let Some (image_fingerprint) = crate::pdumper::current_dump_fingerprint ()
+            {
+              dump_fingerprint ((*stdout.as_mut_ptr ()), c"".as_ptr (), image_fingerprint.as_ptr ());
+              exit (0);
+            }
+          fputs (c"Cannot identify the executable for a portable dump\n".as_ptr (), (*stderr.as_mut_ptr ()));
+          exit (1);
         }
       else
         {

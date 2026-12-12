@@ -70,8 +70,41 @@ fn test_basic_cli_subcommands(bin: &Path, work_root: &Path, cache_dir: &Path) {
         cache_dir
     );
 
-    let warm_out = run_bin(bin, cache_dir, &["cache", "warm", "--quiet"]);
+    let layout = lisp::stdlib_cache::layout_for_root(cache_dir);
+    let guard = lisp::stdlib_cache::try_acquire_warm_lock(&layout.version_root)
+        .expect("open warm lock")
+        .expect("acquire warm lock before first dump");
+    let blocked = run_bin(bin, cache_dir, &["cache", "warm"]);
+    assert!(!blocked.status.success(), "{blocked:?}");
+    assert!(blocked.stdout.is_empty(), "{blocked:?}");
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("cache warm in progress"));
+    drop(guard);
+
+    let warm_out = run_bin(bin, cache_dir, &["cache", "warm"]);
     assert!(warm_out.status.success(), "{warm_out:?}");
+    // The dump name follows the executable that wrote it, not this test harness.
+    let dump_path = PathBuf::from(String::from_utf8_lossy(&warm_out.stdout).trim());
+    assert_eq!(dump_path.parent(), Some(layout.version_root.as_path()));
+    assert!(lisp::stdlib_cache::is_valid_dump_header(&dump_path));
+    assert!(!lisp::stdlib_cache::is_compatible_dump_file(&dump_path));
+    let native_load = lisp::Engine::init(lisp::EngineConfig::default().with_bootstrap(
+        lisp::BootstrapMode::Custom {
+            dump_file: Some(dump_path),
+            lisp_dir: None,
+            boot_script: None,
+            data_dir: None,
+        },
+    ));
+    let error = native_load.err().expect("native loader must reject a different executable's dump");
+    assert!(error.to_string().contains("not built for this Emacs executable"), "{error}");
+
+    let guard = lisp::stdlib_cache::try_acquire_warm_lock(&layout.version_root)
+        .expect("open warm lock")
+        .expect("acquire warm lock after publishing a dump");
+    let already_warm = run_bin(bin, cache_dir, &["cache", "warm"]);
+    assert!(already_warm.status.success(), "{already_warm:?}");
+    assert_eq!(already_warm.stdout, warm_out.stdout);
+    drop(guard);
 
     let warm_gc_out = run_bin(
         bin,

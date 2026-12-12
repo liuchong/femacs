@@ -31,6 +31,10 @@
 pub mod sys;
 pub use sys::globals_cell::VmGlobal;
 include!(concat!(env!("OUT_DIR"), "/vm_fingerprint.rs"));
+#[cfg(feature = "isolate_vm")]
+mod dump_identity;
+#[cfg(feature = "isolate_vm")]
+pub use dump_identity::portable_dump_fingerprint;
 #[macro_use] pub(crate) mod sys_common;
 #[macro_use] pub(crate) mod common;
 

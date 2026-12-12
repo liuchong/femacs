@@ -2273,7 +2273,7 @@ pub fn reverse_subr(seq: Lisp_Object) -> Lisp_Object {
             new = make_uninit_string(size);
             let mut i: ptrdiff_t = 0;
             while i < size {
-                SSET(new, i as usize, SREF(seq, (size - i - 1) as usize));
+                copy_to_lisp_string_slice(new, i as usize, &[SREF(seq, (size - i - 1) as usize)]);
                 i += 1;
             }
         } else {

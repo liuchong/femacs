@@ -260,7 +260,8 @@
     (femacs-jit-compile template)
     (garbage-collect)
     (let ((baseline (plist-get (femacs-jit-status) :cached))
-          (small-ms (p4-bvr--fresh-string-ms)))
+          (small-ms (p4-bvr--fresh-string-ms))
+          (small-write-ms (p4-bvr--string-write-ms)))
       (dotimes (_ extra)
         (let ((fun (make-byte-code (aref template 0) (copy-sequence code)
                                    constants (aref template 3))))
@@ -268,12 +269,24 @@
           (femacs-jit-compile fun)))
       (garbage-collect)
       (let ((cached (plist-get (femacs-jit-status) :cached))
-            (large-ms (p4-bvr--fresh-string-ms)))
+            (large-ms (p4-bvr--fresh-string-ms))
+            (large-write-ms (p4-bvr--string-write-ms)))
         (unless (and (> baseline 0) (>= cached extra)
                      (= (length live) extra) (= (funcall template 0) 3))
           (error "Bytecode cache was not populated: %S -> %S" baseline cached))
-        (princ (format "BENCH_RESULT=(%d %d %.3f %.3f)\n"
-                       baseline cached small-ms large-ms))))))
+        (princ (format "BENCH_RESULT=(%d %d %.3f %.3f %.3f %.3f)\n"
+                       baseline cached small-ms large-ms small-write-ms large-write-ms))))))
+
+(defun p4-bvr--string-write-ms ()
+  (p4-bvr--median
+   (cl-loop repeat 3 collect
+            (let* ((text (make-string 2 65))
+                   (start (float-time)))
+              (dotimes (i 150000)
+                (aset text 1 (+ 65 (logand i 1))))
+              (prog1 (* 1000.0 (- (float-time) start))
+                (unless (equal text "AB")
+                  (error "Wrong ordinary string bytes")))))))
 
 (defun p4-bvr--workload-expression (script form)
   (prin1-to-string `(progn (load ,script nil t) ,form)))
@@ -281,17 +294,21 @@
 (defun p4-bvr--check-string-cache (script binary env label)
   (let* ((probe (p4-bvr--workload-expression script '(p4-bvr--run-string-cache-check)))
          (result (plist-get (p4-bvr--eval-expr binary env probe) :result)))
-    (unless (and (listp result) (= (length result) 4) (cl-every #'numberp result))
+    (unless (and (listp result) (= (length result) 6) (cl-every #'numberp result))
       (p4-bvr--die "%s did not return string cache timings: %S" label result))
-    (pcase-let ((`(,small ,large ,small-ms ,large-ms) result))
-      (let ((ratio (/ large-ms (max small-ms 0.01))))
+    (pcase-let ((`(,small ,large ,small-ms ,large-ms ,small-write-ms ,large-write-ms) result))
+      (let ((ratio (/ large-ms (max small-ms 0.01)))
+            (write-ratio (/ large-write-ms (max small-write-ms 0.01))))
         ;; A generous relative allowance isolates cache-dependent scaling from
         ;; ordinary timing noise and avoids architecture-specific absolutes.
         (when (> ratio 5.0)
           (p4-bvr--die "%s fresh string construction %.2fx slower with %d cached units (limit 5.0x)"
                        label ratio large))
-        (format "  String cache (%s): %d -> %d units, %.2f -> %.2f ms (%.2fx), PASS"
-                label small large small-ms large-ms ratio)))))
+        (when (> write-ratio 5.0)
+          (p4-bvr--die "%s ordinary string writes %.2fx slower with %d cached units (limit 5.0x)"
+                       label write-ratio large))
+        (format "  String cache (%s): %d -> %d units, constructors %.2f -> %.2f ms (%.2fx), writes %.2f -> %.2f ms (%.2fx), PASS"
+                label small large small-ms large-ms ratio small-write-ms large-write-ms write-ratio)))))
 
 (defun p4-bvr--workload-report (script binaries)
   (let (lines utf16-result)

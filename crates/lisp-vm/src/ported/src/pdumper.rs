@@ -208,6 +208,17 @@ pub const MAP_ANONYMOUS: c_int = MAP_ANON;
 /// `sizeof fingerprint` reads (`emacs.rs` spells the same constant for `emacs.c`).
 pub const FINGERPRINT_SIZE: usize = core::mem::size_of::<[c_uchar; 32]> ();
 
+pub(crate) fn current_dump_fingerprint () -> Option<[u8; FINGERPRINT_SIZE]>
+{
+  #[cfg (feature = "isolate_vm")]
+  { crate::portable_dump_fingerprint ().copied () }
+  #[cfg (not (feature = "isolate_vm"))]
+  {
+    // SAFETY: The editor binary's build step sets the fingerprint before it can execute.
+    Some (unsafe { core::ptr::read_volatile (fingerprint.as_static_ptr ()) })
+  }
+}
+
 /// `<inttypes.h>`: `#define PRIdLEAST32 "d"` (`<inttypes.h>` has no mirror yet, P-26).
 /// The macro form is the one `concat!` can expand (PORTING.md 2.1), the `const` the one
 /// the C-side value comparison reads.
@@ -4572,6 +4583,9 @@ DEFUN! ("dump-emacs-portable",
 
 	 if !NILP ({ XCDR (Fall_threads ()) })
 	   { { error (c"No other Lisp threads can be running when this function is called".as_ptr ()); } }
+	 let Some (image_fingerprint) = current_dump_fingerprint () else {
+	   error (c"Cannot identify the executable for a portable dump".as_ptr ());
+	 };
 
 	 /* C 4096-4098's `#ifdef HAVE_NATIVE_COMP` call is dead; carried (P-51).  */
 	 #[cfg (feature = "have_native_comp")]
@@ -4715,15 +4729,7 @@ DEFUN! ("dump-emacs-portable",
 	   (*ctx).header.magic[0] = b'!' as c_char; /* Note that dump is incomplete.  */
 	 }
 
-	 /* C 4187: `static_assert (sizeof (fingerprint) == sizeof (ctx->header.fingerprint));`
-	    — the port asserts the same fact on the two types (the `ctx`-free shape).  */
-	 static_assert! (FINGERPRINT_SIZE == FINGERPRINT_SIZE);
-	 let mut i: c_int = 0;
-	 while (i as usize) < femacs_sizeof_ptr (fingerprint.as_ptr ())
-	   {
-	     { (*ctx).header.fingerprint[i as usize] = (*fingerprint.as_mut_ptr ())[i as usize]; }
-	     i += 1;
-	   }
+	 (*ctx).header.fingerprint = image_fingerprint;
 
 	 let header_start: dump_off = { (*ctx).offset };
 	 dump_fingerprint ((*stderr.as_mut_ptr ()), c"Dumping fingerprint".as_ptr (),
@@ -6726,17 +6732,7 @@ pub unsafe extern "C-unwind" fn pdumper_load (dump_filename: *const c_char, argv
     }
 
   err = pdumper_load_result::PDUMPER_LOAD_VERSION_MISMATCH as c_int;
-  /* C 5677: `static_assert (sizeof (header->fingerprint) == sizeof (fingerprint));` — a
-     type-level assertion in the port (the `header`-free shape; both names appear in this
-     body anyway).  */
-  static_assert! (FINGERPRINT_SIZE == FINGERPRINT_SIZE);
-  let mut desired: [c_uchar; 32 /* sizeof fingerprint */] = [0; 32];
-  let mut i: c_int = 0;
-  while (i as usize) < femacs_sizeof_ptr (fingerprint.as_ptr ())
-    {
-      desired[i as usize] = { (*fingerprint.as_mut_ptr ())[i as usize] };
-      i += 1;
-    }
+  let Some (desired) = current_dump_fingerprint () else { break 'out; };
   if {
        memcmp ((*header).fingerprint.as_ptr () as *const c_void,
                desired.as_ptr () as *const c_void, core::mem::size_of_val (&desired))
@@ -7007,10 +7003,6 @@ pub static Vpdumper_fingerprint: VmGlobal<Lisp_Object> = VmGlobal::<Lisp_Object>
 pub unsafe extern "C-unwind" fn syms_of_pdumper ()
 {
   /* C 5883-5919's `#ifdef HAVE_PDUMPER` is live; its `#else` arm is empty.  */
-  let mut desired: [c_uchar; 32 /* sizeof fingerprint */] = [0; 32];
-  let mut i: c_int;
-  let mut hexbuf: [c_char; 64 /* 2 * sizeof fingerprint */] = [0; 64];
-
   /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe {
     defsubr (Sdump_emacs_portable.as_mut_ptr ());
     defsubr (Sdump_emacs_portable__sort_predicate.as_mut_ptr ());
@@ -7025,22 +7017,19 @@ pub unsafe extern "C-unwind" fn syms_of_pdumper ()
     DEFSYM! (Qafter_pdump_load_hook, "after-pdump-load-hook");
     defsubr (Spdumper_stats.as_mut_ptr ());
 
-    i = 0;
-    while (i as usize) < femacs_sizeof_ptr (fingerprint.as_ptr ())
-      {
-        desired[i as usize] = (*fingerprint.as_mut_ptr ())[i as usize];
-        i += 1;
-      }
-
-    hexbuf_digest (hexbuf.as_mut_ptr (), desired.as_ptr () as *const c_void,
-                   core::mem::size_of_val (&desired) as c_int);
   }
 
   DEFVAR_LISP! (c"pdumper-fingerprint", Vpdumper_fingerprint,
 	        "The fingerprint of this Emacs binary.\nIt is a string that is supposed to be unique to each build of\nEmacs.  ");
-  /* SAFETY: portable dumper relocation/serialization boundary; operates on validated dump section mappings, registered static roots, and pre-initialization or VM-locked heap state. */ unsafe {
-    (*Vpdumper_fingerprint.as_mut_ptr ()) = make_unibyte_string (hexbuf.as_ptr (),
-                                                core::mem::size_of_val (&hexbuf) as ptrdiff_t);
+  if let Some (desired) = current_dump_fingerprint () {
+    let mut hexbuf = [0; 2 * FINGERPRINT_SIZE];
+    // SAFETY: The hex buffer has two bytes per digest byte and the VM is initializing its globals.
+    unsafe {
+      hexbuf_digest (hexbuf.as_mut_ptr (), desired.as_ptr () as *const c_void,
+                     FINGERPRINT_SIZE as c_int);
+      (*Vpdumper_fingerprint.as_mut_ptr ()) =
+        make_unibyte_string (hexbuf.as_ptr (), hexbuf.len () as ptrdiff_t);
+    }
   }
 }
 

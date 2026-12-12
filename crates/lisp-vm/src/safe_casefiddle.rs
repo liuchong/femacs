@@ -288,7 +288,7 @@ fn do_casify_unibyte_string(ctx: &mut CasingContext, obj: Lisp_Object) -> Lisp_O
         if ASCII_CHAR_P(ch as isize) && !SINGLE_BYTE_CHAR_P(cased as intmax_t) {
             cased = ascii_casify_character(ctx.downcase_last, ch);
         }
-        SSET(copied, i, make_char_unibyte(cased) as u8);
+        copy_to_lisp_string_slice(copied, i, &[make_char_unibyte(cased) as u8]);
     }
     copied
 }

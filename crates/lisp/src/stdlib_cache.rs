@@ -3,7 +3,7 @@
 
 use std::fs;
 #[cfg(feature = "vm")]
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 #[cfg(feature = "vm")]
 use std::io::{self, Read};
 #[cfg(feature = "vm")]
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "vm")]
 use std::process::{Command, Stdio};
 #[cfg(feature = "vm")]
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "vm")]
 use flate2::read::GzDecoder;
@@ -148,7 +148,7 @@ pub fn is_valid_dump_header(path: &Path) -> bool {
 }
 
 #[cfg(feature = "vm")]
-/// Verify both the 16-byte dump magic header and the 32-byte `lisp_vm::VM_BUILD_FINGERPRINT`.
+/// Verify the dump magic and the fingerprint of the running executable.
 pub fn is_compatible_dump_file(path: &Path) -> bool {
     let Ok(mut f) = File::open(path) else {
         return false;
@@ -157,7 +157,8 @@ pub fn is_compatible_dump_file(path: &Path) -> bool {
     let Ok(()) = f.read_exact(&mut header) else {
         return false;
     };
-    header[..16] == DUMP_MAGIC && header[16..48] == lisp_vm::VM_BUILD_FINGERPRINT
+    header[..16] == DUMP_MAGIC
+        && lisp_vm::portable_dump_fingerprint().is_some_and(|expected| &header[16..48] == expected)
 }
 
 #[cfg(feature = "vm")]
@@ -317,50 +318,28 @@ pub fn ensure_unpacked(cache_root: &Path) -> Result<CacheLayout, Error> {
 #[cfg(feature = "vm")]
 /// Advisory lock guard serializing background/foreground `.pdmp` warm writes in `version_root`.
 pub struct WarmLockGuard {
-    path: PathBuf,
+    _file: File,
 }
 
 #[cfg(feature = "vm")]
-impl Drop for WarmLockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-#[cfg(feature = "vm")]
-/// Try acquiring `.warm.lock` inside `version_root`, reclaiming lockfiles older than 120s.
-pub fn try_acquire_warm_lock(version_root: &Path) -> Option<WarmLockGuard> {
-    if fs::create_dir_all(version_root).is_err() {
-        return None;
-    }
+/// Try locking the cache writer file. The OS releases the lock when the writer exits.
+pub fn try_acquire_warm_lock(version_root: &Path) -> Result<Option<WarmLockGuard>, Error> {
+    fs::create_dir_all(version_root)
+        .map_err(|err| io_err("create dump cache directory", version_root, err))?;
     let lock_path = version_root.join(".warm.lock");
-    for attempt in 0..2 {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(mut f) => {
-                use std::io::Write as _;
-                let _ = writeln!(f, "{}", std::process::id());
-                return Some(WarmLockGuard { path: lock_path });
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && attempt == 0 => {
-                let stale = fs::metadata(&lock_path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
-                    .is_some_and(|age| age > Duration::from_secs(120));
-                if stale {
-                    let _ = fs::remove_file(&lock_path);
-                    continue;
-                }
-                return None;
-            }
-            Err(_) => return None,
-        }
+    // Keep the file at a stable path so all writers lock the same inode.
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|err| io_err("open dump cache writer lock", &lock_path, err))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(WarmLockGuard { _file: file })),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(err)) => Err(io_err("lock dump cache writer", &lock_path, err)),
     }
-    None
 }
 
 #[cfg(feature = "vm")]
@@ -464,14 +443,14 @@ mod tests {
 
     #[cfg(feature = "vm")]
     #[test]
-    fn is_compatible_dump_file_checks_magic_and_vm_fingerprint() {
+    fn is_compatible_dump_file_checks_magic_and_executable_fingerprint() {
         let base = std::env::temp_dir().join(format!("lisp-core-pdmp-fp-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).expect("create temp dir");
 
         let match_p = base.join("match.pdmp");
         let mut ok_bytes = Vec::from(DUMP_MAGIC);
-        ok_bytes.extend_from_slice(&lisp_vm::VM_BUILD_FINGERPRINT);
+        ok_bytes.extend_from_slice(lisp_vm::portable_dump_fingerprint().expect("test executable fingerprint"));
         ok_bytes.extend_from_slice(&[0u8; 16]);
         fs::write(&match_p, ok_bytes).expect("write compatible pdmp header");
         assert!(is_compatible_dump_file(&match_p));
@@ -505,14 +484,19 @@ mod tests {
                 .is_some_and(|n| n.starts_with(".lisp-core.pdmp.tmp."))
         );
 
-        let guard = try_acquire_warm_lock(&base).expect("acquire warm lock");
+        fs::create_dir_all(&base).expect("create cache directory");
+        fs::write(base.join(".warm.lock"), b"old owner\n").expect("write existing lock file");
+        let guard = try_acquire_warm_lock(&base)
+            .expect("open warm lock")
+            .expect("acquire warm lock");
         assert!(base.join(".warm.lock").exists());
         assert!(
-            try_acquire_warm_lock(&base).is_none(),
+            try_acquire_warm_lock(&base).expect("open warm lock").is_none(),
             "second concurrent lock must wait/skip"
         );
         drop(guard);
-        assert!(!base.join(".warm.lock").exists());
+        assert!(base.join(".warm.lock").exists());
+        assert!(try_acquire_warm_lock(&base).expect("open warm lock").is_some());
         let _ = fs::remove_dir_all(&base);
     }
 }

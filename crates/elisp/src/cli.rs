@@ -22,8 +22,8 @@ use lisp::pkg::{
 };
 use lisp::rpc::{DEFAULT_MAX_FRAME_BYTES, DEFAULT_RPC_ENTRY, RpcTransport, serve_http_rpc};
 use lisp::stdlib_cache::{
-    atomic_temp_dump_path, clean_cache, ensure_unpacked, maybe_spawn_background_warm,
-    repl_history_path, resolve_cache_root, try_acquire_warm_lock,
+    atomic_temp_dump_path, clean_cache, ensure_unpacked, is_compatible_dump_file,
+    maybe_spawn_background_warm, repl_history_path, resolve_cache_root, try_acquire_warm_lock,
 };
 use lisp::{BootstrapMode, ConcurrencyMode, Engine, EngineConfig, Error};
 
@@ -1441,13 +1441,18 @@ pub fn run_cli(raw_args: &[OsString]) -> i32 {
             };
             let _lock_guard = if dump_out.is_none() {
                 match try_acquire_warm_lock(&layout.version_root) {
-                    Some(g) => Some(g),
-                    None => {
+                    Ok(Some(guard)) => Some(guard),
+                    Ok(None) if is_compatible_dump_file(&layout.pdmp_path) => {
                         if !quiet {
                             println!("{}", layout.pdmp_path.display());
                         }
                         return 0;
                     }
+                    Ok(None) => {
+                        eprintln!("elisp: cache warm in progress for {}", layout.pdmp_path.display());
+                        return 1;
+                    }
+                    Err(err) => return exit_for_error(&err),
                 }
             } else {
                 None

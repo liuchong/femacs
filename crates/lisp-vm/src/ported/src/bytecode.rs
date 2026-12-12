@@ -61,47 +61,6 @@ use crate::common::*;
 
 const _: () = ();
 
-#[inline(always)]
-fn call_ic_lookup(pc: usize, sym: usize, epoch: u64) -> Option<crate::jit::BytecodeCallIcEntry> {
-    crate::jit::bytecode_call_ic_lookup(pc, sym, epoch)
-}
-
-#[inline(always)]
-fn call_ic_store(pc: usize, sym: usize, epoch: u64, kind: u8, target: usize, template: isize) {
-    crate::jit::bytecode_call_ic_store(pc, sym, epoch, kind, target, template)
-}
-
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-fn call_ic_store_closure(
-    pc: usize,
-    sym: usize,
-    epoch: u64,
-    kind: u8,
-    target: usize,
-    template: isize,
-    bytestr: usize,
-    vector: usize,
-    bytestr_data: *const u8,
-    vectorp: *const Lisp_Object,
-    const_len: ptrdiff_t,
-    bytestr_len: ptrdiff_t,
-) {
-    crate::jit::bytecode_call_ic_store_closure(
-        pc,
-        sym,
-        epoch,
-        kind,
-        target,
-        template,
-        bytestr,
-        vector,
-        bytestr_data,
-        vectorp,
-        const_len,
-        bytestr_len,
-    )
-}
 // [U1] ../lib/include/stdio.rs imported via common
 // [U1] ../lib/include/string.rs imported via common
 // [U1] include/lisp.rs imported via common
@@ -1346,7 +1305,7 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 		    {
 		      let tv = XFIXNUM (tmpl_obj);
 		      let (leaf_op, leaf_param) = crate::jit::classify_bc_leaf (tv, bytestr, vector, bytestr_data as *const u8, vectorp as *const Lisp_Object);
-		      (*jit_state).record_bytestr_bloom (bytestr);
+		      (*jit_state).register_bytecode_string (bytestr);
 		      (*jit_state).closure_meta[((fun as usize) >> 4) & 63] = crate::jit::ClosureFastMeta {
 			epoch: ic_ep,
 			fun: fun as usize,
@@ -1663,7 +1622,7 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 		  if next_max <= (u16::MAX as EMACS_INT)
 		    {
 		      let (leaf_op, leaf_param) = crate::jit::classify_bc_leaf (tmpl_val, next_bs, next_vec, next_bs_data as *const u8, next_vecp as *const Lisp_Object);
-		      (*jit_state).record_bytestr_bloom (next_bs);
+		      (*jit_state).register_bytecode_string (next_bs);
 		      (*jit_state).closure_meta[cm_idx] = crate::jit::ClosureFastMeta {
 			epoch: ic_epoch,
 			fun: call_fun as usize,

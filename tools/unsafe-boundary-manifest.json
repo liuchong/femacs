@@ -296,6 +296,13 @@
       "invariant": "Buffers allocated by femacs_tty_encode_* match Vec::from_raw_parts capacity == len and are freed exactly once via femacs_tty_free_buf",
       "ownership": "Owned UTF-8/unibyte buffers transferred briefly to term.rs before copying into Lisp strings and releasing"
     },
+    "crates/lisp-vm/src/dump_identity.rs": {
+      "boundary_class": "os_platform_ffi_bridge",
+      "caller": "Portable dump writer and loader, and the standalone cache header check",
+      "failure_path": "Unidentified images prevent dump creation and cause cached dumps to be rejected",
+      "invariant": "Dyld provides the loaded 64-bit header and validated load commands for image zero, and command parsing stays within those bytes",
+      "ownership": "Dyld retains the executable mapping for the life of the process; the fingerprint code only borrows it"
+    },
     "platform/android/vulkan/src/jni_bridge.rs": {
       "boundary_class": "os_platform_ffi_bridge",
       "caller": "Android JVM FemacsVulkanSurface JNI native hooks",

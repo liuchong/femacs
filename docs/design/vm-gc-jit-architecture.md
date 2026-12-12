@@ -44,7 +44,7 @@ Previously, `isolate_vm` isolated `VmGlobal<T>`, roots, and nonlocal state insid
 | State Component | Under `feature = "isolate_vm"` (`NoGil` & `Gil`) | Under Non-`isolate_vm` Editor Builds |
 | --- | --- | --- |
 | `IsolateGcState` | Embedded directly in `IsolateContext.gc`; accessed lock-free via short-scoped `current_isolate_gc_ptr()` | Thread-safe VM-lock-owned `UnsafeCell<IsolateGcState>` |
-| `IsolateJitState` | Embedded directly in `IsolateContext.jit`; holds `JitDispatchTable`, `JitCodeSlab`, `BYTECODE_CALL_IC`, `function_def_epoch`, OSR map, and JIT stats | VM-lock-owned `UnsafeCell<IsolateJitState>` |
+| `IsolateJitState` | Embedded directly in `IsolateContext.jit`; holds `JitDispatchTable`, `JitCodeSlab`, the interpreter's closure metadata cache, `function_def_epoch`, OSR map, and JIT stats | VM-lock-owned `UnsafeCell<IsolateJitState>` |
 | `JitCodeSlab` | Bump-allocated W^X (`MAP_JIT` per-thread write window on macOS; monotonic page-sealed `RW -> RX` pages on Unix/Windows, never flipping active RX pages back to RW) owned per isolate and freed deterministically on teardown/`Drop` | Process-scoped `JitCodeSlab` owned by single VM instance |
 | Helper Telemetry & Atomics | Stored inside `IsolateGcState` / `IsolateJitState` with plain non-atomic counters; borrows never span Lisp/JIT/GC re-entry or isolate switches | Plain counters under VM lock |
 
@@ -125,7 +125,7 @@ The initial Cranelift Tier-1 prototype suffered two architectural penalties on f
   Bytecode Entry / Back-Edge
      │
      ├──► Tier 0: Fast Bytecode Interpreter (`exec_byte_code`)
-     │       • Per-isolate `BYTECODE_CALL_IC` (no OS TLS, caches target + jit_entry)
+     │       • Per-isolate closure metadata cache for bytecode and constant slots
      │       • Preserves fused fixnum loop superinstructions
      │       • Backward branch `quitcounter` wrap ─► triggers OSR compilation of hot loops
      │
@@ -170,13 +170,17 @@ The initial Cranelift Tier-1 prototype suffered two architectural penalties on f
    - In `exec_byte_code`, when backward branches trigger periodic checks (and `allow_osr` threshold e.g. 2 `quitcounter` wraps = 512 iterations on a loop header PC), `try_execute_osr(fun, target_pc, frame_base, top)` looks up or compiles a loop-entry OSR JIT stub parameterized by active stack depth `sp_depth`.
    - Inside `exec_byte_code`, stack slots stay directly in `frame_base[0..max_stack]`; on OSR return, `top`, `pc`, and return value synchronize cleanly back to `exec_byte_code` (handling normal loop exit or early `Breturn` cleanly via an OSR exit status tag).
 5. **Bytecode Interpreter (`Bcall`) Zero-JIT Parity**:
-   - Keep `BYTECODE_CALL_IC` inside `IsolateJitState` (indexed directly without OS TLS lookups).
-   - Skip `current_function_def_epoch()` atomic `Acquire` when `!BARE_SYMBOL_P(original_fun)`.
-   - When `ic_hit` yields a `BYTECODE` closure with cached JIT entry (`entry.jit_entry`), dispatch directly to `invoke_jit_entry` (or `leaf_entry`) without secondary table lookups; when `FEMACS_JIT=0`, fall directly to `'setup_frame` with zero extra epoch or `is_jit_enabled()` branches per call.
+   - Cache resolved closure layout and leaf classification by closure identity and the isolate's current function-definition epoch.
+   - Register cached bytecode strings by identity so ordinary string updates avoid scanning native dispatch and OSR tables. GC rebuilds the index from live native entries after clearing interpreter metadata.
+   - Resolve native code through the JIT dispatch table when JIT is enabled. Native call-site caches reuse compiled targets, while cold lexical targets enter the interpreter and follow the usual promotion threshold.
 
 ---
 
 ## 6. Compatibility, Telemetry & Quality Gates
+
+Standalone portable dumps match the VM source fingerprint and the linked
+executable image because relocations address native code and data. A different
+image causes automatic cache startup to cold-boot before applying relocations.
 
 - All changes must preserve 100% pass rates on:
   - Bytecode, `eval`, closure, undo, GC, bignum, `debug-on-next-call`, `backtrace`, advice, and thread ERT suites.

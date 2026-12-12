@@ -16,6 +16,7 @@ use core::ffi::c_void;
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use crate::common::*;
+use crate::gc_engine::FxPtrSet;
 
 #[cfg(feature = "cranelift_jit")]
 pub use runtime::JitEntryFn;
@@ -36,42 +37,6 @@ pub(crate) struct IcCompileMeta {
     pub max_stack: usize,
     pub leaf_shape: u8,
     pub leaf_param: i64,
-}
-
-/// Monotonic slot in [`IsolateJitState`] entry table for bytecode call-site inline caching.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BytecodeCallIcEntry {
-    pub pc: usize,
-    pub sym: usize,
-    pub epoch: u64,
-    pub target: usize,
-    pub template: isize,
-    pub max_stack: isize,
-    pub kind: u8,
-    pub bytestr: usize,
-    pub vector: usize,
-    pub bytestr_data: *const u8,
-    pub vectorp: *const Lisp_Object,
-    pub const_len: ptrdiff_t,
-    pub bytestr_len: ptrdiff_t,
-}
-
-impl BytecodeCallIcEntry {
-    pub(crate) const EMPTY: Self = Self {
-        pc: 0,
-        sym: 0,
-        epoch: 0,
-        target: 0,
-        template: 0,
-        max_stack: -1,
-        kind: 0,
-        bytestr: 0,
-        vector: 0,
-        bytestr_data: core::ptr::null(),
-        vectorp: core::ptr::null(),
-        const_len: 0,
-        bytestr_len: 0,
-    };
 }
 
 pub(crate) const BC_LEAF_NONE: u8 = 0;
@@ -163,14 +128,6 @@ pub(crate) unsafe fn classify_bc_leaf(
         }
         (BC_LEAF_NONE, 0)
     }
-}
-
-#[inline(always)]
-fn bytestr_bloom_mask(bytestr: Lisp_Object) -> u64 {
-    let x = (bytestr as usize as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    let b1 = ((x >> 24) & 63) as u32;
-    let b2 = ((x >> 40) & 63) as u32;
-    (1u64 << b1) | (1u64 << b2)
 }
 
 #[cfg(feature = "cranelift_jit")]
@@ -521,14 +478,12 @@ impl JitDispatchTable {
         evicted
     }
 
-    fn bloom_bits(&self) -> u64 {
-        let mut mask = 0u64;
+    fn register_bytecode_strings(&self, strings: &mut FxPtrSet) {
         for slot in &self.slots {
             if !matches!(slot.state, DispatchSlotState::Empty | DispatchSlotState::Tombstone) {
-                mask |= bytestr_bloom_mask(slot.bytestr_obj);
+                strings.insert(slot.bytestr_obj as usize);
             }
         }
-        mask
     }
 }
 
@@ -827,14 +782,12 @@ impl OsrDispatchTable {
         evicted
     }
 
-    fn bloom_bits(&self) -> u64 {
-        let mut mask = 0u64;
+    fn register_bytecode_strings(&self, strings: &mut FxPtrSet) {
         for slot in &self.slots {
             if !matches!(slot.state, OsrSlotState::Empty | OsrSlotState::Tombstone) {
-                mask |= bytestr_bloom_mask(slot.bytestr_obj);
+                strings.insert(slot.bytestr_obj as usize);
             }
         }
-        mask
     }
 }
 
@@ -1093,14 +1046,12 @@ impl DynLeafTable {
         evicted
     }
 
-    fn bloom_bits(&self) -> u64 {
-        let mut mask = 0u64;
+    fn register_bytecode_strings(&self, strings: &mut FxPtrSet) {
         for slot in &self.slots {
             if !matches!(slot.state, DynLeafSlotState::Empty | DynLeafSlotState::Tombstone) {
-                mask |= bytestr_bloom_mask(slot.bytestr_obj);
+                strings.insert(slot.bytestr_obj as usize);
             }
         }
-        mask
     }
 }
 
@@ -1108,7 +1059,7 @@ impl DynLeafTable {
 pub(crate) struct IsolateJitState {
     pub(crate) function_def_epoch: u64,
     pub(crate) bytestr_mutation_epoch: u64,
-    pub(crate) bytestr_bloom: u64,
+    cached_bytecode_strings: FxPtrSet,
     pub(crate) enabled: bool,
     pub(crate) threshold_override: u64,
     pub(crate) hits: u64,
@@ -1124,7 +1075,6 @@ pub(crate) struct IsolateJitState {
     pub(crate) osr_hits: u64,
     pub(crate) ic_misses: u64,
     pub(crate) active_jit_frames: u32,
-    pub(crate) bytecode_ics: Box<[BytecodeCallIcEntry; 1024]>,
     pub(crate) closure_meta: Box<[ClosureFastMeta; 64]>,
     #[cfg(feature = "cranelift_jit")]
     pub(crate) slab: mem::JitCodeSlab,
@@ -1153,7 +1103,7 @@ impl IsolateJitState {
         Self {
             function_def_epoch: 1,
             bytestr_mutation_epoch: 1,
-            bytestr_bloom: 0,
+            cached_bytecode_strings: FxPtrSet::new(),
             enabled: env_jit_enabled(),
             threshold_override: 0,
             hits: 0,
@@ -1169,7 +1119,6 @@ impl IsolateJitState {
             osr_hits: 0,
             ic_misses: 0,
             active_jit_frames: 0,
-            bytecode_ics: Box::new([BytecodeCallIcEntry::EMPTY; 1024]),
             closure_meta: Box::new([ClosureFastMeta::EMPTY; 64]),
             #[cfg(feature = "cranelift_jit")]
             slab: mem::JitCodeSlab::new(),
@@ -1184,16 +1133,15 @@ impl IsolateJitState {
         }
     }
 
-    #[inline(always)]
-    pub(crate) fn record_bytestr_bloom(&mut self, bytestr: Lisp_Object) {
-        self.bytestr_bloom |= bytestr_bloom_mask(bytestr);
+    #[inline]
+    pub(crate) fn register_bytecode_string(&mut self, bytestr: Lisp_Object) {
+        self.cached_bytecode_strings.insert(bytestr as usize);
     }
 
     /// Idempotently tear down compiled caches, ICs, and mapped executable W^X slabs.
     pub(crate) fn teardown(&mut self) {
-        self.bytecode_ics.fill(BytecodeCallIcEntry::EMPTY);
         self.closure_meta.fill(ClosureFastMeta::EMPTY);
-        self.bytestr_bloom = 0;
+        self.cached_bytecode_strings.clear();
         self.function_def_epoch = self.function_def_epoch.saturating_add(1);
         self.bytestr_mutation_epoch = self.bytestr_mutation_epoch.wrapping_add(1);
         #[cfg(feature = "cranelift_jit")]
@@ -1291,12 +1239,6 @@ unsafe fn invalidate_mutated_bytestr(jit: &mut IsolateJitState, str_obj: Lisp_Ob
             matched = true;
         }
     }
-    for ic in jit.bytecode_ics.iter_mut() {
-        if ic.kind != 0 && ic.bytestr == target {
-            *ic = BytecodeCallIcEntry::EMPTY;
-            matched = true;
-        }
-    }
     #[cfg(feature = "cranelift_jit")]
     {
         if jit
@@ -1321,8 +1263,7 @@ unsafe fn invalidate_mutated_bytestr(jit: &mut IsolateJitState, str_obj: Lisp_Ob
     }
 }
 
-/// Fast-path string mutation hook: checks the 64-bit `bytestr_bloom` filter and only enters cold
-/// invalidation when `str_obj` may be referenced by cached JIT, OSR, IC, or `ClosureFastMeta` state.
+/// Invalidate bytecode caches when a registered code string is mutated.
 #[inline(always)]
 pub(crate) fn on_string_mutated(str_obj: Lisp_Object) {
     // SAFETY: Short-scoped atomic/TLS pointer probe returning `None` before isolate/JIT init.
@@ -1338,8 +1279,7 @@ pub(crate) fn on_string_mutated(str_obj: Lisp_Object) {
     };
     // SAFETY: Non-null active isolate `IsolateJitState` on the VM thread; short-scoped access.
     unsafe {
-        let mask = bytestr_bloom_mask(str_obj);
-        if ((*ptr).bytestr_bloom & mask) == mask {
+        if (*ptr).cached_bytecode_strings.contains(str_obj as usize) {
             invalidate_mutated_bytestr(&mut *ptr, str_obj);
         }
     }
@@ -1352,6 +1292,7 @@ pub(crate) unsafe fn on_gc_before_sweep() {
         let jit = &mut *current_jit_ptr();
         jit.function_def_epoch = jit.function_def_epoch.wrapping_add(1);
         jit.closure_meta.fill(ClosureFastMeta::EMPTY);
+        jit.cached_bytecode_strings.clear();
         #[cfg(feature = "cranelift_jit")]
         {
             if jit.active_jit_frames == 0 {
@@ -1360,13 +1301,9 @@ pub(crate) unsafe fn on_gc_before_sweep() {
             jit.dispatch.sweep_dead(jit.active_jit_frames, &mut jit.retired_call_ics);
             jit.osr_table.sweep_dead(jit.active_jit_frames, &mut jit.retired_call_ics);
             jit.dyn_leaf_table.sweep_dead();
-            jit.bytestr_bloom = jit.dispatch.bloom_bits()
-                | jit.osr_table.bloom_bits()
-                | jit.dyn_leaf_table.bloom_bits();
-        }
-        #[cfg(not(feature = "cranelift_jit"))]
-        {
-            jit.bytestr_bloom = 0;
+            jit.dispatch.register_bytecode_strings(&mut jit.cached_bytecode_strings);
+            jit.osr_table.register_bytecode_strings(&mut jit.cached_bytecode_strings);
+            jit.dyn_leaf_table.register_bytecode_strings(&mut jit.cached_bytecode_strings);
         }
     }
 }
@@ -1464,87 +1401,6 @@ pub(crate) fn bytestr_mutation_epoch_ptr() -> *const u64 {
     unsafe { &raw const (*current_jit_ptr()).bytestr_mutation_epoch }
 }
 
-/// Look up an entry in the active isolate's bytecode call-site inline cache.
-#[inline(always)]
-pub(crate) fn bytecode_call_ic_lookup(
-    pc: usize,
-    sym: usize,
-    epoch: u64,
-) -> Option<BytecodeCallIcEntry> {
-    let idx = (pc >> 2) & 1023;
-    // SAFETY: Short-scoped indexed read from the active isolate's IC table.
-    let entry = unsafe { (*current_jit_ptr()).bytecode_ics[idx] };
-    if entry.kind != 0 && entry.epoch == epoch && entry.pc == pc && entry.sym == sym {
-        Some(entry)
-    } else {
-        None
-    }
-}
-
-/// Store a resolved target into the active isolate's bytecode call-site inline cache.
-#[inline(always)]
-pub(crate) fn bytecode_call_ic_store(
-    pc: usize,
-    sym: usize,
-    epoch: u64,
-    kind: u8,
-    target: usize,
-    template: isize,
-) {
-    bytecode_call_ic_store_closure(
-        pc,
-        sym,
-        epoch,
-        kind,
-        target,
-        template,
-        0,
-        0,
-        core::ptr::null(),
-        core::ptr::null(),
-        0,
-        0,
-    );
-}
-
-/// Store a resolved closure (or subr) with cached bytecode/constants pointers into the bytecode IC.
-#[allow(clippy::too_many_arguments)]
-#[inline(always)]
-pub(crate) fn bytecode_call_ic_store_closure(
-    pc: usize,
-    sym: usize,
-    epoch: u64,
-    kind: u8,
-    target: usize,
-    template: isize,
-    bytestr: usize,
-    vector: usize,
-    bytestr_data: *const u8,
-    vectorp: *const Lisp_Object,
-    const_len: ptrdiff_t,
-    bytestr_len: ptrdiff_t,
-) {
-    let idx = (pc >> 2) & 1023;
-    // SAFETY: Short-scoped indexed write into the active isolate's IC table (`idx < 1024`).
-    unsafe {
-        (*current_jit_ptr()).bytecode_ics[idx] = BytecodeCallIcEntry {
-            pc,
-            sym,
-            epoch,
-            target,
-            template,
-            max_stack: -1,
-            kind,
-            bytestr,
-            vector,
-            bytestr_data,
-            vectorp,
-            const_len,
-            bytestr_len,
-        };
-    }
-}
-
 #[inline(always)]
 pub fn is_jit_enabled() -> bool {
     #[cfg(not(feature = "cranelift_jit"))]
@@ -1611,8 +1467,10 @@ pub unsafe fn try_execute_closure(
             {
                 let thresh = hot_threshold();
                 let jit = &mut *current_jit_ptr();
-                jit.record_bytestr_bloom(bytestr);
                 let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
+                if matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Counting(0)) {
+                    jit.register_bytecode_string(bytestr);
+                }
                 match &mut jit.dispatch.slots[idx].state {
                     DispatchSlotState::Compiled(entry) => {
                         hit_full = entry.full_entry;
@@ -1747,7 +1605,7 @@ pub(crate) unsafe fn lookup_or_compile_dyn_leaf_for_ic(
         let elapsed_ns = t0.elapsed().as_nanos() as u64;
         let jit = &mut *current_jit_ptr();
         jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
-        jit.record_bytestr_bloom(bytestr);
+        jit.register_bytecode_string(bytestr);
         match res {
             Ok(Some((leaf_code, leaf_shape, leaf_param, dyn_sym_cidx))) => {
                 match jit.slab.allocate(&leaf_code) {
@@ -1866,7 +1724,7 @@ pub unsafe fn try_execute_osr(
                 let elapsed_ns = t0.elapsed().as_nanos() as u64;
                 let jit = &mut *current_jit_ptr();
                 jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
-                jit.record_bytestr_bloom(bytestr);
+                jit.register_bytecode_string(bytestr);
                 let artifact = match res {
                     Ok(art) => art,
                     Err(_) => {
@@ -1976,7 +1834,7 @@ unsafe fn compile_and_insert(
     // SAFETY: Owning Lisp thread holds exclusive access to the active isolate's JIT state; no other borrow is live here.
     let jit = unsafe { &mut *current_jit_ptr() };
     jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
-    jit.record_bytestr_bloom(bytestr);
+    jit.register_bytecode_string(bytestr);
 
     let artifact = match res {
         Ok(art) => art,
@@ -2104,7 +1962,7 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
             let code_size = artifact.code.len();
             let jit = &mut *current_jit_ptr();
             jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
-            jit.record_bytestr_bloom(bytestr);
+            jit.register_bytecode_string(bytestr);
             let exec_ptr = jit.slab.allocate(&artifact.code)?;
             let leaf_ptr = if let Some(ref leaf_bytes) = artifact.leaf_code {
                 jit.slab.allocate(leaf_bytes).unwrap_or(core::ptr::null())
@@ -2491,7 +2349,7 @@ mod tests {
 
     #[cfg(feature = "isolate_vm")]
     #[test]
-    fn dual_isolate_same_thread_epoch_and_ic_isolation() {
+    fn dual_isolate_same_thread_epoch_and_closure_cache_isolation() {
         let mut ctx_a = crate::sys::isolate::IsolateContext::new();
         let mut ctx_b = crate::sys::isolate::IsolateContext::new();
 
@@ -2502,15 +2360,17 @@ mod tests {
             assert_eq!(current_function_def_epoch(), 1);
             bump_function_def_epoch();
             assert_eq!(current_function_def_epoch(), 2);
-            bytecode_call_ic_store(0x100, 0x200, 2, 1, 0x300, 1);
-            assert_eq!(
-                bytecode_call_ic_lookup(0x100, 0x200, 2).map(|e| e.target),
-                Some(0x300)
-            );
             record_aot_stats(512, 12_000);
             // SAFETY: Short-scoped snapshot verifying AOT telemetry isolation inside `ctx_a`.
             unsafe {
-                let jit_a = &*current_jit_ptr();
+                let jit_a = &mut *current_jit_ptr();
+                jit_a.register_bytecode_string(0x300 as Lisp_Object);
+                jit_a.closure_meta[0] = ClosureFastMeta {
+                    fun: 0x100,
+                    bytestr: 0x300,
+                    epoch: jit_a.function_def_epoch,
+                    ..ClosureFastMeta::EMPTY
+                };
                 assert_eq!(
                     (jit_a.aot_units, jit_a.aot_bytes, jit_a.aot_compile_ns),
                     (1, 512, 12_000)
@@ -2524,22 +2384,19 @@ mod tests {
                 unsafe { crate::sys::isolate::IsolateScopeGuard::enter(&raw mut *ctx_b) };
             // SAFETY: Short-scoped snapshot verifying `ctx_b` sees zero AOT stats from `ctx_a`.
             unsafe {
-                let jit_b = &*current_jit_ptr();
+                let jit_b = &mut *current_jit_ptr();
+                assert_eq!(jit_b.closure_meta[0].fun, 0);
+                assert!(!jit_b.cached_bytecode_strings.contains(0x300));
+                jit_b.register_bytecode_string(0x400 as Lisp_Object);
                 assert_eq!(
                     (jit_b.aot_units, jit_b.aot_bytes, jit_b.aot_compile_ns),
                     (0, 0, 0)
                 );
             }
             assert_eq!(current_function_def_epoch(), 1);
-            assert!(bytecode_call_ic_lookup(0x100, 0x200, 1).is_none());
             bump_function_def_epoch();
             bump_function_def_epoch();
             assert_eq!(current_function_def_epoch(), 3);
-            bytecode_call_ic_store(0x100, 0x200, 3, 1, 0x400, 2);
-            assert_eq!(
-                bytecode_call_ic_lookup(0x100, 0x200, 3).map(|e| e.target),
-                Some(0x400)
-            );
         }
 
         {
@@ -2547,16 +2404,19 @@ mod tests {
             let _guard_a =
                 unsafe { crate::sys::isolate::IsolateScopeGuard::enter(&raw mut *ctx_a) };
             assert_eq!(current_function_def_epoch(), 2);
-            assert_eq!(
-                bytecode_call_ic_lookup(0x100, 0x200, 2).map(|e| (e.target, e.template)),
-                Some((0x300, 1))
-            );
-            // SAFETY: Single-owner teardown is safe and must remain idempotent across repeat calls.
+            // SAFETY: Checks the re-entered isolate, then simulates the pre-sweep cache reset.
             unsafe {
+                let jit_a = &*current_jit_ptr();
+                assert_eq!(jit_a.closure_meta[0].bytestr, 0x300);
+                assert!(jit_a.cached_bytecode_strings.contains(0x300));
+                assert!(!jit_a.cached_bytecode_strings.contains(0x400));
+                on_gc_before_sweep();
+                let jit_a = &*current_jit_ptr();
+                assert_eq!(jit_a.closure_meta[0].fun, 0);
+                assert!(jit_a.cached_bytecode_strings.is_empty());
                 teardown_current_isolate_jit();
                 teardown_current_isolate_jit();
             }
-            assert!(bytecode_call_ic_lookup(0x100, 0x200, 2).is_none());
         }
     }
 
@@ -2616,8 +2476,8 @@ mod tests {
         // SAFETY: Short-scoped setup on the active test isolate.
         unsafe {
             let jit = &mut *current_jit_ptr();
-            jit.record_bytestr_bloom(bs);
-            jit.record_bytestr_bloom(other_bs);
+            jit.register_bytecode_string(bs);
+            jit.register_bytecode_string(other_bs);
             jit.closure_meta[1] = ClosureFastMeta {
                 epoch: jit.function_def_epoch,
                 fun: 0x1110,
@@ -2630,21 +2490,6 @@ mod tests {
                 max_stack: 2,
                 leaf_op: BC_LEAF_ADD_CONST_SLOT,
                 _pad: 0,
-            };
-            jit.bytecode_ics[2] = BytecodeCallIcEntry {
-                pc: 8,
-                sym: 0,
-                epoch: jit.function_def_epoch,
-                target: 0x1110,
-                template: 0x101,
-                max_stack: 2,
-                kind: 2,
-                bytestr: bs as usize,
-                vector: vec as usize,
-                bytestr_data: core::ptr::null(),
-                vectorp: core::ptr::null(),
-                const_len: 1,
-                bytestr_len: 4,
             };
             let d_idx = jit.dispatch.find_or_insert_index(bs, vec, 0x101);
             jit.dispatch.slots[d_idx].state = DispatchSlotState::Compiled(CompiledDispatchEntry {
@@ -2699,7 +2544,6 @@ mod tests {
         unsafe {
             let jit = &mut *current_jit_ptr();
             assert_eq!(jit.closure_meta[1].fun, 0);
-            assert_eq!(jit.bytecode_ics[2].kind, 0);
             assert!(jit.dispatch.find_slot_index(bs, vec, 0x101).is_none());
             assert!(jit.osr_table.find_slot_index(bs, vec, 2, 1).is_none());
             assert!(jit.dyn_leaf_table.lookup(bs, vec, sym).is_none());

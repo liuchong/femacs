@@ -184,7 +184,7 @@ fn case_engine_corrupt_pdmp_fallback_corrupt_body() {
     let layout = ensure_unpacked(&cache_root).expect("unpack stdlib cache");
     let pdmp = exe_pdmp_path(&layout.version_root);
     let mut bytes = b"DUMPEDGNUEMACS\x00\x00".to_vec();
-    bytes.extend_from_slice(&lisp::vm::VM_BUILD_FINGERPRINT);
+    bytes.extend_from_slice(lisp::vm::portable_dump_fingerprint().expect("test executable fingerprint"));
     bytes.extend_from_slice(&[0xFF; 128]);
     fs::write(&pdmp, bytes).expect("write valid-magic corrupt-body pdmp");
 
@@ -555,12 +555,19 @@ fn current_macos_footprint_and_malloc_kib() -> Option<(f64, f64)> {
             footprint_kib = parse_vmmap_size_kib(rest.trim());
         } else if trimmed.starts_with("MALLOC ZONE") {
             in_zones = true;
-        } else if in_zones && trimmed.starts_with("TOTAL") {
-            let cols: Vec<&str> = trimmed.split_whitespace().collect();
-            if cols.len() >= 10 {
-                live_malloc_kib = parse_vmmap_size_kib(cols[6]);
+        } else if in_zones {
+            if trimmed.is_empty() && live_malloc_kib.is_some() {
+                break;
             }
-            in_zones = false;
+            let cols: Vec<&str> = trimmed.split_whitespace().collect();
+            if let Some(allocated_kib) = cols.get(6).and_then(|col| parse_vmmap_size_kib(col)) {
+                if cols[0] == "TOTAL" {
+                    live_malloc_kib = Some(allocated_kib);
+                    break;
+                }
+                // A single malloc zone can be listed without a TOTAL row.
+                *live_malloc_kib.get_or_insert(0.0) += allocated_kib;
+            }
         }
     }
     match (footprint_kib, live_malloc_kib) {

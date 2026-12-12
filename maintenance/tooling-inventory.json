@@ -7038,7 +7038,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 173630,
+      "bytes": 174200,
       "decision": "retain",
       "family": "fixture",
       "path": "tools/unsafe-boundary-manifest.json",
@@ -7051,7 +7051,7 @@
       ],
       "reason": "owned pure-Elisp / static tooling input; explicit reader retained",
       "replacement": null,
-      "sha256": "56572309ab3bfa04a35936912047659eef3fd972c25f067dcfb7f55e3edab937",
+      "sha256": "15115fc19fb1f18bdcf9cd8a88e47bdb36a61318b79725b61fb21c22c5e8c0c4",
       "uncertainty": null
     },
     {
@@ -7228,7 +7228,7 @@
       "uncertainty": null
     },
     {
-      "bytes": 29958,
+      "bytes": 30889,
       "decision": "retain",
       "family": "verification",
       "path": "tools/bench-vs-reference-vm.el",
@@ -7241,7 +7241,7 @@
       ],
       "reason": "owned pure-Elisp unified multi-engine VM/GC/JIT/No-GIL superiority benchmark and regression gate; explicit reader retained",
       "replacement": null,
-      "sha256": "746d49161f12796337328ce8e1f7a5a02161f8cc5006d462792c5f60f00eb23b",
+      "sha256": "a76e754df59ddac4efbd56dfc1fe3ddb6d8f4e8ed3ddf62a98c0873b3c9f402c",
       "uncertainty": null
     }
   ],
