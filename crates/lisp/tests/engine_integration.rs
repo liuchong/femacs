@@ -1768,6 +1768,45 @@ fn case_engine_phase3_jit_ic_leaf_osr_and_gc_aba() {
                          (error \"phase3 native caller changed its IC target result\")))
                      (unless (> (plist-get (femacs-jit-status) :compiles) compiled)
                        (error \"phase3 native caller did not promote a hot IC target\"))))))
+             ;; A rejected target retains the normal call path without reopening its IC.
+             (let ((threshold (plist-get (femacs-jit-status) :threshold)))
+               (when (<= 2 threshold 64)
+                 (defalias 'p3-it-rejected
+                   (byte-compile (lambda (x)
+                                   (catch 'p3-it-rejection
+                                     (if (< x 0)
+                                         (throw 'p3-it-rejection 7)
+                                       (+ x 4))))))
+                 (let ((caller (byte-compile
+                                (lambda (n x)
+                                  (let ((i 0) (sum 0))
+                                    (while (< i n)
+                                      (setq sum (+ sum (p3-it-rejected x))
+                                            i (1+ i)))
+                                    sum))))
+                       (gc-cons-threshold most-positive-fixnum))
+                   (garbage-collect)
+                   (femacs-jit-compile caller)
+                   (let ((bailouts (plist-get (femacs-jit-status) :bailouts))
+                         (warmup (+ threshold 2)))
+                     (unless (= (funcall caller warmup -1) (* warmup 7))
+                       (error \"phase3 rejected target lost its catch handler\"))
+                     (unless (> (plist-get (femacs-jit-status) :bailouts) bailouts)
+                       (error \"phase3 test target was not rejected\")))
+                   (let* ((misses (plist-get (femacs-jit-status) :ic-misses))
+                          (result (funcall caller 64 10))
+                          (delta (- (plist-get (femacs-jit-status) :ic-misses) misses)))
+                     (unless (= result 896)
+                       (error \"phase3 rejected target changed its result\"))
+                     ;; Status collection and the surrounding evaluator share the counter.
+                     (unless (< delta 4)
+                       (error \"phase3 native caller kept retrying a rejected target: %S misses\" delta)))
+                   (garbage-collect)
+                   (unless (= (funcall caller 1 -1) 7)
+                     (error \"phase3 rejected target failed after GC\"))
+                   (fset 'p3-it-rejected (byte-compile (lambda (x) (+ x 40))))
+                   (unless (= (funcall caller 1 10) 50)
+                     (error \"phase3 rejected inline cache did not follow fset\")))))
              ;; Dynamic 1-arg leaf + variable-watcher bailout + mutable constants/arglist
              (defvar p3-it-watch 0)
              (defvar p3-it-other 0)
@@ -1996,41 +2035,49 @@ fn case_engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit() {
 fn case_engine_phase4_incremental_major_finalizer_and_eval_leaf_gc_order() {
     let mut eng = Engine::new().expect("engine");
 
-    // 1. Unreachable finalizer must run exactly once on automatic incremental Major GC
-    // (never pinned as a strong root by MajorSeed), and must not re-run on explicit GC.
-    let unreachable_ok = eval_int(
-        &mut eng,
-        "(progn
-           (defvar p4-ut-fin-count 0)
-           (defun p4-ut-fin-cb () (setq p4-ut-fin-count (1+ p4-ut-fin-count)))
-           (setq gc-cons-threshold 1000000 gc-cons-percentage 0.0)
-           (garbage-collect)
-           (make-finalizer #'p4-ut-fin-cb)
-           nil
-           (let ((s 0))
-             (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
-             (setq s (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3))))))
-             (let ((maj (plist-get (femacs-gc-stats) :major-completed))
-                   (before-explicit p4-ut-fin-count))
-               (garbage-collect)
-               (let ((after-explicit p4-ut-fin-count))
-                 (unless (and (>= maj 1) (= before-explicit 1) (= after-explicit 1) (= s 4))
-                   (error \"unexpected unreachable finalizer counts: maj=%S before=%S after=%S s=%S\"
-                          maj before-explicit after-explicit s))
-                 1))))",
-    );
-    assert_eq!(unreachable_ok, 1);
-
-    // 2. Strongly-referenced finalizer must stay alive (count 0) across automatic Major GC,
-    // then run exactly once when dropped. Split across separate top-level `eng.eval` calls with
-    // a conservative-stack scrub in between so unoptimized debug `Fdefvar`/`Fprogn` frames cannot
-    // leave a dead stack spill pinning `p4-ut-keep` across its own teardown.
+    // Drop completed evaluator frames and overwrite dead pointer-shaped stack spills
+    // before judging reachability with the conservative stack scanner.
     #[inline(never)]
     fn scrub_conservative_test_stack() {
         let mut buf = [0u64; 512];
         std::hint::black_box(&mut buf);
     }
 
+    // 1. Unreachable finalizer must run exactly once on automatic incremental Major GC
+    // (never pinned as a strong root by MajorSeed), and must not re-run on explicit GC.
+    assert_eq!(
+        eval_int(
+            &mut eng,
+            "(progn
+               (defvar p4-ut-fin-count 0)
+               (defun p4-ut-fin-cb () (setq p4-ut-fin-count (1+ p4-ut-fin-count)))
+               (setq gc-cons-threshold 1000000 gc-cons-percentage 0.0)
+               (garbage-collect)
+               (make-finalizer #'p4-ut-fin-cb)
+               0)",
+        ),
+        0,
+    );
+    scrub_conservative_test_stack();
+
+    let unreachable_ok = eval_int(
+        &mut eng,
+        "(let ((s 0))
+           (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3)))))
+           (setq s (eval (cons 'progn (cons '(make-vector 2000000 nil) (make-list 1000 '(+ 1 3))))))
+           (let ((maj (plist-get (femacs-gc-stats) :major-completed))
+                 (before-explicit p4-ut-fin-count))
+             (garbage-collect)
+             (let ((after-explicit p4-ut-fin-count))
+               (unless (and (>= maj 1) (= before-explicit 1) (= after-explicit 1) (= s 4))
+                 (error \"unexpected unreachable finalizer counts: maj=%S before=%S after=%S s=%S\"
+                        maj before-explicit after-explicit s))
+               1)))",
+    );
+    assert_eq!(unreachable_ok, 1);
+
+    // 2. Strongly-referenced finalizer must stay alive across automatic Major GC,
+    // then run exactly once when dropped in a separate evaluation.
     let while_live = eval_int(
         &mut eng,
         "(progn

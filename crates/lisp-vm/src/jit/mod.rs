@@ -41,6 +41,13 @@ pub(crate) struct IcCompileMeta {
     pub leaf_param: i64,
 }
 
+#[cfg(feature = "cranelift_jit")]
+pub(crate) enum IcCompileLookup {
+    Pending,
+    Rejected,
+    Compiled(IcCompileMeta),
+}
+
 pub(crate) const BC_LEAF_NONE: u8 = 0;
 pub(crate) const BC_LEAF_IDENTITY: u8 = 1;
 pub(crate) const BC_LEAF_ADD_IMM: u8 = 2;
@@ -1601,20 +1608,24 @@ pub unsafe fn try_execute_closure(
 pub(crate) unsafe fn lookup_compiled_for_ic(
     fun: Lisp_Object,
     args_template: ptrdiff_t,
-) -> Option<IcCompileMeta> {
+) -> IcCompileLookup {
     if !is_jit_enabled() {
-        return None;
+        return IcCompileLookup::Pending;
     }
     // SAFETY: Caller supplies a live fixed-arity lexical `CLOSUREP(fun)` on active Lisp thread.
     unsafe {
         let bytestr = AREF(fun, CLOSURE_CODE as isize);
         let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
         let jit = &mut *current_jit_ptr();
-        let idx = jit.dispatch.find_slot_index(bytestr, vector, args_template)?;
-        let DispatchSlotState::Compiled(entry) = &mut jit.dispatch.slots[idx].state else {
-            return None;
+        let Some(idx) = jit.dispatch.find_slot_index(bytestr, vector, args_template) else {
+            return IcCompileLookup::Pending;
         };
-        Some(IcCompileMeta {
+        let entry = match &mut jit.dispatch.slots[idx].state {
+            DispatchSlotState::Compiled(entry) => entry,
+            DispatchSlotState::Rejected => return IcCompileLookup::Rejected,
+            _ => return IcCompileLookup::Pending,
+        };
+        IcCompileLookup::Compiled(IcCompileMeta {
             full_entry: entry.full_entry,
             leaf_entry: entry.leaf_entry,
             call_ics_ptr: entry
@@ -2055,6 +2066,10 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
                 jit.leaf_compiles += 1;
             }
             let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
+            if matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Rejected) {
+                // Existing generic ICs may have cached this rejection.
+                jit.function_def_epoch = jit.function_def_epoch.wrapping_add(1);
+            }
             if !matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Compiled(_)) {
                 jit.dispatch.compiled_count += 1;
             }

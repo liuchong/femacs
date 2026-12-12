@@ -9,6 +9,7 @@ use core::mem::offset_of;
 use crate::alloc::{Fcons, list1, list2, list3, list4};
 use crate::bytecode::bc_frame;
 use crate::common::*;
+use crate::jit::IcCompileLookup;
 use crate::nonlocal::{
     HostUnwindOutcome, catch_vm_nonlocal_or_host_exit, check_and_propagate_comp_native_exit,
     set_comp_native_exit, set_comp_native_host_exit,
@@ -828,9 +829,8 @@ unsafe extern "C" fn helper_call_ic_miss(
                         if !has_rest && min_args == max_args && nargs as isize == max_args {
                             // Cold targets reach bytecode entry via Ffuncall below,
                             // where they share the normal Tier 1 hotness counter.
-                            if let Some(meta) =
-                                crate::jit::lookup_compiled_for_ic(target, args_template)
-                            {
+                            let lookup = crate::jit::lookup_compiled_for_ic(target, args_template);
+                            if let IcCompileLookup::Compiled(meta) = lookup {
                                 let epoch_now = crate::jit::current_function_def_epoch();
                                 let kind = if !meta.leaf_entry.is_null() {
                                     IC_KIND_LEX_LEAF
@@ -876,6 +876,15 @@ unsafe extern "C" fn helper_call_ic_miss(
                                 }
                             } else if let Some(ic) = cold_tiny_lexical_ic(callee, target, args_template) {
                                 *(*ctx).call_ics.add(ic_idx as usize) = ic;
+                            } else if matches!(lookup, IcCompileLookup::Rejected) {
+                                // A rejected dispatch key cannot auto-promote. Keep normal
+                                // call semantics and let the epoch guard refresh this result.
+                                *(*ctx).call_ics.add(ic_idx as usize) = JitCallSiteIc {
+                                    expected_callee: callee as u64,
+                                    expected_epoch: crate::jit::current_function_def_epoch(),
+                                    kind: IC_KIND_GENERIC,
+                                    ..JitCallSiteIc::EMPTY
+                                };
                             }
                         }
                     } else if nargs == 1
