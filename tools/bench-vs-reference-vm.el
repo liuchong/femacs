@@ -5,6 +5,8 @@
 ;; reference binary across interpreted, 0-GC, bytecode (JIT=1 and JIT=0),
 ;; GC telemetry, and 4-core No-GIL parallel scaling workloads.
 ;; Strictly uses core Elisp only so either `femacs` or `elisp` can execute it.
+;; Pass --workloads-only to run the workload comparisons and JIT cache
+;; regression without the original VM microbenchmarks and No-GIL gate.
 
 ;;; Code:
 
@@ -158,6 +160,184 @@
 (defun p4-bvr--mk-bc-b5 (n)
   (format "(progn (require 'bytecomp) (let ((drv (byte-compile (lambda (k) (let ((i 0) (s 0)) (while (< i k) (setq s (+ s i) i (1+ i))) s))))) (funcall drv 2000) (let ((t0 (float-time)) (r (funcall drv %d))) (princ (format \"BENCH_MS=%%.3f\\nBENCH_RESULT=%%S\\n\" (* (- (float-time) t0) 1000.0) r)))))" n))
 
+(defun p4-bvr--workload-utf16 (text)
+  "Construct UTF-16LE from TEXT a code unit at a time."
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (mapc (lambda (code)
+            (if (< code #x10000)
+                (insert (unibyte-string (logand code #xff) (ash code -8)))
+              (let ((scalar (- code #x10000)))
+                (insert (unibyte-string (logand (ash scalar -10) #xff)
+                                        (+ #xd8 (ash scalar -18))
+                                        (logand scalar #xff)
+                                        (+ #xdc (logand (ash scalar -8) 3)))))))
+          (string-to-list text))
+    (buffer-string)))
+
+(defun p4-bvr--prepare-workload (workload)
+  "Prepare deterministic input for WORKLOAD and return the timed operation."
+  (pcase workload
+    ((or 'utf16-small-strings 'utf16-bulk)
+     (let ((text (mapconcat #'identity
+                            (make-list 12000 "value = (42 + λ + 中 + 😀);\n") ""))
+           (encode (if (eq workload 'utf16-small-strings)
+                       #'p4-bvr--workload-utf16
+                     (lambda (s) (encode-coding-string s 'utf-16le-unix)))))
+       (lambda ()
+         (let ((bytes (funcall encode text)))
+           (list (length bytes) (secure-hash 'sha256 bytes))))))
+    ('compile
+     (require 'bytecomp)
+     (lambda ()
+       (let ((total 0))
+         (dotimes (i 600 total)
+           (let ((fun (byte-compile
+                       `(lambda (x)
+                          (let ((n (+ x ,i)))
+                            (when (>= n 0) (logand n 255)))))))
+             (setq total (+ total (funcall fun i))))))))
+    ('buffer-edits
+     (let ((text (mapconcat #'identity
+                            (make-list 20000 "INFO request=abc status=200\n") "")))
+       (lambda ()
+         (with-temp-buffer
+           (insert text)
+           (goto-char (point-min))
+           (let ((count 0))
+             (while (re-search-forward "request=[a-z]+" nil t)
+               (replace-match "request=masked-id" t t)
+               (setq count (1+ count)))
+             (list count (secure-hash 'sha256 (current-buffer))))))))
+    ('json
+     (let ((text (concat "[" (mapconcat #'identity
+                                        (make-list 16000 "[42,\"widget\",true,null]") ",")
+                         "]")))
+       (lambda ()
+         (let* ((records (json-parse-string text))
+                (encoded (json-serialize records)))
+           (list (length records) (secure-hash 'sha256 encoded))))))
+    ('mixed-allocation
+     (lambda ()
+       (let ((working-set (make-hash-table :size 4096))
+             (total 0))
+         (dotimes (i 400000)
+           (let* ((key (logand i 4095))
+                  (previous (gethash key working-set)))
+             (when previous
+               (setq total (+ total (car (aref previous 0)))))
+             (puthash key (vector (list i (1+ i)) key) working-set)))
+         (list (hash-table-count working-set) total))))
+    (_ (error "Unknown VM workload %S" workload))))
+
+(defun p4-bvr--run-workload (workload)
+  (let* ((operation (p4-bvr--prepare-workload workload))
+         (start (float-time))
+         (result (funcall operation))
+         (ms (* 1000.0 (- (float-time) start))))
+    (princ (format "BENCH_MS=%.3f\nBENCH_RESULT=%S\n" ms result))))
+
+(defun p4-bvr--fresh-string-ms ()
+  (p4-bvr--median
+   (cl-loop repeat 3 collect
+            (let ((gc-cons-threshold most-positive-fixnum)
+                  (start (float-time))
+                  last)
+              (dotimes (_ 150000)
+                (setq last (unibyte-string 65 255)))
+              (prog1 (* 1000.0 (- (float-time) start))
+                (unless (and (= (length last) 2) (= (aref last 0) 65)
+                             (= (aref last 1) 255) (not (multibyte-string-p last)))
+                  (error "Wrong unibyte-string bytes")))))))
+
+(defun p4-bvr--run-string-cache-check ()
+  (require 'bytecomp)
+  (let* ((template (byte-compile (lambda (x) (+ x 3))))
+         (code (aref template 1))
+         (constants (aref template 2))
+         (extra 4096)
+         live)
+    (femacs-jit-compile template)
+    (garbage-collect)
+    (let ((baseline (plist-get (femacs-jit-status) :cached))
+          (small-ms (p4-bvr--fresh-string-ms)))
+      (dotimes (_ extra)
+        (let ((fun (make-byte-code (aref template 0) (copy-sequence code)
+                                   constants (aref template 3))))
+          (push fun live)
+          (femacs-jit-compile fun)))
+      (garbage-collect)
+      (let ((cached (plist-get (femacs-jit-status) :cached))
+            (large-ms (p4-bvr--fresh-string-ms)))
+        (unless (and (> baseline 0) (>= cached extra)
+                     (= (length live) extra) (= (funcall template 0) 3))
+          (error "Bytecode cache was not populated: %S -> %S" baseline cached))
+        (princ (format "BENCH_RESULT=(%d %d %.3f %.3f)\n"
+                       baseline cached small-ms large-ms))))))
+
+(defun p4-bvr--workload-expression (script form)
+  (prin1-to-string `(progn (load ,script nil t) ,form)))
+
+(defun p4-bvr--check-string-cache (script binary env label)
+  (let* ((probe (p4-bvr--workload-expression script '(p4-bvr--run-string-cache-check)))
+         (result (plist-get (p4-bvr--eval-expr binary env probe) :result)))
+    (unless (and (listp result) (= (length result) 4) (cl-every #'numberp result))
+      (p4-bvr--die "%s did not return string cache timings: %S" label result))
+    (pcase-let ((`(,small ,large ,small-ms ,large-ms) result))
+      (let ((ratio (/ large-ms (max small-ms 0.01))))
+        ;; A generous relative allowance isolates cache-dependent scaling from
+        ;; ordinary timing noise and avoids architecture-specific absolutes.
+        (when (> ratio 5.0)
+          (p4-bvr--die "%s fresh string construction %.2fx slower with %d cached units (limit 5.0x)"
+                       label ratio large))
+        (format "  String cache (%s): %d -> %d units, %.2f -> %.2f ms (%.2fx), PASS"
+                label small large small-ms large-ms ratio)))))
+
+(defun p4-bvr--workload-report (script binaries)
+  (let (lines utf16-result)
+    (push (format "Workloads (%s, three trials per engine, median inner wall time)"
+                  system-configuration)
+          lines)
+    (dolist (workload '(utf16-small-strings utf16-bulk compile buffer-edits json mixed-allocation))
+      (message "[%s] Benchmarking %s" (format-time-string "%FT%T%z") workload)
+      (let ((expr (p4-bvr--workload-expression script `(p4-bvr--run-workload ',workload)))
+            (samples (make-hash-table :test #'equal))
+            result)
+        (dotimes (trial 3)
+          (dolist (engine (if (= trial 1) (reverse binaries) binaries))
+            (pcase-let* ((`(,label ,binary ,env) engine)
+                         (run (p4-bvr--eval-expr binary env expr))
+                         (value (plist-get run :result))
+                         (ms (plist-get run :bench-ms)))
+              (unless (and value (numberp ms) (> ms 0)
+                           (or (null result) (equal result value)))
+                (p4-bvr--die "%s %s invalid result: expected %S, got %S"
+                             label workload result run))
+              (setq result value)
+              (push ms (gethash label samples)))))
+        (pcase workload
+          ('utf16-small-strings (setq utf16-result result))
+          ('utf16-bulk
+           (unless (equal utf16-result result)
+             (p4-bvr--die "UTF-16LE implementations disagree: %S vs %S" utf16-result result))))
+        (let ((ref-ms (max 0.01 (p4-bvr--median (gethash "ref" samples)))))
+          (push (format "  %-20s %s  result=%S" workload
+                        (mapconcat
+                         (lambda (engine)
+                           (let* ((label (car engine))
+                                  (ms (p4-bvr--median (gethash label samples))))
+                             (format "%s=%.2f ms (%.2fx)" label ms (/ ms ref-ms))))
+                         binaries " | ")
+                        result)
+                lines))))
+    (dolist (engine (cdr binaries))
+      (pcase-let ((`(,label ,binary ,env) engine))
+        (message "[%s] Checking fresh strings against %s JIT cache size"
+                 (format-time-string "%FT%T%z") label)
+        (push (p4-bvr--check-string-cache script binary env label) lines)))
+    (push "BENCH_VM_WORKLOADS_PASS" lines)
+    (nreverse lines)))
+
 (defun p4-bvr--check-gc (binary env-ov lines)
   (let* ((expr "(progn (setq lexical-binding t) (defun bvr--gc-loop (n) (let ((f (lambda (x) (+ x 1))) (i 0) (s 0)) (while (< i n) (setq s (funcall f i) i (1+ i))) s)) (femacs-gc-reset-stats) (let ((r (bvr--gc-loop 120000))) (princ (format \"BENCH_RESULT=%S\\nGC_STAT=%S\\n\" r (femacs-gc-stats)))))")
          (r (p4-bvr--eval-expr binary env-ov expr))
@@ -196,7 +376,15 @@
             lines)
       lines)))
 
-(defun p4-bvr--main (argv)
+(defun p4-bvr--emit-report (lines out-path)
+  (let ((report (concat (mapconcat #'identity lines "\n") "\n")))
+    (princ report)
+    (when out-path
+      (make-directory (file-name-directory out-path) t)
+      (with-temp-file out-path
+        (insert report)))))
+
+(cl-defun p4-bvr--main (argv)
   (let* ((script-file (expand-file-name load-file-name))
          (repo (directory-file-name (file-name-directory (directory-file-name (file-name-directory script-file)))))
          (femacs (expand-file-name "build/terminal/port/src/emacs" repo))
@@ -207,6 +395,7 @@
                   "/opt/homebrew/bin/emacs"))
          (cache-dir (expand-file-name "build/phase4-bench/elisp-cache" repo))
          (out-path nil)
+         (workloads-only nil)
          (args argv))
     (while args
       (let ((tok (pop args)))
@@ -216,6 +405,7 @@
          ((equal tok "--ref") (setq ref (expand-file-name (pop args))))
          ((equal tok "--cache-dir") (setq cache-dir (expand-file-name (pop args))))
          ((equal tok "--out") (setq out-path (expand-file-name (pop args))))
+         ((equal tok "--workloads-only") (setq workloads-only t))
          (t (p4-bvr--die "Unknown option: %s" tok)))))
     (dolist (bin (list femacs elisp ref))
       (unless (file-executable-p bin)
@@ -232,6 +422,11 @@
            (el-jit1 (list (concat "LISP_CACHE_DIR=" cache-dir) "LISP_NO_AUTO_WARM=1" "FEMACS_JIT=1" "LC_ALL=C"))
            (el-jit0 (list (concat "LISP_CACHE_DIR=" cache-dir) "LISP_NO_AUTO_WARM=1" "FEMACS_JIT=0" "LC_ALL=C"))
            (ref-env '("LC_ALL=C"))
+           (workload-lines
+            (p4-bvr--workload-report
+             script-file (list (list "ref" ref ref-env)
+                               (list "femacs" femacs fe-jit1)
+                               (list "elisp" elisp el-jit1))))
            (lines nil)
            (delta-lines nil)
            (jit-lines nil)
@@ -252,6 +447,8 @@
              (list "Bytecode B4 dynamic JIT=1 (5M)" 'inner (p4-bvr--mk-bc-b4 5000000) fe-jit1 el-jit1 85.0 0.84)
              (list "Bytecode B5 pure-int JIT=1 (20M)" 'inner (p4-bvr--mk-bc-b5 20000000) fe-jit1 el-jit1 7.5 0.08)
              (list "Bytecode B5 pure-int JIT=0 (20M)" 'inner (p4-bvr--mk-bc-b5 20000000) fe-jit0 el-jit0 7.5 0.08))))
+      (when workloads-only
+        (cl-return-from p4-bvr--main (p4-bvr--emit-report workload-lines out-path)))
       (push "====================================================================================================" lines)
       (push (format "%-34s | %9s | %9s (%5s) | %9s (%5s) | %s"
                     "Benchmark" "Ref(ms)" "femacs" "F/R" "elisp" "E/R" "Status")
@@ -318,13 +515,9 @@
       (push (format "  Host profile: %s (abs-cap=%s; ratio/GC/No-GIL gates enforced strictly)"
                     system-configuration (if enforce-abs "enforced" "arm64-only"))
             lines)
-      (push "BENCH_VS_REFERENCE_VM_ALL_PASS" lines)
-      (let ((report (mapconcat #'identity (nreverse lines) "\n")))
-        (princ (concat report "\n"))
-        (when out-path
-          (make-directory (file-name-directory out-path) t)
-          (with-temp-file out-path
-            (insert report "\n")))))))
+      (p4-bvr--emit-report
+       (append (nreverse lines) workload-lines '("BENCH_VS_REFERENCE_VM_ALL_PASS"))
+       out-path))))
 
 (when (and noninteractive
            load-file-name
