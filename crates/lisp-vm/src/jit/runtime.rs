@@ -30,6 +30,7 @@ pub const IC_KIND_EMPTY: u8 = 0;
 pub const IC_KIND_LEX_LEAF: u8 = 1;
 pub const IC_KIND_LEX_FULL: u8 = 2;
 pub const IC_KIND_DYN_LEAF: u8 = 3;
+pub const IC_KIND_GENERIC: u8 = 4;
 
 pub const TINY_LEAF_NONE: u8 = 0;
 pub const TINY_LEAF_ADD_IMM: u8 = 1;
@@ -749,6 +750,15 @@ unsafe extern "C" fn helper_call_ic_miss(
                 } else {
                     Qnil()
                 };
+                if SUBRP(target) {
+                    // Keep using Ffuncall for this target without probing for native code again.
+                    *(*ctx).call_ics.add(ic_idx as usize) = JitCallSiteIc {
+                        expected_callee: callee as u64,
+                        expected_epoch: crate::jit::current_function_def_epoch(),
+                        kind: IC_KIND_GENERIC,
+                        ..JitCallSiteIc::EMPTY
+                    };
+                }
                 if CLOSUREP(target) {
                     let tmpl = AREF(target, CLOSURE_ARGLIST as isize);
                     if FIXNUMP(tmpl) {

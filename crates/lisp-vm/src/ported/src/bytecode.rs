@@ -1470,7 +1470,7 @@ unsafe fn exec_byte_code_inner (mut fun: Lisp_Object, mut args_template: ptrdiff
 	}
       else
 	{
-	  if ! jit_on && ! BYTE_CODE_SAFE! () && call_nargs == 1
+	  if ! BYTE_CODE_SAFE! () && call_nargs == 1
 	    {
 	      let mut fast_fun: Lisp_Object = *top;
 	      if BARE_SYMBOL_P (fast_fun)

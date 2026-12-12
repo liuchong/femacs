@@ -173,6 +173,24 @@ The initial Cranelift Tier-1 prototype suffered two architectural penalties on f
    - Cache resolved closure layout and leaf classification by closure identity and the isolate's current function-definition epoch.
    - Register cached bytecode strings by identity so ordinary string updates avoid scanning native dispatch and OSR tables. GC rebuilds the index from live native entries after clearing interpreter metadata.
    - Resolve native code through the JIT dispatch table when JIT is enabled. Native call-site caches reuse compiled targets, while cold lexical targets enter the interpreter and follow the usual promotion threshold.
+   - Automatic Tier 1, dynamic leaf, and OSR compilation share one per-isolate
+     allowance. A 16 ms burst admits early hot code, then compilation is metered
+     at one thirty-second of elapsed time. Failed attempts consume the allowance.
+     A temporarily deferred function keeps its hotness and can compile later.
+     The next 63 eligible attempts skip the clock after a budget rejection.
+     A positive `FEMACS_JIT_THRESHOLD` explicitly selects fixed-threshold
+     behavior for diagnostics. Eager compilation and AOT are independent of
+     automatic admission.
+   - Native loops keep the periodic check counter in a register and publish it
+     before native nested calls. When the interpreter has a fused fixnum sum
+     for the exact bytecode shape, native code transfers control to the loop
+     header with the original stack values. Overflow and non-fixnum operands
+     continue through the normal arithmetic fallback.
+     The interpreter's zero-frame leaf paths also remain available with JIT
+     enabled.
+   - Native call sites record built-in targets that need generic invocation.
+     The callee and epoch guards allow reuse without repeating native target
+     resolution, while invocation still goes through the normal generic path.
 
 ---
 
@@ -181,6 +199,11 @@ The initial Cranelift Tier-1 prototype suffered two architectural penalties on f
 Standalone portable dumps match the VM source fingerprint and the linked
 executable image because relocations address native code and data. A different
 image causes automatic cache startup to cold-boot before applying relocations.
+
+`tools/bench-vs-reference-vm.el --jit-only` compares the default and disabled
+JIT modes on the same standalone binary. It checks exact results, child CPU
+time for a single compilation process with many short-lived closures, and
+steady-state elapsed time for an explicitly compiled fixnum sum.
 
 - All changes must preserve 100% pass rates on:
   - Bytecode, `eval`, closure, undo, GC, bignum, `debug-on-next-call`, `backtrace`, advice, and thread ERT suites.

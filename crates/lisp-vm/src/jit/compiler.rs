@@ -39,7 +39,7 @@ use super::runtime::{
     H_CALL_N, H_CALL_SELF, H_CAR_SLOW, H_CDR_SLOW, H_CMP_SLOW, H_CONCAT_N, H_CONS, H_EQ_SLOW,
     H_EQUAL, H_FSET_FN, H_GET_PROP, H_INSERT_N, H_LENGTH, H_LIST_N, H_MEMQ, H_NTH, H_SAFEPOINT,
     H_SET_FN, H_SUBSTRING, H_SYMBOL_FUNCTION, H_SYMBOL_VALUE, H_UNBIND, H_VARBIND, H_VARREF,
-    H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
+    H_VARSET, IC_KIND_DYN_LEAF, IC_KIND_EMPTY, IC_KIND_GENERIC, IC_OFF_DYN_ARG_SYM, IC_OFF_DYN_SYM_SLOT_PTR,
     IC_OFF_EXPECTED_CALLEE, IC_OFF_EXPECTED_EPOCH, IC_OFF_KIND, IC_OFF_LEAF_ENTRY,
     IC_OFF_LEAF_PARAM, IC_OFF_LEAF_SHAPE, IC_OFF_TARGET_CLOSURE, IC_OFF_TARGET_VECTORP, IC_SIZE,
     OSR_EXIT_CONTINUE, OSR_EXIT_RETURN, SYM_OFF_BITS, SYM_OFF_VAL, SYM_REDIRECT_AND_TRAP_MASK_I64,
@@ -253,6 +253,32 @@ struct VerifiedBytecode {
     max_depth: usize,
     entry_idx: usize,
     has_backedge_to_entry: bool,
+}
+
+/// Locate a loop that the bytecode VM can execute as a fused fixnum sum.
+/// Return the counter's offset from the top of the stack at the loop header.
+fn fused_sum_counter_offset(insns: &[DecodedInsn]) -> Option<usize> {
+    use BcOp::*;
+    let [header, DecodedInsn { op: StackRef(3), .. }, DecodedInsn { op: Lss, .. },
+        DecodedInsn { op: GotoIfNil(_), .. }, body @ ..] = insns
+    else {
+        return None;
+    };
+    // The exact span excludes wider encodings of the same stack operations.
+    let (counter, back_edge, end, span) = match (header.op, body) {
+        (Dup, [DecodedInsn { op: StackRef(1), .. }, DecodedInsn { op: StackRef(1), .. },
+            DecodedInsn { op: Plus, .. }, DecodedInsn { op: StackSet(2), .. },
+            DecodedInsn { op: Add1, .. }, DecodedInsn { op: Goto(back), next_pc, .. }, ..])
+            => (0, *back, *next_pc, 15),
+        (StackRef(1), [DecodedInsn { op: Dup, .. }, DecodedInsn { op: StackRef(2), .. },
+            DecodedInsn { op: Plus, .. }, DecodedInsn { op: StackSet(1), .. },
+            DecodedInsn { op: StackRef(1), .. }, DecodedInsn { op: Add1, .. },
+            DecodedInsn { op: StackSet(2), .. },
+            DecodedInsn { op: Goto(back), next_pc, .. }, ..])
+            => (1, *back, *next_pc, 18),
+        _ => return None,
+    };
+    (back_edge == header.pc && end - header.pc == span).then_some(counter)
 }
 
 fn decode_u8(code: &[u8], pc: &mut usize) -> Result<usize, String> {
@@ -1182,6 +1208,10 @@ fn compile_body(
 
     builder.switch_to_block(entry_block);
     let ctx_val = builder.block_params(entry_block)[0];
+    let quit_counter = builder.declare_var(types::I32);
+    let initial_counter =
+        builder.ins().load(types::I32, MemFlags::trusted(), ctx_val, CTX_OFF_QUIT_COUNTER);
+    builder.def_var(quit_counter, initial_counter);
 
     let helpers_val = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFF_HELPERS);
     let vectorp_val = builder.ins().load(types::I64, MemFlags::trusted(), ctx_val, CTX_OFF_VECTORP);
@@ -1336,6 +1366,30 @@ fn compile_body(
             }
         };
 
+        if allow_call_ic && entry_depth >= 3 && verified.block_leaders.contains(&idx) {
+            if let Some(counter) = fused_sum_counter_offset(&verified.insns[idx..]) {
+                let i = peek(depth, counter, &mut builder);
+                let acc = peek(depth, 1 - counter, &mut builder);
+                let limit = peek(depth, 2, &mut builder);
+                let i_tag = builder.ins().bxor_imm(i, FIXNUM_TAG);
+                let acc_tag = builder.ins().bxor_imm(acc, FIXNUM_TAG);
+                let limit_tag = builder.ins().bxor_imm(limit, FIXNUM_TAG);
+                let i_acc = builder.ins().bor(i_tag, acc_tag);
+                let all = builder.ins().bor(i_acc, limit_tag);
+                let tags = builder.ins().band_imm(all, FIXNUM_MASK);
+                let all_fixnums = builder.ins().icmp_imm(IntCC::Equal, tags, 0);
+                let in_range = builder.ins().icmp(IntCC::SignedLessThan, i, limit);
+                let can_fuse = builder.ins().band(all_fixnums, in_range);
+                let fused = builder.create_block();
+                let native = builder.create_block();
+                builder.ins().brif(can_fuse, fused, &[], native, &[]);
+                builder.switch_to_block(fused);
+                spill_live(depth, &mut builder);
+                emit_interpreter_resume(&mut builder, ctx_val, insn.pc, depth, nil_val);
+                builder.switch_to_block(native);
+            }
+        }
+
         let check_unwind_or_deopt = |b: &mut FunctionBuilder,
                                      cont_blk: Block,
                                      post_pc: usize,
@@ -1373,16 +1427,7 @@ fn compile_body(
             let zero32 = b.ins().iconst(types::I32, 0);
             b.ins()
                 .store(MemFlags::trusted(), zero32, ctx_val, CTX_OFF_UNWIND_PENDING);
-            let kind_v = b.ins().iconst(types::I32, OSR_EXIT_CONTINUE as i64);
-            let depth_v = b.ins().iconst(types::I32, post_depth as i64);
-            let pc_v = b.ins().iconst(types::I64, post_pc as i64);
-            b.ins()
-                .store(MemFlags::trusted(), kind_v, ctx_val, CTX_OFF_OSR_EXIT_KIND);
-            b.ins()
-                .store(MemFlags::trusted(), depth_v, ctx_val, CTX_OFF_OSR_EXIT_DEPTH);
-            b.ins()
-                .store(MemFlags::trusted(), pc_v, ctx_val, CTX_OFF_OSR_EXIT_PC);
-            b.ins().return_(&[nil_val]);
+            emit_interpreter_resume(b, ctx_val, post_pc, post_depth, nil_val);
 
             b.switch_to_block(cont_blk);
         };
@@ -1390,25 +1435,7 @@ fn compile_body(
         match insn.op {
             BcOp::OsrBail(bail_pc) => {
                 spill_live(depth, &mut builder);
-                let kind_v = builder.ins().iconst(types::I32, OSR_EXIT_CONTINUE as i64);
-                let depth_v = builder.ins().iconst(types::I32, depth as i64);
-                let pc_v = builder.ins().iconst(types::I64, bail_pc as i64);
-                builder.ins().store(
-                    MemFlags::trusted(),
-                    kind_v,
-                    ctx_val,
-                    CTX_OFF_OSR_EXIT_KIND,
-                );
-                builder.ins().store(
-                    MemFlags::trusted(),
-                    depth_v,
-                    ctx_val,
-                    CTX_OFF_OSR_EXIT_DEPTH,
-                );
-                builder
-                    .ins()
-                    .store(MemFlags::trusted(), pc_v, ctx_val, CTX_OFF_OSR_EXIT_PC);
-                builder.ins().return_(&[nil_val]);
+                emit_interpreter_resume(&mut builder, ctx_val, bail_pc, depth, nil_val);
             }
             BcOp::StackRef(off) => {
                 let v = peek(depth, off, &mut builder);
@@ -1677,6 +1704,8 @@ fn compile_body(
                         helpers_val,
                         H_CALL_SELF,
                     );
+                    let counter = builder.use_var(quit_counter);
+                    builder.ins().store(MemFlags::trusted(), counter, ctx_val, CTX_OFF_QUIT_COUNTER);
                     let c_fast = builder
                         .ins()
                         .call_indirect(sig_ctx_3, fptr_self, &[ctx_val, args_addr, nargs_v]);
@@ -1765,6 +1794,10 @@ fn compile_body(
                     builder.ins().brif(non_empty, kind_ok_blk, &[], miss_blk, &[]);
 
                     builder.switch_to_block(kind_ok_blk);
+                    let native_kind_blk = builder.create_block();
+                    let generic = builder.ins().icmp_imm(IntCC::Equal, kind, IC_KIND_GENERIC as i64);
+                    builder.ins().brif(generic, leaf_deopt_blk, &[], native_kind_blk, &[]);
+                    builder.switch_to_block(native_kind_blk);
                     let is_dyn =
                         builder
                             .ins()
@@ -2090,6 +2123,8 @@ fn compile_body(
                         helpers_val,
                         H_CALL_IC_FULL,
                     );
+                    let counter = builder.use_var(quit_counter);
+                    builder.ins().store(MemFlags::trusted(), counter, ctx_val, CTX_OFF_QUIT_COUNTER);
                     let c_full = builder.ins().call_indirect(
                         sig_ctx_4,
                         fptr_full,
@@ -2177,20 +2212,18 @@ fn compile_body(
                 builder.ins().brif(is_fix, fast_blk, &[], slow_blk, &[]);
 
                 builder.switch_to_block(fast_blk);
-                let raw = builder.ins().sshr_imm(x, 2);
-                let cand = match insn.op {
-                    BcOp::Add1 => builder.ins().iadd_imm(raw, 1),
-                    BcOp::Sub1 => builder.ins().iadd_imm(raw, -1),
-                    _ => builder.ins().ineg(raw),
+                let (tagged, overflow) = match insn.op {
+                    BcOp::Add1 | BcOp::Sub1 => {
+                        let step = if matches!(insn.op, BcOp::Add1) { 4 } else { -4 };
+                        let step = builder.ins().iconst(types::I64, step);
+                        builder.ins().sadd_overflow(x, step)
+                    }
+                    _ => {
+                        let tags = builder.ins().iconst(types::I64, FIXNUM_TAG * 2);
+                        builder.ins().ssub_overflow(tags, x)
+                    }
                 };
-                let shifted = builder.ins().ishl_imm(cand, 2);
-                let roundtrip = builder.ins().sshr_imm(shifted, 2);
-                let ok = builder.ins().icmp(IntCC::Equal, roundtrip, cand);
-                let ok_blk = builder.create_block();
-                builder.ins().brif(ok, ok_blk, &[], slow_blk, &[]);
-                builder.switch_to_block(ok_blk);
-                let tagged = builder.ins().bor_imm(shifted, FIXNUM_TAG);
-                builder.ins().jump(merge_blk, &[tagged.into()]);
+                builder.ins().brif(overflow, slow_blk, &[], merge_blk, &[tagged.into()]);
 
                 builder.switch_to_block(slow_blk);
                 spill_live(pre_pop_depth, &mut builder);
@@ -2234,41 +2267,42 @@ fn compile_body(
                 builder.ins().brif(both, fast_blk, &[], slow_blk, &[]);
 
                 builder.switch_to_block(fast_blk);
-                let r1 = builder.ins().sshr_imm(lhs, 2);
-                let r2 = builder.ins().sshr_imm(rhs, 2);
                 match insn.op {
                     BcOp::Max => {
-                        let use_lhs = builder.ins().icmp(IntCC::SignedGreaterThan, r1, r2);
+                        let use_lhs = builder.ins().icmp(IntCC::SignedGreaterThan, lhs, rhs);
                         let picked = builder.ins().select(use_lhs, lhs, rhs);
                         builder.ins().jump(merge_blk, &[picked.into()]);
                     }
                     BcOp::Min => {
-                        let use_lhs = builder.ins().icmp(IntCC::SignedLessThan, r1, r2);
+                        let use_lhs = builder.ins().icmp(IntCC::SignedLessThan, lhs, rhs);
                         let picked = builder.ins().select(use_lhs, lhs, rhs);
                         builder.ins().jump(merge_blk, &[picked.into()]);
                     }
-                    _ => {
-                        let cand = match insn.op {
-                            BcOp::Plus => builder.ins().iadd(r1, r2),
-                            BcOp::Diff => builder.ins().isub(r1, r2),
-                            BcOp::Mult => {
-                                let (prod, ovf) = builder.ins().smul_overflow(r1, r2);
-                                let mul_ok_blk = builder.create_block();
-                                builder.ins().brif(ovf, slow_blk, &[], mul_ok_blk, &[]);
-                                builder.switch_to_block(mul_ok_blk);
-                                prod
-                            }
-                            _ => unreachable!(),
+                    BcOp::Plus | BcOp::Diff => {
+                        // Clearing just the right tag leaves a scaled integer. Signed
+                        // machine overflow then detects exactly the fixnum range limit.
+                        let scaled_rhs = builder.ins().bxor_imm(rhs, FIXNUM_TAG);
+                        let (tagged, overflow) = if matches!(insn.op, BcOp::Plus) {
+                            builder.ins().sadd_overflow(lhs, scaled_rhs)
+                        } else {
+                            builder.ins().ssub_overflow(lhs, scaled_rhs)
                         };
-                        let shifted = builder.ins().ishl_imm(cand, 2);
-                        let roundtrip = builder.ins().sshr_imm(shifted, 2);
-                        let ok = builder.ins().icmp(IntCC::Equal, roundtrip, cand);
-                        let ok_blk = builder.create_block();
-                        builder.ins().brif(ok, ok_blk, &[], slow_blk, &[]);
-                        builder.switch_to_block(ok_blk);
-                        let tagged = builder.ins().bor_imm(shifted, FIXNUM_TAG);
-                        builder.ins().jump(merge_blk, &[tagged.into()]);
+                        builder.ins().brif(overflow, slow_blk, &[], merge_blk, &[tagged.into()]);
                     }
+                    BcOp::Mult => {
+                        let r1 = builder.ins().sshr_imm(lhs, 2);
+                        let r2 = builder.ins().sshr_imm(rhs, 2);
+                        let (prod, overflow) = builder.ins().smul_overflow(r1, r2);
+                        let mul_ok_blk = builder.create_block();
+                        builder.ins().brif(overflow, slow_blk, &[], mul_ok_blk, &[]);
+                        builder.switch_to_block(mul_ok_blk);
+                        let shifted = builder.ins().ishl_imm(prod, 2);
+                        let roundtrip = builder.ins().sshr_imm(shifted, 2);
+                        let ok = builder.ins().icmp(IntCC::Equal, roundtrip, prod);
+                        let tagged = builder.ins().bor_imm(shifted, FIXNUM_TAG);
+                        builder.ins().brif(ok, merge_blk, &[tagged.into()], slow_blk, &[]);
+                    }
+                    _ => unreachable!(),
                 }
 
                 builder.switch_to_block(slow_blk);
@@ -2678,6 +2712,7 @@ fn compile_body(
                 if target_pc <= insn.pc {
                     emit_backedge_safepoint(
                         &mut builder,
+                        quit_counter,
                         ctx_val,
                         helpers_val,
                         sig_ctx_1,
@@ -2708,6 +2743,7 @@ fn compile_body(
                     builder.switch_to_block(back_blk);
                     emit_backedge_safepoint(
                         &mut builder,
+                        quit_counter,
                         ctx_val,
                         helpers_val,
                         sig_ctx_1,
@@ -2740,6 +2776,7 @@ fn compile_body(
                     builder.switch_to_block(back_blk);
                     emit_backedge_safepoint(
                         &mut builder,
+                        quit_counter,
                         ctx_val,
                         helpers_val,
                         sig_ctx_1,
@@ -2917,6 +2954,7 @@ pub fn compile_bytecode_to_object(
 #[allow(clippy::too_many_arguments)]
 fn emit_backedge_safepoint(
     builder: &mut FunctionBuilder,
+    quit_counter: Variable,
     ctx_val: Value,
     helpers_val: Value,
     sig_ctx_1: ir::SigRef,
@@ -2927,16 +2965,9 @@ fn emit_backedge_safepoint(
     target_pc: usize,
     nil_val: Value,
 ) {
-    let qc = builder.ins().load(
-        types::I32,
-        MemFlags::trusted(),
-        ctx_val,
-        CTX_OFF_QUIT_COUNTER,
-    );
+    let qc = builder.use_var(quit_counter);
     let next_qc = builder.ins().iadd_imm(qc, 1);
-    builder
-        .ins()
-        .store(MemFlags::trusted(), next_qc, ctx_val, CTX_OFF_QUIT_COUNTER);
+    builder.def_var(quit_counter, next_qc);
     let masked = builder.ins().band_imm(next_qc, 255);
     let due = builder.ins().icmp_imm(IntCC::Equal, masked, 0);
 
@@ -2978,21 +3009,31 @@ fn emit_backedge_safepoint(
     builder
         .ins()
         .store(MemFlags::trusted(), zero32, ctx_val, CTX_OFF_UNWIND_PENDING);
-    let kind_v = builder.ins().iconst(types::I32, OSR_EXIT_CONTINUE as i64);
-    let depth_v = builder.ins().iconst(types::I32, depth as i64);
-    let pc_v = builder.ins().iconst(types::I64, target_pc as i64);
-    builder
-        .ins()
-        .store(MemFlags::trusted(), kind_v, ctx_val, CTX_OFF_OSR_EXIT_KIND);
-    builder
-        .ins()
-        .store(MemFlags::trusted(), depth_v, ctx_val, CTX_OFF_OSR_EXIT_DEPTH);
-    builder
-        .ins()
-        .store(MemFlags::trusted(), pc_v, ctx_val, CTX_OFF_OSR_EXIT_PC);
-    builder.ins().return_(&[nil_val]);
+    emit_interpreter_resume(builder, ctx_val, target_pc, depth, nil_val);
 
     builder.switch_to_block(after_blk);
+}
+
+fn emit_interpreter_resume(
+    builder: &mut FunctionBuilder,
+    ctx: Value,
+    pc: usize,
+    depth: usize,
+    nil: Value,
+) {
+    let kind_v = builder.ins().iconst(types::I32, OSR_EXIT_CONTINUE as i64);
+    let depth_v = builder.ins().iconst(types::I32, depth as i64);
+    let pc_v = builder.ins().iconst(types::I64, pc as i64);
+    builder
+        .ins()
+        .store(MemFlags::trusted(), kind_v, ctx, CTX_OFF_OSR_EXIT_KIND);
+    builder
+        .ins()
+        .store(MemFlags::trusted(), depth_v, ctx, CTX_OFF_OSR_EXIT_DEPTH);
+    builder
+        .ins()
+        .store(MemFlags::trusted(), pc_v, ctx, CTX_OFF_OSR_EXIT_PC);
+    builder.ins().return_(&[nil]);
 }
 
 fn make_sig(call_conv: CallConv, params: &[ir::Type], ret: ir::Type) -> ir::Signature {

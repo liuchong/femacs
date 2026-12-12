@@ -7,6 +7,7 @@
 ;; Strictly uses core Elisp only so either `femacs` or `elisp` can execute it.
 ;; Pass --workloads-only to run the workload comparisons and JIT cache
 ;; regression without the original VM microbenchmarks and No-GIL gate.
+;; Pass --jit-only to compare automatic JIT and bytecode using only elisp.
 
 ;;; Code:
 
@@ -237,6 +238,70 @@
          (ms (* 1000.0 (- (float-time) start))))
     (princ (format "BENCH_MS=%.3f\nBENCH_RESULT=%S\n" ms result))))
 
+(defun p4-bvr--run-jit-workload (workload)
+  (require 'bytecomp)
+  (let* ((operation
+          (pcase workload
+            ('many-closures
+             (lambda ()
+               (let ((total 0) (arg '(a b c)))
+                 (dotimes (i 1024 total)
+                   (let ((fn (byte-compile `(lambda (x) (+ ,i (length x))))))
+                     (dotimes (_ 32)
+                       (setq total (+ total (funcall fn arg)))))))))
+            ('fused-sum
+             (let ((fn (byte-compile (lambda (n)
+                                       (let ((acc 0))
+                                         (dotimes (i n) (setq acc (+ acc i)))
+                                         acc)))))
+               (when (plist-get (femacs-jit-status) :enabled)
+                 (femacs-jit-compile fn))
+               (garbage-collect)
+               (lambda ()
+                 (let (sum)
+                   (dotimes (_ 32 sum) (setq sum (funcall fn 5000000)))))))))
+         (start (float-time))
+         (result (funcall operation)))
+    (princ (format "BENCH_MS=%.6f\nBENCH_RESULT=%S\nJIT_STAT=%S\n"
+                   (* 1000.0 (- (float-time) start)) result (femacs-jit-status)))))
+
+(defun p4-bvr--jit-report (script elisp cache-dir)
+  (let ((env (list (concat "LISP_CACHE_DIR=" cache-dir) "LISP_NO_AUTO_WARM=1" "LC_ALL=C"))
+        lines)
+    (dolist (spec '((many-closures 16859136 :cpu-ms 1.35) (fused-sum 12499997500000 :bench-ms 2.0)))
+      (pcase-let* ((`(,workload ,expected ,metric ,limit) spec)
+                   (expr (p4-bvr--workload-expression script `(p4-bvr--run-jit-workload ',workload)))
+                   (args (list "--batch" "-Q" "--eval" expr))
+                   (samples (make-hash-table :test #'eq))
+                   (compile-us nil))
+        (dotimes (trial 3)
+          (dolist (mode (if (= trial 1) '(off auto) '(auto off)))
+            (let* ((enabled (eq mode 'auto))
+                   (mode-env (if enabled env (cons "FEMACS_JIT=0" env)))
+                   (run (p4-bvr--run-supervised elisp elisp mode-env args))
+                   (elapsed (plist-get run metric))
+                   (jit (plist-get run :jit)))
+              (unless (and (eql (plist-get run :rc) 0) (equal (plist-get run :result) expected)
+                           (numberp elapsed) (> elapsed 0)
+                           (eq (plist-get jit :enabled) (and enabled t)))
+                (p4-bvr--die "invalid JIT workload %S in %S mode: %S" workload mode run))
+              (when enabled
+                (unless (> (plist-get jit :compiles) 0)
+                  (p4-bvr--die "JIT workload %S did not exercise native compilation" workload))
+                (push (plist-get jit :compile-us) compile-us))
+              (push elapsed (gethash mode samples)))))
+        (let* ((auto (p4-bvr--median (gethash 'auto samples)))
+               (off (p4-bvr--median (gethash 'off samples)))
+               (ratio (/ auto off)))
+          (when (> ratio limit)
+            (p4-bvr--die "JIT workload %s: automatic %.3fms vs off %.3fms, %.2fx exceeds %.2fx"
+                         workload auto off ratio limit))
+          (push (format "  %-15s %s, auto=%.3f ms, off=%.3f ms, %.2fx, compile=%.3f ms"
+                        workload (if (eq metric :cpu-ms) "child CPU" "steady-state wall")
+                        auto off ratio (/ (p4-bvr--median compile-us) 1000.0))
+                lines))))
+    (append (nreverse lines) '("BENCH_JIT_WORKLOADS_PASS"))))
+
 (defun p4-bvr--fresh-string-ms ()
   (p4-bvr--median
    (cl-loop repeat 3 collect
@@ -413,6 +478,7 @@
          (cache-dir (expand-file-name "build/phase4-bench/elisp-cache" repo))
          (out-path nil)
          (workloads-only nil)
+         (jit-only nil)
          (args argv))
     (while args
       (let ((tok (pop args)))
@@ -423,8 +489,9 @@
          ((equal tok "--cache-dir") (setq cache-dir (expand-file-name (pop args))))
          ((equal tok "--out") (setq out-path (expand-file-name (pop args))))
          ((equal tok "--workloads-only") (setq workloads-only t))
+         ((equal tok "--jit-only") (setq jit-only t))
          (t (p4-bvr--die "Unknown option: %s" tok)))))
-    (dolist (bin (list femacs elisp ref))
+    (dolist (bin (if jit-only (list elisp) (list femacs elisp ref)))
       (unless (file-executable-p bin)
         (p4-bvr--die "Executable not found: %s" bin)))
 
@@ -433,6 +500,10 @@
     (let ((warm-res (p4-bvr--run elisp '("LC_ALL=C") (list "--cache-dir" cache-dir "cache" "warm" "--quiet"))))
       (unless (eql (plist-get warm-res :rc) 0)
         (p4-bvr--die "elisp cache warm failed (rc=%S)\n%s" (plist-get warm-res :rc) (plist-get warm-res :stdout))))
+
+    (when jit-only
+      (cl-return-from p4-bvr--main
+        (p4-bvr--emit-report (p4-bvr--jit-report script-file elisp cache-dir) out-path)))
 
     (let* ((fe-jit1 '("FEMACS_JIT=1" "LC_ALL=C"))
            (fe-jit0 '("FEMACS_JIT=0" "LC_ALL=C"))

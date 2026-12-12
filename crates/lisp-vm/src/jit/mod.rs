@@ -13,7 +13,9 @@ pub mod mem;
 pub mod runtime;
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
+#[cfg(feature = "cranelift_jit")]
+use std::time::{Duration, Instant};
 
 use crate::common::*;
 use crate::gc_engine::FxPtrSet;
@@ -158,21 +160,21 @@ fn env_jit_enabled() -> bool {
     }
 }
 
-#[inline]
-fn env_hot_threshold() -> u64 {
-    static ENV_THRESH: AtomicU64 = AtomicU64::new(0);
-    let cached = ENV_THRESH.load(Ordering::Relaxed);
-    if cached != 0 {
-        return cached;
-    }
-    let val = std::env::var("FEMACS_JIT_THRESHOLD")
+const DEFAULT_HOT_THRESHOLD: u64 = 16;
+
+fn env_threshold_override() -> Option<u64> {
+    std::env::var("FEMACS_JIT_THRESHOLD")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .filter(|&v| v > 0)
-        .unwrap_or(16);
-    ENV_THRESH.store(val, Ordering::Relaxed);
-    val
 }
+
+// Allow a short initial burst and meter later automatic compilation against
+// elapsed time. A single large compile can consume future credit.
+#[cfg(feature = "cranelift_jit")]
+const AUTO_COMPILE_RATIO: u32 = 32;
+#[cfg(feature = "cranelift_jit")]
+const AUTO_COMPILE_BURST: Duration = Duration::from_millis(16 * AUTO_COMPILE_RATIO as u64);
 
 #[cfg(feature = "cranelift_jit")]
 #[inline(always)]
@@ -1061,7 +1063,11 @@ pub(crate) struct IsolateJitState {
     pub(crate) bytestr_mutation_epoch: u64,
     cached_bytecode_strings: FxPtrSet,
     pub(crate) enabled: bool,
-    pub(crate) threshold_override: u64,
+    threshold_override: Option<u64>,
+    #[cfg(feature = "cranelift_jit")]
+    automatic_compile_debt_until: Option<Instant>,
+    #[cfg(feature = "cranelift_jit")]
+    automatic_compile_retry: u8,
     pub(crate) hits: u64,
     pub(crate) compiles: u64,
     pub(crate) bailouts: u64,
@@ -1105,7 +1111,11 @@ impl IsolateJitState {
             bytestr_mutation_epoch: 1,
             cached_bytecode_strings: FxPtrSet::new(),
             enabled: env_jit_enabled(),
-            threshold_override: 0,
+            threshold_override: env_threshold_override(),
+            #[cfg(feature = "cranelift_jit")]
+            automatic_compile_debt_until: None,
+            #[cfg(feature = "cranelift_jit")]
+            automatic_compile_retry: 0,
             hits: 0,
             compiles: 0,
             bailouts: 0,
@@ -1138,6 +1148,34 @@ impl IsolateJitState {
         self.cached_bytecode_strings.insert(bytestr as usize);
     }
 
+    #[cfg(feature = "cranelift_jit")]
+    fn start_automatic_compile(&mut self, now: impl FnOnce() -> Instant) -> Option<Instant> {
+        if self.automatic_compile_retry > 0 {
+            self.automatic_compile_retry -= 1;
+            return None;
+        }
+        let now = now();
+        if self
+            .automatic_compile_debt_until
+            .is_some_and(|until| until.saturating_duration_since(now) >= AUTO_COMPILE_BURST)
+        {
+            // Avoid reading the clock on every hot bytecode call while compilation is deferred.
+            self.automatic_compile_retry = 63;
+            return None;
+        }
+        Some(now)
+    }
+
+    #[cfg(feature = "cranelift_jit")]
+    fn record_automatic_compile(&mut self, started: Instant, elapsed: Duration) {
+        self.compile_ns = self.compile_ns.saturating_add(elapsed.as_nanos() as u64);
+        if self.threshold_override.is_none() {
+            let debt_start = self.automatic_compile_debt_until.unwrap_or(started).max(started);
+            self.automatic_compile_debt_until =
+                debt_start.checked_add(elapsed.saturating_mul(AUTO_COMPILE_RATIO));
+        }
+    }
+
     /// Idempotently tear down compiled caches, ICs, and mapped executable W^X slabs.
     pub(crate) fn teardown(&mut self) {
         self.closure_meta.fill(ClosureFastMeta::EMPTY);
@@ -1149,6 +1187,8 @@ impl IsolateJitState {
             self.dispatch.clear_all(self.active_jit_frames, &mut self.retired_call_ics);
             self.osr_table.clear_all(self.active_jit_frames, &mut self.retired_call_ics);
             self.dyn_leaf_table.clear_all();
+            self.automatic_compile_debt_until = None;
+            self.automatic_compile_retry = 0;
             if self.active_jit_frames == 0 {
                 self.retired_call_ics.clear();
             }
@@ -1415,13 +1455,8 @@ pub fn is_jit_enabled() -> bool {
 }
 
 #[inline]
-fn hot_threshold() -> u64 {
-    // SAFETY: Short-scoped read of the active isolate's threshold override.
-    let ovr = unsafe { (*current_jit_ptr()).threshold_override };
-    if ovr > 0 {
-        return ovr;
-    }
-    env_hot_threshold()
+fn hot_threshold(jit: &IsolateJitState) -> u64 {
+    jit.threshold_override.unwrap_or(DEFAULT_HOT_THRESHOLD)
 }
 
 /// Fast-path lookup & auto-Tier-1 dispatch for fixed-arity lexical bytecode closures.
@@ -1465,8 +1500,8 @@ pub unsafe fn try_execute_closure(
             let mut need_compile = false;
 
             {
-                let thresh = hot_threshold();
                 let jit = &mut *current_jit_ptr();
+                let thresh = hot_threshold(jit);
                 let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
                 if matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Counting(0)) {
                     jit.register_bytecode_string(bytestr);
@@ -1483,7 +1518,7 @@ pub unsafe fn try_execute_closure(
                     }
                     DispatchSlotState::Rejected => return None,
                     DispatchSlotState::Counting(cnt) => {
-                        *cnt += 1;
+                        *cnt = cnt.saturating_add(1);
                         if *cnt < thresh {
                             return None;
                         }
@@ -1586,13 +1621,13 @@ pub(crate) unsafe fn lookup_or_compile_dyn_leaf_for_ic(
                 return cached.ok();
             }
         }
+        let t0 = (&mut *current_jit_ptr()).start_automatic_compile(Instant::now)?;
         let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
         let code_len = SCHARS(bytestr) as usize;
         let code_slice = core::slice::from_raw_parts(SDATA(bytestr) as *const u8, code_len);
         let const_len = ASIZE(vector) as usize;
         let ptr = fam_base(core::ptr::addr_of_mut!((*XVECTOR(vector)).contents)) as *const u64;
         let constants_raw = core::slice::from_raw_parts(ptr, const_len).to_vec();
-        let t0 = std::time::Instant::now();
         let res = compiler::compile_leaf_fast_entry(
             code_slice,
             const_len,
@@ -1602,9 +1637,9 @@ pub(crate) unsafe fn lookup_or_compile_dyn_leaf_for_ic(
             Qt() as u64,
             Some(arg_sym as u64),
         );
-        let elapsed_ns = t0.elapsed().as_nanos() as u64;
+        let elapsed = t0.elapsed();
         let jit = &mut *current_jit_ptr();
-        jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
+        jit.record_automatic_compile(t0, elapsed);
         jit.register_bytecode_string(bytestr);
         match res {
             Ok(Some((leaf_code, leaf_shape, leaf_param, dyn_sym_cidx))) => {
@@ -1706,24 +1741,22 @@ pub unsafe fn try_execute_osr(
             }
 
             if hit_entry.is_null() {
+                let t0 = (&mut *current_jit_ptr()).start_automatic_compile(Instant::now)?;
                 let code_len = SCHARS(bytestr) as usize;
                 let code_slice = core::slice::from_raw_parts(bytestr_data, code_len);
                 let const_len = ASIZE(vector) as usize;
-                let constants_raw =
-                    core::slice::from_raw_parts(vectorp as *const u64, const_len).to_vec();
                 let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)).max(1) as usize;
-                let t0 = std::time::Instant::now();
                 let res = compiler::compile_bytecode_osr(
                     code_slice,
                     const_len,
-                    &constants_raw,
+                    &[],
                     loop_header_pc,
                     entry_depth,
                     max_stack,
                 );
-                let elapsed_ns = t0.elapsed().as_nanos() as u64;
+                let elapsed = t0.elapsed();
                 let jit = &mut *current_jit_ptr();
-                jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
+                jit.record_automatic_compile(t0, elapsed);
                 jit.register_bytecode_string(bytestr);
                 let artifact = match res {
                     Ok(art) => art,
@@ -1809,7 +1842,8 @@ unsafe fn compile_and_insert(
     max_stack: usize,
     sym_hint: Option<Lisp_Object>,
 ) -> Option<IcCompileMeta> {
-    let t0 = std::time::Instant::now();
+    // SAFETY: Update the owning isolate's budget without holding the state across compilation.
+    let t0 = unsafe { (&mut *current_jit_ptr()).start_automatic_compile(Instant::now) }?;
     // SAFETY: `vector` is a live `Lisp_Vector` on the active Lisp thread; no `IsolateJitState`
     // borrow is active while compiling.
     let (const_len, vectorp, constants_raw): (usize, *const u64, Vec<u64>) = unsafe {
@@ -1829,11 +1863,11 @@ unsafe fn compile_and_insert(
         qt_raw,
         true,
     );
-    let elapsed_ns = t0.elapsed().as_nanos() as u64;
+    let elapsed = t0.elapsed();
 
     // SAFETY: Owning Lisp thread holds exclusive access to the active isolate's JIT state; no other borrow is live here.
     let jit = unsafe { &mut *current_jit_ptr() };
-    jit.compile_ns = jit.compile_ns.saturating_add(elapsed_ns);
+    jit.record_automatic_compile(t0, elapsed);
     jit.register_bytecode_string(bytestr);
 
     let artifact = match res {
@@ -2149,7 +2183,7 @@ DEFUN!(
             #[cfg(not(feature = "cranelift_jit"))]
             let cached = 0 as intmax_t;
             let enabled = is_jit_enabled();
-            let thresh = hot_threshold();
+            let thresh = hot_threshold(jit);
             (
                 cached,
                 jit.compiles,

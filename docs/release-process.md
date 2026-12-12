@@ -68,6 +68,13 @@ cargo test -p femacs-build --bin femacs-build
 
 `femacs-build release check` enforces Cargo metadata, npm `package.json`/`manifest.json`/`README.md`/`LICENSE` (0 runtime deps, 0 tracked `.js`/`.mjs`), Homebrew `ruby -c`, `sh -n docs/install.sh`, `check-own-voice.el`, `check-crate-boundaries.el`, and multi-crate `cargo package` size limits (`< 10 MiB`).
 
+Run the JIT workload gate with `ELISP_BIN` set to the candidate for the current host.
+It compares the default configuration with disabled JIT and checks output equality.
+
+```sh
+"$ELISP_BIN" --batch -Q --script tools/bench-vs-reference-vm.el -- --jit-only --elisp "$ELISP_BIN"
+```
+
 Commit and GPG-sign push to `origin/master` (`[skip ci]`).
 
 ### Step D — Single-Tag Multi-Channel Publish

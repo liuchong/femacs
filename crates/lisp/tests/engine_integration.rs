@@ -1764,6 +1764,50 @@ fn case_engine_phase3_jit_ic_leaf_osr_and_gc_aba() {
     assert_eq!(ok, 1);
 }
 
+fn case_engine_jit_fixnums_and_generic_calls() {
+    let mut eng = Engine::new().expect("engine");
+    let result = eval_int(
+        &mut eng,
+        r#"(progn
+             (femacs-jit-set-enabled t)
+             (let ((sum (byte-compile (lambda (n initial)
+                                        (let ((acc initial))
+                                          (dotimes (i n) (setq acc (+ acc i)))
+                                          acc))))
+                   (caller (byte-compile (lambda (fn arg) (funcall fn arg))))
+                   (inc (byte-compile (lambda (x) (1+ x))))
+                   (dec (byte-compile (lambda (x) (1- x))))
+                   (neg (byte-compile (lambda (x) (- x))))
+                   (diff (byte-compile (lambda (x y) (- x y))))
+                   (target (make-symbol "native-generic-call")))
+               (dolist (fn (list sum caller inc dec neg diff)) (femacs-jit-compile fn))
+               (let ((hi most-positive-fixnum) (lo most-negative-fixnum))
+                 (unless (and (= (funcall inc hi) (+ hi 1))
+                              (= (funcall dec lo) (- lo 1))
+                              (= (funcall neg lo) (- lo))
+                              (= (funcall diff hi -1) (+ hi 1))
+                              (= (funcall diff lo 1) (- lo 1))
+                              (= (funcall sum 1000 -1) 499499)
+                              (= (funcall sum 4 hi) (+ hi 6))
+                              (= (funcall sum 0 3.5) 3.5)
+                              (= (funcall sum 4 3.5) 9.5))
+                   (error "native fixnum or fused sum result changed")))
+               (fset target (symbol-function 'length))
+               (garbage-collect)
+               (let ((arg '(a b c)) (misses (plist-get (femacs-jit-status) :ic-misses)))
+                 (dotimes (_ 32)
+                   (unless (= (funcall caller target arg) 3)
+                     (error "generic native call result changed")))
+                 (unless (= (plist-get (femacs-jit-status) :ic-misses) (1+ misses))
+                   (error "generic native call repeated IC resolution"))
+                 (fset target (lambda (_arg) 17))
+                 (unless (= (funcall caller target arg) 17)
+                   (error "generic native call ignored redefinition")))
+               42))"#,
+    );
+    assert_eq!(result, 42);
+}
+
 fn case_engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit() {
     let cache_root = resolve_cache_root(None).join("stale-fp-check");
     let _ = fs::remove_dir_all(&cache_root);
@@ -2019,6 +2063,7 @@ fn main() {
             "engine_phase3_jit_ic_leaf_osr_and_gc_aba" => {
                 case_engine_phase3_jit_ic_leaf_osr_and_gc_aba()
             }
+            "engine_jit_fixnums_and_generic_calls" => case_engine_jit_fixnums_and_generic_calls(),
             "engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit" => {
                 case_engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit()
             }
@@ -2055,6 +2100,7 @@ fn main() {
         "engine_nogil_200_lifecycle_zero_leak",
         "engine_phase2_gc_slot_escape_and_minor_reclaim",
         "engine_phase3_jit_ic_leaf_osr_and_gc_aba",
+        "engine_jit_fixnums_and_generic_calls",
         "engine_pdmp_stale_fingerprint_invalidation_and_warm_gc_jit",
         "engine_phase4_incremental_major_finalizer_and_eval_leaf_gc_order",
     ] {
