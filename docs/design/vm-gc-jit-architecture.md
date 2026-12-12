@@ -149,8 +149,9 @@ The initial Cranelift Tier-1 prototype suffered two architectural penalties on f
 
 1. **`JitDispatchTable` (`O(1)`, Zero Hash-Recompute, Lock-Free)**:
    - Key: `(bytestr_ptr: usize, vector_ptr: usize, args_template: isize)` (bytecode strings in this VM are pinned immovable and constants vectors live until swept; any Major/Full GC sweep invalidates/re-epochs cached entries to prevent address-reuse ABA).
-   - Hash: multiplicative mix `(bytestr_ptr >> 4).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (vector_ptr >> 3) ^ (args_template as usize)` into an open-addressed power-of-2 vector inside `IsolateJitState`.
-   - `CompiledClosureMeta` stores `full_entry: *const u8`, optional `leaf_entry: *const u8`, `leaf_arity: u8`, `max_stack: usize`, and inline `call_ics` kept alive across active frames until Major/Full GC invalidation or isolate teardown.
+   - Hash: multiply each key component independently, combine them with XOR, and mix the result before probing a power-of-two table inside `IsolateJitState`.
+   - Slots hold the closure key and its current dispatch state. A successful compilation allocates the entry points, stack depth and call-site data separately. Existing-key probes only read the table. During insertion, the backing allocation grows or compacts only when a missing key needs an empty slot.
+   - The compiled entry owns the call-site IC buffer. Rehashing moves the owner without relocating the buffer. Invalidation retires the buffer while a native frame may still use it.
 2. **Per-Call-Site Monomorphic Inline Cache (`JitCallSiteIc`)**:
    - Each `BcOp::Call(n)` instruction receives a static `ic_index: usize` during IR lowering (`compile_bytecode`).
    - `JitCallCtx.call_ics` points to the compiled closure's own `[JitCallSiteIc; num_call_sites]`.

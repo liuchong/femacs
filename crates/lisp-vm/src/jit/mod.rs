@@ -263,7 +263,7 @@ enum DispatchSlotState {
     Empty,
     Tombstone,
     Counting(u64),
-    Compiled(CompiledDispatchEntry),
+    Compiled(Box<CompiledDispatchEntry>),
     Rejected,
 }
 
@@ -306,22 +306,7 @@ impl JitDispatchTable {
         }
     }
 
-    fn ensure_capacity(&mut self) {
-        if self.slots.is_empty() {
-            let cap = 256;
-            self.slots.reserve_exact(cap);
-            for _ in 0..cap {
-                self.slots.push(DispatchSlot::empty());
-            }
-            return;
-        }
-        let cap = self.slots.len();
-        if (self.occupied + self.tombstones + 1) * 3 >= cap * 2 {
-            let next_cap = if self.occupied * 2 >= cap { cap * 2 } else { cap };
-            self.rehash(next_cap);
-        }
-    }
-
+    #[cold]
     fn rehash(&mut self, new_cap: usize) {
         let mut new_slots = Vec::with_capacity(new_cap);
         for _ in 0..new_cap {
@@ -332,7 +317,7 @@ impl JitDispatchTable {
         self.occupied = 0;
         self.tombstones = 0;
         self.compiled_count = 0;
-        for mut slot in old_slots {
+        for slot in old_slots {
             match slot.state {
                 DispatchSlotState::Empty | DispatchSlotState::Tombstone => continue,
                 DispatchSlotState::Compiled(_) => self.compiled_count += 1,
@@ -343,7 +328,7 @@ impl JitDispatchTable {
                     & mask;
             loop {
                 if matches!(new_slots[idx].state, DispatchSlotState::Empty) {
-                    new_slots[idx] = core::mem::replace(&mut slot, DispatchSlot::empty());
+                    new_slots[idx] = slot;
                     self.occupied += 1;
                     break;
                 }
@@ -384,15 +369,25 @@ impl JitDispatchTable {
         vector_obj: Lisp_Object,
         args_template: isize,
     ) -> usize {
-        self.ensure_capacity();
-        let mask = self.slots.len() - 1;
-        let mut idx =
-            mix_ptr3(bytestr_obj as usize, vector_obj as usize, args_template as usize) & mask;
+        if self.slots.is_empty() {
+            self.rehash(256);
+        }
+        let hash = mix_ptr3(bytestr_obj as usize, vector_obj as usize, args_template as usize);
+        let mut mask = self.slots.len() - 1;
+        let mut idx = hash & mask;
         let mut first_tomb: Option<usize> = None;
         loop {
             let slot = &self.slots[idx];
             match slot.state {
                 DispatchSlotState::Empty => {
+                    let cap = self.slots.len();
+                    if first_tomb.is_none() && (self.occupied + self.tombstones + 1) * 3 >= cap * 2 {
+                        let next_cap = if self.occupied * 2 >= cap { cap * 2 } else { cap };
+                        self.rehash(next_cap);
+                        mask = next_cap - 1;
+                        idx = hash & mask;
+                        continue;
+                    }
                     let target = first_tomb.unwrap_or(idx);
                     if first_tomb.is_some() {
                         self.tombstones -= 1;
@@ -1522,7 +1517,6 @@ pub unsafe fn try_execute_closure(
         unsafe {
             let bytestr = AREF(fun, CLOSURE_CODE as isize);
             let vector = AREF(fun, CLOSURE_CONSTANTS as isize);
-            let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
 
             let mut hit_full: *const u8 = core::ptr::null();
             let mut hit_leaf: *const u8 = core::ptr::null();
@@ -1534,9 +1528,6 @@ pub unsafe fn try_execute_closure(
                 let jit = &mut *current_jit_ptr();
                 let thresh = hot_threshold(jit);
                 let idx = jit.dispatch.find_or_insert_index(bytestr, vector, args_template);
-                if matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Counting(0)) {
-                    jit.register_bytecode_string(bytestr);
-                }
                 match &mut jit.dispatch.slots[idx].state {
                     DispatchSlotState::Compiled(entry) => {
                         hit_full = entry.full_entry;
@@ -1549,17 +1540,22 @@ pub unsafe fn try_execute_closure(
                     }
                     DispatchSlotState::Rejected => return None,
                     DispatchSlotState::Counting(cnt) => {
+                        let first_call = *cnt == 0;
                         *cnt = cnt.saturating_add(1);
-                        if *cnt < thresh {
+                        need_compile = *cnt >= thresh;
+                        if first_call {
+                            jit.register_bytecode_string(bytestr);
+                        }
+                        if !need_compile {
                             return None;
                         }
-                        need_compile = true;
                     }
                     DispatchSlotState::Empty | DispatchSlotState::Tombstone => unreachable!(),
                 }
             }
 
             if need_compile {
+                let max_stack = XFIXNAT(AREF(fun, CLOSURE_STACK_DEPTH as isize)) as usize;
                 let code_len = SCHARS(bytestr) as usize;
                 let code_slice = core::slice::from_raw_parts(SDATA(bytestr) as *const u8, code_len);
                 let meta = compile_and_insert(
@@ -1960,7 +1956,7 @@ unsafe fn compile_and_insert(
     if !matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Compiled(_)) {
         jit.dispatch.compiled_count += 1;
     }
-    jit.dispatch.slots[idx].state = DispatchSlotState::Compiled(CompiledDispatchEntry {
+    jit.dispatch.slots[idx].state = DispatchSlotState::Compiled(Box::new(CompiledDispatchEntry {
         full_entry,
         leaf_entry,
         leaf_shape: artifact.leaf_shape,
@@ -1969,7 +1965,7 @@ unsafe fn compile_and_insert(
         vectorp,
         max_stack,
         call_ics: call_ics_box,
-    });
+    }));
 
     Some(IcCompileMeta {
         full_entry,
@@ -2062,7 +2058,7 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
             if !matches!(jit.dispatch.slots[idx].state, DispatchSlotState::Compiled(_)) {
                 jit.dispatch.compiled_count += 1;
             }
-            jit.dispatch.slots[idx].state = DispatchSlotState::Compiled(CompiledDispatchEntry {
+            jit.dispatch.slots[idx].state = DispatchSlotState::Compiled(Box::new(CompiledDispatchEntry {
                 full_entry: exec_ptr,
                 leaf_entry: leaf_ptr,
                 leaf_shape: artifact.leaf_shape,
@@ -2071,7 +2067,7 @@ pub unsafe fn force_compile_closure(fun: Lisp_Object, sym_hint: Option<Lisp_Obje
                 vectorp: ptr,
                 max_stack,
                 call_ics: call_ics_box,
-            });
+            }));
             Ok(code_size)
         }
     }
@@ -2540,7 +2536,7 @@ mod tests {
         let mut state = IsolateJitState::new();
         state.active_jit_frames = 1;
         let idx = state.dispatch.find_or_insert_index(0x1000 as Lisp_Object, 0x2000 as Lisp_Object, 0x101);
-        state.dispatch.slots[idx].state = DispatchSlotState::Compiled(CompiledDispatchEntry {
+        state.dispatch.slots[idx].state = DispatchSlotState::Compiled(Box::new(CompiledDispatchEntry {
             full_entry: core::ptr::null(),
             leaf_entry: core::ptr::null(),
             leaf_shape: 0,
@@ -2549,7 +2545,7 @@ mod tests {
             vectorp: core::ptr::null(),
             max_stack: 2,
             call_ics: Some(vec![runtime::JitCallSiteIc::EMPTY; 2].into_boxed_slice()),
-        });
+        }));
         state.dispatch.compiled_count = 1;
         state.teardown();
         assert_eq!(state.retired_call_ics.len(), 1);
@@ -2588,7 +2584,7 @@ mod tests {
                 _pad: 0,
             };
             let d_idx = jit.dispatch.find_or_insert_index(bs, vec, 0x101);
-            jit.dispatch.slots[d_idx].state = DispatchSlotState::Compiled(CompiledDispatchEntry {
+            jit.dispatch.slots[d_idx].state = DispatchSlotState::Compiled(Box::new(CompiledDispatchEntry {
                 full_entry: core::ptr::null(),
                 leaf_entry: core::ptr::null(),
                 leaf_shape: 0,
@@ -2597,7 +2593,7 @@ mod tests {
                 vectorp: core::ptr::null(),
                 max_stack: 2,
                 call_ics: Some(vec![runtime::JitCallSiteIc::EMPTY; 1].into_boxed_slice()),
-            });
+            }));
             jit.dispatch.compiled_count = 1;
             jit.osr_table.insert_state(
                 bs,
